@@ -42,7 +42,7 @@ base, target = map(read, sys.argv[1:])
 for name, data in [("Alpine resolved", base), ("Mako resolved", target)]:
     print(name, "built-in:", sum(v=="y" for v in data.values()), "modules:", sum(v=="m" for v in data.values()))
 required = {
-    "ARCH_QCOM":"y", "ARM_APPENDED_DTB":"y", "ARM_ATAG_DTB_COMPAT":"y",
+    "ARCH_QCOM":"y", "ARCH_QCOM_RESERVE_SMEM":"y", "ARM_APPENDED_DTB":"y", "ARM_ATAG_DTB_COMPAT":"y",
     "BLK_DEV_INITRD":"y", "MODULES":"y", "DEVTMPFS":"y",
     "MMC":"y", "MMC_ARMMMCI":"y", "PINCTRL_APQ8064":"y", "EXT4_FS":"y",
     "USB_GADGET":"y", "USB_CHIPIDEA":"y", "USB_CHIPIDEA_UDC":"y",
