@@ -10,8 +10,9 @@ COMMIT=9e4514751f87a2f2034c6707396794a74337866c
 mkdir -p "$ART" "$SRC" "$OUT" "$STAGE" "$ROOT/.ccache-r30"
 exec > >(tee "$ART/build.log") 2>&1
 apk add --no-cache bash build-base clang llvm lld ccache git curl \
-    flex bison bc perl python3 elfutils-dev openssl-dev \
+    flex bison bc perl python3 elfutils-dev openssl openssl-dev \
     pahole cpio rsync xz zstd zstd-dev kmod coreutils diffutils findutils linux-headers
+openssl version
 clang --version
 ld.lld --version
 pahole --version
