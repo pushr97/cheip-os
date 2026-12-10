@@ -17,6 +17,9 @@ sha512sum -c "$ROOT/mako-kernel/sources.sha512"
 test ! -e "$SRC"
 tar -xf linux-7.3.tar.xz
 xz -dc patch-7.3.8.patch.xz | patch --batch --forward -d "$SRC" -p1
+dts_dir="$SRC/arch/arm/boot/dts/qcom"
+cp "$ROOT/mako-kernel/mako-usb.dtsi" "$dts_dir/"
+echo '#include "mako-usb.dtsi"' >> "$dts_dir/qcom-apq8064-lg-nexus4-mako.dts"
 export ARCH=arm CROSS_COMPILE=arm-linux-gnueabihf-
 export KBUILD_BUILD_USER=project-mako KBUILD_BUILD_HOST=ci
 export CCACHE_DIR="${CCACHE_DIR:-$HOME/.cache/ccache}"
@@ -47,8 +50,9 @@ required = {
     "BLK_DEV_INITRD":"y", "MODULES":"y", "DEVTMPFS":"y",
     "MMC":"y", "MMC_ARMMMCI":"y", "PINCTRL_APQ8064":"y", "EXT4_FS":"y",
     "USB_GADGET":"y", "USB_CHIPIDEA":"y", "USB_CHIPIDEA_UDC":"y",
-    "USB_CONFIGFS":"y", "USB_CONFIGFS_ECM":"y", "DRM_MSM":"m",
+    "USB_CONFIGFS":"y", "USB_CONFIGFS_ECM":"y", "USB_CONFIGFS_ACM":"y", "DRM_MSM":"m",
     "CGROUPS":"y", "NAMESPACES":"y", "ANDROID_BINDER_IPC":"y",
+    "PSTORE_RAM":"y", "PSTORE_CONSOLE":"y",
 }
 bad = []
 for k, want in required.items():
