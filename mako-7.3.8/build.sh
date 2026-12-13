@@ -39,6 +39,9 @@ git -C "$SRC" log --oneline "$COMMIT"..HEAD | tee "$ART/patches-applied.txt"
 [[ "$(wc -l < "$ART/patches-applied.txt")" == "$(ls "$HERE"/patches/*.patch | wc -l)" ]]
 
 export ARCH=arm LLVM=1 KBUILD_BUILD_USER=project-mako KBUILD_BUILD_HOST=$REV
+# The tree is a git clone with the series on top of the tag: without this,
+# scripts/setlocalversion appends "+" to the release (7.3.8-...-K1+).
+export LOCALVERSION=
 export CCACHE_DIR="$ROOT/.ccache-k1"
 export CCACHE_COMPILERCHECK=content
 ccache --max-size=2G
