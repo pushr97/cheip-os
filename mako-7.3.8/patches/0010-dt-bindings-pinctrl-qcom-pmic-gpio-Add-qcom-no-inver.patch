@@ -1,7 +1,7 @@
 From 9c6f487197432ba266da2c710297912fadb560ae Mon Sep 17 00:00:00 2001
 From: Eric Anderson <ejona86@gmail.com>
 Date: Sat, 4 Jul 2026 12:47:59 -0700
-Subject: [PATCH 10/20] dt-bindings: pinctrl: qcom,pmic-gpio: Add
+Subject: [PATCH 10/21] dt-bindings: pinctrl: qcom,pmic-gpio: Add
  qcom,no-inversion property
 
 The pm8xxx pinctrl driver since its introduction has preserved the

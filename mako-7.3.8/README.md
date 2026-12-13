@@ -13,3 +13,7 @@ Prima build del kernel su Linux 7.3.8 stabile (sostituisce R30, apq8064-mainline
 - Artefatti (`mako-K1`): `zImage`, `mako.dtb`, `modules.tar.gz`, `Module.symvers`, `resolved.config`, `config-diff.txt`, `patches-applied.txt`, `build.log`, `SHA256SUMS`.
 
 Sorgente git delle patch: `~/ProjectNexus/mako/kernel/linux-7.3`, branch `mako-7.3.8` (sul PC del progetto).
+
+## K2
+
+K1 + `0021 drm/msm/a3xx: soft reset the core before hw_init`. Con la sola 0017 il runtime suspend della GPU riesce, ma la ripresa blocca la GPU circa una volta su quattro (R60: 31 hangcheck in 5 minuti, CP fermo a rptr 32, RBBM_STATUS 0x80004001); il recovery, che fa un soft reset prima di hw_init, la sblocca sempre. K2 fa lo stesso soft reset all'inizio di ogni hw_init. Artefatto `mako-K2`, release `7.3.8-postmarketos-qcom-apq8064-K2`.

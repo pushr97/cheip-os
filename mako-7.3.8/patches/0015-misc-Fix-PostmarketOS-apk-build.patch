@@ -1,7 +1,7 @@
 From 22008236faea95bf7aeac6f5b1f9661e87a35d04 Mon Sep 17 00:00:00 2001
 From: Alexandre MINETTE <contact@alex-min.fr>
 Date: Fri, 10 Jul 2026 23:16:05 +0200
-Subject: [PATCH 15/20] misc: Fix PostmarketOS apk build
+Subject: [PATCH 15/21] misc: Fix PostmarketOS apk build
 
 This file is necessary to make the PostmarketOS APKBUILD work without an error.
 

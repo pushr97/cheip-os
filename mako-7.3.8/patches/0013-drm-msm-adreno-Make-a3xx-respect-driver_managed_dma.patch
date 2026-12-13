@@ -1,7 +1,7 @@
 From c126f33bdd2300f179ff214843072b10755d7dc8 Mon Sep 17 00:00:00 2001
 From: Alexandre MINETTE <contact@alex-min.fr>
 Date: Sun, 5 Jul 2026 16:03:07 +0200
-Subject: [PATCH 13/20] drm/msm/adreno: Make a3xx respect driver_managed_dma
+Subject: [PATCH 13/21] drm/msm/adreno: Make a3xx respect driver_managed_dma
 
 Signed-off-by: Alexandre MINETTE <contact@alex-min.fr>
 Status: Not-Mainlined-Yet

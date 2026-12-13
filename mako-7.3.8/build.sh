@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# ProjectMako K1: Linux 7.3.8 stable + mako patch series, built like R30
+# ProjectMako K1+: Linux 7.3.8 stable + mako patch series, built like R30
 # (Alpine edge, clang/LLVM 23, R23 postmarketOS config).
 set -euo pipefail
 cd /workspace
@@ -11,7 +11,7 @@ STAGE=$ROOT/.k1-work/stage
 ART=$ROOT/k1-artifacts
 TAG=v7.3.8
 COMMIT=5c986616994475d0e5f56f22dfddd2fadcd2c07b
-REV=K1
+REV=K2
 mkdir -p "$ART" "$OUT" "$STAGE" "$ROOT/.ccache-k1"
 exec > >(tee "$ART/build.log") 2>&1
 
@@ -93,4 +93,4 @@ cp "$OUT/Module.symvers" "$ART/Module.symvers"
 tar -C "$STAGE" -czf "$ART/modules.tar.gz" .
 ccache --show-stats > "$ART/ccache.txt"
 (cd "$ART"; sha256sum zImage mako.dtb modules.tar.gz resolved.config Module.symvers > SHA256SUMS)
-echo "K1 BUILD COMPLETE"
+echo "$REV BUILD COMPLETE"

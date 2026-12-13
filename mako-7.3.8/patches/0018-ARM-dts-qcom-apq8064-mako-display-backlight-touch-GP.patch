@@ -1,7 +1,7 @@
 From 90e38d180eabfb831a58d214286d6835e1dbbdcd Mon Sep 17 00:00:00 2001
 From: Project Nexus <nexus@localhost>
 Date: Sun, 13 Dec 2026 12:28:55 +0100
-Subject: [PATCH 18/20] ARM: dts: qcom: apq8064-mako: display, backlight,
+Subject: [PATCH 18/21] ARM: dts: qcom: apq8064-mako: display, backlight,
  touch, GPU 200 MHz, USB periferica (equivalente al DTB binario R48)
 
 Riporta come sorgente le modifiche applicate in binario fino a R48:

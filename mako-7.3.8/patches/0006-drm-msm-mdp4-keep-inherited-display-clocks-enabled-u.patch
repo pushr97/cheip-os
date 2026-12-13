@@ -1,7 +1,7 @@
 From 483a2829f3e403d6844398d59100f48292f2792a Mon Sep 17 00:00:00 2001
 From: Alexandre MINETTE <contact@alex-min.fr>
 Date: Thu, 11 Jun 2026 08:07:47 +0200
-Subject: [PATCH 06/20] drm/msm/mdp4: keep inherited display clocks enabled
+Subject: [PATCH 06/21] drm/msm/mdp4: keep inherited display clocks enabled
  until modeset
 
 Some devices boot with the MDP4 display pipeline already enabled by

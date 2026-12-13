@@ -1,7 +1,7 @@
 From 7d86ddc6c5764b325a1805fd559848bce1b5c7ad Mon Sep 17 00:00:00 2001
 From: Alexandre MINETTE <contact@alex-min.fr>
 Date: Tue, 4 Aug 2026 08:34:29 +0200
-Subject: [PATCH 03/20] mfd: qcom-pm8xxx: register PM8921 USB ID extcon
+Subject: [PATCH 03/21] mfd: qcom-pm8xxx: register PM8921 USB ID extcon
 
 PM8921 reports the USB ID pin through interrupt 49 of its interrupt
 controller. Unlike PM8941, this path has no separate addressable misc
