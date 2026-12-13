@@ -17,3 +17,7 @@ Sorgente git delle patch: `~/ProjectNexus/mako/kernel/linux-7.3`, branch `mako-7
 ## K2
 
 K1 + `0021 drm/msm/a3xx: soft reset the core before hw_init`. Con la sola 0017 il runtime suspend della GPU riesce, ma la ripresa blocca la GPU circa una volta su quattro (R60: 31 hangcheck in 5 minuti, CP fermo a rptr 32, RBBM_STATUS 0x80004001); il recovery, che fa un soft reset prima di hw_init, la sblocca sempre. K2 fa lo stesso soft reset all'inizio di ogni hw_init. Artefatto `mako-K2`, release `7.3.8-postmarketos-qcom-apq8064-K2`.
+
+## K3
+
+K2 risolve gli hang dopo il resume ma ogni resume costa 201 ms (contro 1,4 ms): il soft reset rende la GPU occupata per 200 ms. Causa vera: `a3xx_hw_init()` carica il microcode PM4/PFP senza fermare prima il micro engine (a2xx lo ferma "to avoid ucode upload issues"); dopo un runtime suspend che spegne solo i clock il CP è ancora in esecuzione. K3 = K1 + `0021 drm/msm/a3xx: halt the micro engine before loading the ucode` (al posto del soft reset). Artefatto `mako-K3`.

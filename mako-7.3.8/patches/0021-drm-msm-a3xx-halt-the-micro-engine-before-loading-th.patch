@@ -1,0 +1,42 @@
+From a7a722329ecfac9d0cdd6700dd840938d4cae97b Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Sun, 13 Dec 2026 15:22:32 +0100
+Subject: [PATCH 21/21] drm/msm/a3xx: halt the micro engine before loading the
+ ucode
+
+a3xx_hw_init() uploads the PM4 and PFP ucode and only then clears
+CP_ME_CNTL to start the micro engine, but never halts it first.
+a2xx_hw_init() does halt it "to avoid ucode upload issues".
+
+That is harmless at probe, when the CP comes out of reset halted. It
+is not after a runtime suspend that only gates the clocks, as on
+APQ8064 (Adreno 320) where the GPU rails are not described: the micro
+engine is still running when hw_init rewrites its ucode. With runtime
+suspend working (see the VBIF XIN halt change), the first submit after
+resume then hangs about once every four resumes, with the CP stuck at
+rptr 32 of the freshly restarted ring and RBBM_STATUS 0x80004001: 31
+hangcheck recoveries in five minutes of UI use on a Nexus 4.
+
+Halt the micro engine before the upload, like a2xx.
+---
+ drivers/gpu/drm/msm/adreno/a3xx_gpu.c | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/drivers/gpu/drm/msm/adreno/a3xx_gpu.c b/drivers/gpu/drm/msm/adreno/a3xx_gpu.c
+index 9bd2df34e..1aa8cb5a6 100644
+--- a/drivers/gpu/drm/msm/adreno/a3xx_gpu.c
++++ b/drivers/gpu/drm/msm/adreno/a3xx_gpu.c
+@@ -314,6 +314,13 @@ static int a3xx_hw_init(struct msm_gpu *gpu)
+ 	 * parameterize the pfp ucode addr/data registers..
+ 	 */
+ 
++	/*
++	 * Halt ME before the ucode upload, as a2xx does: after a runtime
++	 * suspend that only gated the clocks the micro engine is still
++	 * running, and rewriting its ucode under it hangs the CP.
++	 */
++	gpu_write(gpu, REG_AXXX_CP_ME_CNTL, AXXX_CP_ME_CNTL_HALT);
++
+ 	/* Load PM4: */
+ 	ptr = (uint32_t *)(adreno_gpu->fw[ADRENO_FW_PM4]->data);
+ 	len = adreno_gpu->fw[ADRENO_FW_PM4]->size / 4;
