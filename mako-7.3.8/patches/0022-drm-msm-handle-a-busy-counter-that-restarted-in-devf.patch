@@ -1,0 +1,39 @@
+From 453efbbd75524daf2072903bc3190a1ab49747cf Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Sun, 13 Dec 2026 16:34:23 +0100
+Subject: [PATCH 22/22] drm/msm: handle a busy counter that restarted in
+ devfreq
+
+msm_devfreq_get_dev_status() takes the difference between the current
+and the previous busy cycle count. When the GPU is reset in between,
+as a3xx now does at the start of hw_init after runtime resume, the
+counter restarts from zero, the u64 difference wraps around and the
+WARN_ON(busy_time > ~0LU) fires on every resume, printing a full
+backtrace on the console.
+
+Count from zero when the counter went backwards.
+---
+ drivers/gpu/drm/msm/msm_gpu_devfreq.c | 10 +++++++++-
+ 1 file changed, 9 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/gpu/drm/msm/msm_gpu_devfreq.c b/drivers/gpu/drm/msm/msm_gpu_devfreq.c
+index 2e1d5c343..f42f9bd25 100644
+--- a/drivers/gpu/drm/msm/msm_gpu_devfreq.c
++++ b/drivers/gpu/drm/msm/msm_gpu_devfreq.c
+@@ -97,7 +97,15 @@ static int msm_devfreq_get_dev_status(struct device *dev,
+ 	}
+ 
+ 	busy_cycles = gpu->funcs->gpu_busy(gpu, &sample_rate);
+-	busy_time = busy_cycles - df->busy_cycles;
++	/*
++	 * The counter restarts from zero when the GPU is reset (e.g. by
++	 * hw_init after runtime resume): count from zero instead of taking
++	 * the difference with the old value, which wraps around.
++	 */
++	if (busy_cycles < df->busy_cycles)
++		busy_time = busy_cycles;
++	else
++		busy_time = busy_cycles - df->busy_cycles;
+ 	df->busy_cycles = busy_cycles;
+ 
+ 	mutex_unlock(&df->lock);

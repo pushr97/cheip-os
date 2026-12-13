@@ -1,7 +1,7 @@
 From 92775f6c21a235ee1d6688d1959ba461d3c52a85 Mon Sep 17 00:00:00 2001
 From: Alexandre MINETTE <contact@alex-min.fr>
 Date: Fri, 24 Apr 2026 19:58:18 +0200
-Subject: [PATCH 07/21] arm: dts: qcom: apq8064: add GPU cooling cells
+Subject: [PATCH 07/22] arm: dts: qcom: apq8064: add GPU cooling cells
 
 Needed for mdp4 & GPU acceleration.
 

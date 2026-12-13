@@ -1,7 +1,7 @@
 From cb0a5042dac8a59ea7ca25da3141677deab12c7a Mon Sep 17 00:00:00 2001
 From: Eric Anderson <ejona86@gmail.com>
 Date: Sat, 4 Jul 2026 12:36:39 -0700
-Subject: [PATCH 12/21] ARM: dts: qcom: nexus7: Disable PMIC GPIO inversion for
+Subject: [PATCH 12/22] ARM: dts: qcom: nexus7: Disable PMIC GPIO inversion for
  volume keys
 
 Signed-off-by: Eric Anderson <ejona86@gmail.com>

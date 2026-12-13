@@ -1,7 +1,7 @@
 From c0a7c5261d34b840f81d8176c2e32236fd4a6455 Mon Sep 17 00:00:00 2001
 From: Alexandre MINETTE <contact@alex-min.fr>
 Date: Tue, 4 Aug 2026 08:34:28 +0200
-Subject: [PATCH 02/21] ARM: dts: qcom: apq8064: Fix USB controller clocks
+Subject: [PATCH 02/22] ARM: dts: qcom: apq8064: Fix USB controller clocks
 
 The APQ8064 HS USB controller nodes describe the transceiver clock as
 "core", but the ChipIdea MSM glue expects "core" to be the controller

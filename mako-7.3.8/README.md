@@ -25,3 +25,7 @@ K2 risolve gli hang dopo il resume ma ogni resume costa 201 ms (contro 1,4 ms): 
 ## K4 (base scelta: K2)
 
 K3 (halt del micro engine) non evita gli hang dopo il resume (R62: 32 hangcheck), quindi la base resta K2 (soft reset prima di hw_init). Con autosuspend GPU a 1 s (impostato da init via sysfs) R63 è "molto fluida". K4 = patch di K2 + config `QCOM_PM8XXX_XOADC=y` e `SENSORS_IIO_HWMON=y`: ADC della PM8921 (tensione batteria, VPH, DC in, temperature) esposto in `/sys/class/hwmon` tramite il nodo `iio-hwmon` già presente in `pm8921.dtsi`. Artefatto `mako-K4`.
+
+## K5
+
+K4 + `0022 drm/msm: handle a busy counter that restarted in devfreq`: il soft reset di K2 azzera il contatore di attività della GPU, la differenza in `msm_devfreq_get_dev_status()` andava in negativo e il `WARN_ON` stampava una traccia completa a ogni resume (R64). Artefatto `mako-K5`.

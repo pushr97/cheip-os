@@ -1,7 +1,7 @@
 From 8c723b0b0b0dce1f7c6ad8849e310028e1573319 Mon Sep 17 00:00:00 2001
 From: Alexandre MINETTE <contact@alex-min.fr>
 Date: Tue, 4 Aug 2026 08:34:30 +0200
-Subject: [PATCH 04/21] extcon: qcom-spmi-misc: match PM8xxx USB ID platform
+Subject: [PATCH 04/22] extcon: qcom-spmi-misc: match PM8xxx USB ID platform
  device
 
 The PM8xxx MFD registers the PM8921 USB ID detector as a platform device

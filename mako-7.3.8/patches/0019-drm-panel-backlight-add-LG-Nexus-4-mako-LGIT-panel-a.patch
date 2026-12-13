@@ -1,7 +1,7 @@
 From bb710b58f76776f312447eea3acc0dd68accc18b Mon Sep 17 00:00:00 2001
 From: Project Nexus <nexus@localhost>
 Date: Sun, 13 Dec 2026 13:21:20 +0100
-Subject: [PATCH 19/21] drm/panel, backlight: add LG Nexus 4 (mako) LGIT panel
+Subject: [PATCH 19/22] drm/panel, backlight: add LG Nexus 4 (mako) LGIT panel
  and LM3530 backlight
 
 Bring the two external modules of Project Nexus R31 into the tree as

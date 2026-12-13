@@ -1,7 +1,7 @@
 From c846fda37e587fdf603d9bc3b74d45e2e7af3af3 Mon Sep 17 00:00:00 2001
 From: Alexandre MINETTE <contact@alex-min.fr>
 Date: Fri, 3 Jul 2026 22:07:50 +0200
-Subject: [PATCH 08/21] Input: synaptics-rmi4 - Remove f01_container
+Subject: [PATCH 08/22] Input: synaptics-rmi4 - Remove f01_container
  initialization check
 
 This creates a race condition which prevents the Samsung Galaxy S4 touch screen to work.

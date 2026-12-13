@@ -1,7 +1,7 @@
 From 23f830b2d371bd7956d3f02be5b01376d95aa853 Mon Sep 17 00:00:00 2001
 From: Project Nexus <nexus@localhost>
 Date: Sun, 13 Dec 2026 13:20:45 +0100
-Subject: [PATCH 17/21] drm/msm/a3xx: skip VBIF XIN halt where the ports do not
+Subject: [PATCH 17/22] drm/msm/a3xx: skip VBIF XIN halt where the ports do not
  latch it
 
 Commit be0e82b8e0c9 ("drm/msm/a3xx: Drain VBIF before GPU suspend")
