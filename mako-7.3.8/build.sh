@@ -11,7 +11,7 @@ STAGE=$ROOT/.k1-work/stage
 ART=$ROOT/k1-artifacts
 TAG=v7.3.8
 COMMIT=5c986616994475d0e5f56f22dfddd2fadcd2c07b
-REV=K3
+REV=K4
 mkdir -p "$ART" "$OUT" "$STAGE" "$ROOT/.ccache-k1"
 exec > >(tee "$ART/build.log") 2>&1
 
@@ -48,7 +48,8 @@ ccache --max-size=2G
 cp "$HERE/R23-original.config" "$OUT/.config"
 "$SRC/scripts/config" --file "$OUT/.config" \
     --set-str LOCALVERSION "-postmarketos-qcom-apq8064-$REV" --disable LOCALVERSION_AUTO \
-    --module DRM_PANEL_LGIT_MAKO --module BACKLIGHT_MAKO_LM3530 --module HW_RANDOM_QCOM
+    --module DRM_PANEL_LGIT_MAKO --module BACKLIGHT_MAKO_LM3530 --module HW_RANDOM_QCOM \
+    --enable QCOM_PM8XXX_XOADC --enable SENSORS_IIO_HWMON
 make -C "$SRC" O="$OUT" CC="ccache clang" olddefconfig
 cp "$OUT/.config" "$ART/resolved.config"
 python3 "$SRC/scripts/diffconfig" "$HERE/R23-original.config" "$OUT/.config" | tee "$ART/config-diff.txt"
@@ -68,6 +69,9 @@ for k in critical:
 for k in ("DRM_PANEL_LGIT_MAKO","BACKLIGHT_MAKO_LM3530"):
     v=b.get("CONFIG_"+k,"n"); print(f"CONFIG_{k}: {v}")
     if v!="m": bad.append("CONFIG_"+k)
+for k in ("QCOM_PM8XXX_XOADC","SENSORS_IIO_HWMON"):
+    v=b.get("CONFIG_"+k,"n"); print(f"CONFIG_{k}: {v}")
+    if v!="y": bad.append("CONFIG_"+k)
 if b.get("CONFIG_SYSCTL")!="y": bad.append("CONFIG_SYSCTL")
 if bad: raise SystemExit("Critical configuration changed: "+", ".join(bad))
 PY

@@ -21,3 +21,7 @@ K1 + `0021 drm/msm/a3xx: soft reset the core before hw_init`. Con la sola 0017 i
 ## K3
 
 K2 risolve gli hang dopo il resume ma ogni resume costa 201 ms (contro 1,4 ms): il soft reset rende la GPU occupata per 200 ms. Causa vera: `a3xx_hw_init()` carica il microcode PM4/PFP senza fermare prima il micro engine (a2xx lo ferma "to avoid ucode upload issues"); dopo un runtime suspend che spegne solo i clock il CP è ancora in esecuzione. K3 = K1 + `0021 drm/msm/a3xx: halt the micro engine before loading the ucode` (al posto del soft reset). Artefatto `mako-K3`.
+
+## K4 (base scelta: K2)
+
+K3 (halt del micro engine) non evita gli hang dopo il resume (R62: 32 hangcheck), quindi la base resta K2 (soft reset prima di hw_init). Con autosuspend GPU a 1 s (impostato da init via sysfs) R63 è "molto fluida". K4 = patch di K2 + config `QCOM_PM8XXX_XOADC=y` e `SENSORS_IIO_HWMON=y`: ADC della PM8921 (tensione batteria, VPH, DC in, temperature) esposto in `/sys/class/hwmon` tramite il nodo `iio-hwmon` già presente in `pm8921.dtsi`. Artefatto `mako-K4`.
