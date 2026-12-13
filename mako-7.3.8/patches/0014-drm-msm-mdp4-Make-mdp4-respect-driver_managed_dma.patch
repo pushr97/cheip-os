@@ -1,0 +1,24 @@
+From 0e8b3a578e98ed17cd396e2373ab5646ad63f21f Mon Sep 17 00:00:00 2001
+From: Alexandre MINETTE <contact@alex-min.fr>
+Date: Mon, 6 Jul 2026 13:06:38 +0200
+Subject: [PATCH 14/20] drm/msm/mdp4: Make mdp4 respect driver_managed_dma
+
+Signed-off-by: Alexandre MINETTE <contact@alex-min.fr>
+Status: Not-Mainlined-Yet
+(cherry picked from commit 25ac9342d3aeb137ef82e629d4c5b7d372b508d2)
+---
+ drivers/gpu/drm/msm/disp/mdp4/mdp4_kms.c | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/drivers/gpu/drm/msm/disp/mdp4/mdp4_kms.c b/drivers/gpu/drm/msm/disp/mdp4/mdp4_kms.c
+index 6ad1a0959..dc30cfadd 100644
+--- a/drivers/gpu/drm/msm/disp/mdp4/mdp4_kms.c
++++ b/drivers/gpu/drm/msm/disp/mdp4/mdp4_kms.c
+@@ -663,6 +663,7 @@ static struct platform_driver mdp4_platform_driver = {
+ 	.probe      = mdp4_probe,
+ 	.remove     = mdp4_remove,
+ 	.shutdown   = msm_kms_shutdown,
++	.driver_managed_dma = true,
+ 	.driver     = {
+ 		.name   = "mdp4",
+ 		.of_match_table = mdp4_dt_match,

@@ -1,0 +1,394 @@
+From bb710b58f76776f312447eea3acc0dd68accc18b Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Sun, 13 Dec 2026 13:21:20 +0100
+Subject: [PATCH 19/20] drm/panel, backlight: add LG Nexus 4 (mako) LGIT panel
+ and LM3530 backlight
+
+Bring the two external modules of Project Nexus R31 into the tree as
+panel-mako.ko (DRM_PANEL_LGIT_MAKO, compatible lge,mako-lgit-wxga) and
+mako-backlight.ko (BACKLIGHT_MAKO_LM3530, compatible lge,mako-lm3530).
+Init sequences and LM3530 settings come from LG's Android 3.4 board
+files for mako. Sources unchanged apart from the include path.
+---
+ drivers/gpu/drm/panel/Kconfig               |   9 ++
+ drivers/gpu/drm/panel/Makefile              |   1 +
+ drivers/gpu/drm/panel/panel-mako-commands.h |  61 +++++++++
+ drivers/gpu/drm/panel/panel-mako.c          | 144 ++++++++++++++++++++
+ drivers/video/backlight/Kconfig             |   7 +
+ drivers/video/backlight/Makefile            |   1 +
+ drivers/video/backlight/mako-backlight.c    |  85 ++++++++++++
+ 7 files changed, 308 insertions(+)
+ create mode 100644 drivers/gpu/drm/panel/panel-mako-commands.h
+ create mode 100644 drivers/gpu/drm/panel/panel-mako.c
+ create mode 100644 drivers/video/backlight/mako-backlight.c
+
+diff --git a/drivers/gpu/drm/panel/Kconfig b/drivers/gpu/drm/panel/Kconfig
+index 67fc67134..c66d5232e 100644
+--- a/drivers/gpu/drm/panel/Kconfig
++++ b/drivers/gpu/drm/panel/Kconfig
+@@ -499,6 +499,15 @@ config DRM_PANEL_LINCOLNTECH_LCD197
+ 	  24 bit RGB per pixel. It provides a MIPI DSI interface to
+ 	  the host.
+ 
++config DRM_PANEL_LGIT_MAKO
++	tristate "LGIT WXGA video mode panel of the LG Nexus 4 (mako)"
++	depends on OF
++	depends on DRM_MIPI_DSI
++	depends on BACKLIGHT_CLASS_DEVICE
++	help
++	  Say Y or M here to support the 768x1280 LGIT video mode DSI panel
++	  of the LG Nexus 4 (mako), with the init sequence of LG's board file.
++
+ config DRM_PANEL_LG_LB035Q02
+ 	tristate "LG LB035Q024573 RGB panel"
+ 	depends on GPIOLIB && OF && SPI
+diff --git a/drivers/gpu/drm/panel/Makefile b/drivers/gpu/drm/panel/Makefile
+index 3b523cf37..c7a41d387 100644
+--- a/drivers/gpu/drm/panel/Makefile
++++ b/drivers/gpu/drm/panel/Makefile
+@@ -49,6 +49,7 @@ obj-$(CONFIG_DRM_PANEL_KINGDISPLAY_KD097D04) += panel-kingdisplay-kd097d04.o
+ obj-$(CONFIG_DRM_PANEL_LEADTEK_LTK050H3146W) += panel-leadtek-ltk050h3146w.o
+ obj-$(CONFIG_DRM_PANEL_LEADTEK_LTK500HD1829) += panel-leadtek-ltk500hd1829.o
+ obj-$(CONFIG_DRM_PANEL_LINCOLNTECH_LCD197) += panel-lincolntech-lcd197.o
++obj-$(CONFIG_DRM_PANEL_LGIT_MAKO) += panel-mako.o
+ obj-$(CONFIG_DRM_PANEL_LG_LB035Q02) += panel-lg-lb035q02.o
+ obj-$(CONFIG_DRM_PANEL_LG_LD070WX3) += panel-lg-ld070wx3.o
+ obj-$(CONFIG_DRM_PANEL_LG_LG4573) += panel-lg-lg4573.o
+diff --git a/drivers/gpu/drm/panel/panel-mako-commands.h b/drivers/gpu/drm/panel/panel-mako-commands.h
+new file mode 100644
+index 000000000..f281b5324
+--- /dev/null
++++ b/drivers/gpu/drm/panel/panel-mako-commands.h
+@@ -0,0 +1,61 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/* LG Mako board-mako-display.c, LGIT video WXGA with CABC. */
++static const struct mako_cmd on_set_1[] = {
++    { MIPI_DSI_GENERIC_LONG_WRITE, 0, 2, { 0x36, 0x02 } },
++    { MIPI_DSI_GENERIC_LONG_WRITE, 0, 6, { 0xB0, 0x43, 0x00, 0x00, 0x00, 0x00 } },
++    { MIPI_DSI_GENERIC_LONG_WRITE, 0, 3, { 0xB3, 0x0A, 0x9F } },
++    { MIPI_DSI_GENERIC_LONG_WRITE, 0, 6, { 0xB5, 0x50, 0x20, 0x40, 0x00, 0x20 } },
++    { MIPI_DSI_GENERIC_LONG_WRITE, 0, 8, { 0xB6, 0x00, 0x14, 0x0F, 0x16, 0x13, 0x05, 0x05 } },
++    { MIPI_DSI_GENERIC_LONG_WRITE, 0, 10, { 0xD0, 0x40, 0x44, 0x76, 0x01, 0x00, 0x00, 0x30, 0x20, 0x01 } },
++    { MIPI_DSI_GENERIC_LONG_WRITE, 0, 10, { 0xD1, 0x40, 0x44, 0x76, 0x01, 0x00, 0x00, 0x30, 0x20, 0x01 } },
++    { MIPI_DSI_GENERIC_LONG_WRITE, 0, 10, { 0xD2, 0x40, 0x44, 0x76, 0x01, 0x00, 0x00, 0x30, 0x20, 0x01 } },
++    { MIPI_DSI_GENERIC_LONG_WRITE, 0, 10, { 0xD3, 0x40, 0x44, 0x76, 0x01, 0x00, 0x00, 0x30, 0x20, 0x01 } },
++    { MIPI_DSI_GENERIC_LONG_WRITE, 0, 10, { 0xD4, 0x20, 0x23, 0x74, 0x00, 0x1F, 0x10, 0x50, 0x33, 0x03 } },
++    { MIPI_DSI_GENERIC_LONG_WRITE, 0, 10, { 0xD5, 0x20, 0x23, 0x74, 0x00, 0x1F, 0x10, 0x50, 0x33, 0x03 } },
++    { MIPI_DSI_GENERIC_LONG_WRITE, 0, 2, { 0xE0, 0x00 } },
++    { MIPI_DSI_GENERIC_LONG_WRITE, 0, 5, { 0xE1, 0x00, 0x00, 0x01, 0x01 } },
++    { MIPI_DSI_GENERIC_LONG_WRITE, 0, 3, { 0xE2, 0x01, 0x00 } },
++    { MIPI_DSI_GENERIC_LONG_WRITE, 0, 6, { 0xE3, 0x00, 0x00, 0x42, 0x35, 0x00 } },
++    { MIPI_DSI_GENERIC_LONG_WRITE, 0, 4, { 0xE4, 0x00, 0x00, 0x00 } },
++    { MIPI_DSI_GENERIC_LONG_WRITE, 0, 4, { 0xE5, 0x00, 0x00, 0x00 } },
++    { MIPI_DSI_GENERIC_LONG_WRITE, 0, 4, { 0xE6, 0x00, 0x00, 0x00 } },
++    { MIPI_DSI_GENERIC_LONG_WRITE, 0, 9, { 0xE7, 0x40, 0x40, 0x40, 0x40, 0x40, 0x40, 0x40, 0x40 } },
++    { MIPI_DSI_GENERIC_LONG_WRITE, 0, 9, { 0xE8, 0x3D, 0x3D, 0x3D, 0x3D, 0x3D, 0x3D, 0x3D, 0x3D } },
++    { MIPI_DSI_GENERIC_LONG_WRITE, 0, 9, { 0xE9, 0x3B, 0x3B, 0x3B, 0x3B, 0x3B, 0x3B, 0x3B, 0x3B } },
++    { MIPI_DSI_GENERIC_LONG_WRITE, 0, 9, { 0xEA, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 } },
++    { MIPI_DSI_GENERIC_LONG_WRITE, 0, 9, { 0xEB, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 } },
++    { MIPI_DSI_GENERIC_LONG_WRITE, 0, 9, { 0xEC, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 } },
++    { MIPI_DSI_GENERIC_LONG_WRITE, 0, 4, { 0xC0, 0x00, 0x0A, 0x10 } },
++    { MIPI_DSI_GENERIC_LONG_WRITE, 0, 13, { 0xC3, 0x00, 0x88, 0x03, 0x20, 0x01, 0x57, 0x4F, 0x33, 0x02, 0x38, 0x38, 0x00 } },
++    { MIPI_DSI_GENERIC_LONG_WRITE, 0, 6, { 0xC4, 0x31, 0x24, 0x11, 0x11, 0x3D } },
++    { MIPI_DSI_GENERIC_LONG_WRITE, 0, 4, { 0xC5, 0x3B, 0x3B, 0x03 } },
++    { MIPI_DSI_GENERIC_LONG_WRITE, 0, 2, { 0x51, 0xFF } },
++    { MIPI_DSI_GENERIC_LONG_WRITE, 0, 2, { 0x5E, 0x00 } },
++    { MIPI_DSI_GENERIC_LONG_WRITE, 0, 2, { 0x53, 0x2C } },
++    { MIPI_DSI_GENERIC_LONG_WRITE, 0, 2, { 0x55, 0x02 } },
++    { MIPI_DSI_GENERIC_LONG_WRITE, 0, 6, { 0xC8, 0x22, 0x22, 0x22, 0x33, 0x80 } },
++};
++
++static const struct mako_cmd on_set_2[] = {
++    { MIPI_DSI_GENERIC_LONG_WRITE, 10, 2, { 0xC2, 0x06 } },
++    { MIPI_DSI_GENERIC_LONG_WRITE, 1, 2, { 0xC2, 0x0E } },
++};
++
++static const struct mako_cmd on_set_3[] = {
++    { MIPI_DSI_GENERIC_LONG_WRITE, 0, 3, { 0xF1, 0x10, 0x00 } },
++    { MIPI_DSI_GENERIC_LONG_WRITE, 0, 2, { 0x11, 0x00 } },
++    { MIPI_DSI_GENERIC_LONG_WRITE, 0, 2, { 0xC1, 0x08 } },
++    { MIPI_DSI_DCS_SHORT_WRITE, 0, 1, { 0x29 } },
++};
++
++static const struct mako_cmd off_set_1[] = {
++    { MIPI_DSI_DCS_SHORT_WRITE, 20, 1, { 0x28 } },
++    { MIPI_DSI_DCS_SHORT_WRITE, 5, 1, { 0x10 } },
++};
++
++static const struct mako_cmd off_set_2[] = {
++    { MIPI_DSI_GENERIC_LONG_WRITE, 10, 2, { 0xC2, 0x00 } },
++    { MIPI_DSI_GENERIC_LONG_WRITE, 10, 2, { 0xC2, 0x01 } },
++    { MIPI_DSI_GENERIC_LONG_WRITE, 0, 2, { 0xC2, 0x00 } },
++    { MIPI_DSI_GENERIC_LONG_WRITE, 10, 2, { 0xC1, 0x02 } },
++};
+diff --git a/drivers/gpu/drm/panel/panel-mako.c b/drivers/gpu/drm/panel/panel-mako.c
+new file mode 100644
+index 000000000..7aa5839ea
+--- /dev/null
++++ b/drivers/gpu/drm/panel/panel-mako.c
+@@ -0,0 +1,144 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/* Diagnostic port of the LG Mako LGIT WXGA panel, hardware revision 1.1. */
++#include <linux/delay.h>
++#include <linux/gpio/consumer.h>
++#include <linux/module.h>
++#include <linux/regulator/consumer.h>
++#include <video/mipi_display.h>
++#include <drm/drm_mipi_dsi.h>
++#include <drm/drm_panel.h>
++#include <drm/drm_probe_helper.h>
++#include <drm/drm_modes.h>
++
++struct mako_cmd {
++	u8 type, delay_ms, len, data[16];
++};
++#include "panel-mako-commands.h"
++
++struct mako_panel {
++	struct drm_panel panel;
++	struct mipi_dsi_device *dsi;
++	struct gpio_desc *reset, *boost;
++	struct regulator *load;
++};
++static int send_set(struct mako_panel *p, const struct mako_cmd *cmd, size_t count)
++{
++	size_t i;
++	for (i = 0; i < count; i++, cmd++) {
++		/* LG uses long generic packets even for two-byte payloads. */
++		struct mipi_dsi_msg msg = {
++			.channel = p->dsi->channel, .type = cmd->type,
++			.tx_buf = cmd->data, .tx_len = cmd->len,
++		};
++		ssize_t ret = p->dsi->host->ops->transfer(p->dsi->host, &msg);
++		if (ret < 0)
++			return dev_err_probe(&p->dsi->dev, ret, "DSI command %02x failed\n", cmd->data[0]);
++		if (cmd->delay_ms)
++			msleep(cmd->delay_ms);
++	}
++	return 0;
++}
++static void power_down(struct mako_panel *p)
++{
++	gpiod_set_value_cansleep(p->boost, 0);
++	msleep(20);
++	gpiod_set_value_cansleep(p->reset, 1);
++	usleep_range(100, 200);
++	regulator_disable(p->load);
++}
++static int mako_prepare(struct drm_panel *panel)
++{
++	struct mako_panel *p = container_of(panel, struct mako_panel, panel);
++	int ret = regulator_enable(p->load);
++	if (ret)
++		return ret;
++	usleep_range(2000, 2500);
++	gpiod_set_value_cansleep(p->reset, 0);
++	msleep(5);
++	ret = send_set(p, on_set_1, ARRAY_SIZE(on_set_1));
++	if (ret)
++		goto fail;
++	ret = send_set(p, on_set_2, ARRAY_SIZE(on_set_2));
++	if (ret)
++		goto fail;
++	gpiod_set_value_cansleep(p->boost, 1);
++	msleep(20);
++	ret = send_set(p, on_set_3, ARRAY_SIZE(on_set_3));
++	if (ret)
++		goto fail;
++	dev_info(panel->dev, "LGIT initialization completed\n");
++	return 0;
++fail:
++	power_down(p);
++	return ret;
++}
++static int mako_unprepare(struct drm_panel *panel)
++{
++	struct mako_panel *p = container_of(panel, struct mako_panel, panel);
++	int ret = send_set(p, off_set_1, ARRAY_SIZE(off_set_1));
++	gpiod_set_value_cansleep(p->boost, 0);
++	msleep(20);
++	if (!ret)
++		ret = send_set(p, off_set_2, ARRAY_SIZE(off_set_2));
++	power_down(p);
++	return ret;
++}
++static const struct drm_display_mode mode = {
++	.clock = 75571, .hdisplay = 768, .hsync_start = 776, .hsync_end = 780, .htotal = 960,
++	.vdisplay = 1280, .vsync_start = 1288, .vsync_end = 1290, .vtotal = 1312,
++	.type = DRM_MODE_TYPE_DRIVER | DRM_MODE_TYPE_PREFERRED,
++};
++static int get_modes(struct drm_panel *panel, struct drm_connector *connector)
++{
++	return drm_connector_helper_get_modes_fixed(connector, &mode);
++}
++static const struct drm_panel_funcs funcs = {
++	.prepare = mako_prepare, .unprepare = mako_unprepare, .get_modes = get_modes,
++};
++static int mako_probe(struct mipi_dsi_device *dsi)
++{
++	struct device *dev = &dsi->dev;
++	struct mako_panel *p = devm_drm_panel_alloc(dev, struct mako_panel, panel, &funcs, DRM_MODE_CONNECTOR_DSI);
++	int ret;
++	if (IS_ERR(p))
++		return PTR_ERR(p);
++	p->load = devm_regulator_get(dev, "dsv-load");
++	if (IS_ERR(p->load))
++		return dev_err_probe(dev, PTR_ERR(p->load), "DSV supply\n");
++	p->reset = devm_gpiod_get(dev, "reset", GPIOD_OUT_HIGH);
++	if (IS_ERR(p->reset))
++		return dev_err_probe(dev, PTR_ERR(p->reset), "reset GPIO\n");
++	p->boost = devm_gpiod_get(dev, "boost", GPIOD_OUT_LOW);
++	if (IS_ERR(p->boost))
++		return dev_err_probe(dev, PTR_ERR(p->boost), "boost GPIO\n");
++	p->dsi = dsi;
++	dsi->lanes = 4;
++	dsi->format = MIPI_DSI_FMT_RGB888;
++	dsi->mode_flags = MIPI_DSI_MODE_VIDEO;
++	p->panel.prepare_prev_first = true;
++	mipi_dsi_set_drvdata(dsi, p);
++	ret = drm_panel_of_backlight(&p->panel);
++	if (ret)
++		return dev_err_probe(dev, ret, "backlight dependency\n");
++	drm_panel_add(&p->panel);
++	ret = devm_mipi_dsi_attach(dev, dsi);
++	if (ret)
++		drm_panel_remove(&p->panel);
++	return ret;
++}
++static void mako_remove(struct mipi_dsi_device *dsi)
++{
++	struct mako_panel *p = mipi_dsi_get_drvdata(dsi);
++	drm_panel_remove(&p->panel);
++}
++static const struct of_device_id ids[] = {
++	{ .compatible = "lge,mako-lgit-wxga" }, {}
++};
++MODULE_DEVICE_TABLE(of, ids);
++static struct mipi_dsi_driver mako_driver = {
++	.probe = mako_probe, .remove = mako_remove,
++	.driver = { .name = "mako-lgit", .of_match_table = ids },
++};
++module_mipi_dsi_driver(mako_driver);
++MODULE_LICENSE("GPL");
++MODULE_DESCRIPTION("LGIT WXGA diagnostic panel for Nexus 4");
+diff --git a/drivers/video/backlight/Kconfig b/drivers/video/backlight/Kconfig
+index dbf4ca23a..ee19554b7 100644
+--- a/drivers/video/backlight/Kconfig
++++ b/drivers/video/backlight/Kconfig
+@@ -215,6 +215,13 @@ config BACKLIGHT_SY7758
+ 	  Say Y to enable the backlight driver for the Silergy SY7758
+ 	  backlight controller found in Ayaneo Pocket S2.
+ 
++config BACKLIGHT_MAKO_LM3530
++	tristate "LM3530 backlight of the LG Nexus 4 (mako)"
++	depends on I2C && GPIOLIB && OF
++	help
++	  Say Y or M here to drive the TI LM3530 backlight of the LG Nexus 4
++	  (mako) in LG's non-PWM mode, with the HWEN GPIO.
++
+ config BACKLIGHT_LM3533
+ 	tristate "Backlight Driver for LM3533"
+ 	depends on MFD_LM3533
+diff --git a/drivers/video/backlight/Makefile b/drivers/video/backlight/Makefile
+index 34469711c..7a0c52e06 100644
+--- a/drivers/video/backlight/Makefile
++++ b/drivers/video/backlight/Makefile
+@@ -40,6 +40,7 @@ obj-$(CONFIG_BACKLIGHT_KTD253)		+= ktd253-backlight.o
+ obj-$(CONFIG_BACKLIGHT_KTD2801)		+= ktd2801-backlight.o
+ obj-$(CONFIG_BACKLIGHT_KTZ8866)		+= ktz8866.o
+ obj-$(CONFIG_BACKLIGHT_LM3509)		+= lm3509_bl.o
++obj-$(CONFIG_BACKLIGHT_MAKO_LM3530)	+= mako-backlight.o
+ obj-$(CONFIG_BACKLIGHT_LM3533)		+= lm3533_bl.o
+ obj-$(CONFIG_BACKLIGHT_LM3630A)		+= lm3630a_bl.o
+ obj-$(CONFIG_BACKLIGHT_LM3639)		+= lm3639_bl.o
+diff --git a/drivers/video/backlight/mako-backlight.c b/drivers/video/backlight/mako-backlight.c
+new file mode 100644
+index 000000000..13c8d6f71
+--- /dev/null
++++ b/drivers/video/backlight/mako-backlight.c
+@@ -0,0 +1,85 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/* LM3530 settings and HWEN timing from LG's Mako board and backlight drivers. */
++#include <linux/backlight.h>
++#include <linux/delay.h>
++#include <linux/gpio/consumer.h>
++#include <linux/i2c.h>
++#include <linux/module.h>
++
++struct mako_bl {
++	struct i2c_client *client;
++	struct gpio_desc *enable;
++	bool on;
++};
++static int set_brightness(struct backlight_device *bd)
++{
++	struct mako_bl *bl = bl_get_data(bd);
++	int brightness = backlight_get_brightness(bd);
++	int ret = 0;
++	if (!brightness) {
++		if (bl->on)
++			ret = i2c_smbus_write_byte_data(bl->client, 0x10, 0);
++		goto off;
++	}
++	if (!bl->on) {
++		gpiod_set_value_cansleep(bl->enable, 1);
++		usleep_range(1000, 2000);
++		ret = i2c_smbus_write_byte_data(bl->client, 0xa0, 0);
++		if (ret < 0)
++			goto off;
++		/* LG's non-PWM mode for direct brightness control. */
++		ret = i2c_smbus_write_byte_data(bl->client, 0x10, 0x17);
++		if (ret < 0)
++			goto off;
++		bl->on = true;
++	}
++	ret = i2c_smbus_write_byte_data(bl->client, 0xa0, brightness);
++	if (!ret)
++		return 0;
++off:
++	gpiod_set_value_cansleep(bl->enable, 0);
++	msleep(6);
++	bl->on = false;
++	if (ret < 0)
++		dev_err(&bl->client->dev, "LM3530 register write failed: %d\n", ret);
++	return ret;
++}
++static const struct backlight_ops ops = {
++	.options = BL_CORE_SUSPENDRESUME, .update_status = set_brightness,
++};
++static int mako_bl_probe(struct i2c_client *c)
++{
++	struct device *dev = &c->dev;
++	struct backlight_properties props = {
++		.type = BACKLIGHT_RAW, .max_brightness = 114, .brightness = 17,
++		.power = BACKLIGHT_POWER_OFF,
++	};
++	struct backlight_device *bd;
++	struct mako_bl *bl = devm_kzalloc(dev, sizeof(*bl), GFP_KERNEL);
++	if (!bl)
++		return -ENOMEM;
++	bl->client = c;
++	bl->enable = devm_gpiod_get(dev, "enable", GPIOD_OUT_LOW);
++	if (IS_ERR(bl->enable))
++		return dev_err_probe(dev, PTR_ERR(bl->enable), "HWEN GPIO\n");
++	bd = devm_backlight_device_register(dev, "mako-lm3530", dev, bl, &ops, &props);
++	if (IS_ERR(bd))
++		return PTR_ERR(bd);
++	i2c_set_clientdata(c, bd);
++	return 0;
++}
++static void mako_bl_shutdown(struct i2c_client *client)
++{
++	backlight_disable(i2c_get_clientdata(client));
++}
++static const struct of_device_id ids[] = {
++	{ .compatible = "lge,mako-lm3530" }, {}
++};
++MODULE_DEVICE_TABLE(of, ids);
++static struct i2c_driver mako_bl_driver = {
++	.probe = mako_bl_probe, .remove = mako_bl_shutdown, .shutdown = mako_bl_shutdown,
++	.driver = { .name = "mako-lm3530", .of_match_table = ids },
++};
++module_i2c_driver(mako_bl_driver);
++MODULE_LICENSE("GPL");
++MODULE_DESCRIPTION("LM3530 backlight for Nexus 4 diagnostic image");

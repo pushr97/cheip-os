@@ -1,0 +1,51 @@
+From 23f830b2d371bd7956d3f02be5b01376d95aa853 Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Sun, 13 Dec 2026 13:20:45 +0100
+Subject: [PATCH 17/20] drm/msm/a3xx: skip VBIF XIN halt where the ports do not
+ latch it
+
+Commit be0e82b8e0c9 ("drm/msm/a3xx: Drain VBIF before GPU suspend")
+waits for VBIF_XIN_HALT_CTRL1 to acknowledge every requested XIN port
+before runtime suspend. Commit b54346916544 narrowed the mask for
+A306/A306A, whose CTRL0 reads back 0x7.
+
+On the Adreno 320 of APQ8064 (Nexus 4, chip id 3.2.0.1) CTRL0 reads
+back 0 for any request, including each single bit 0-7, and CTRL1 stays
+0: there is no XIN halt. The poll then spins for the whole
+ADRENO_IDLE_TIMEOUT (1 s), a3xx_pm_suspend() returns -EBUSY, the GPU is
+never suspended, and every job submitted meanwhile blocks in
+rpm_resume() behind the failing suspend. With a UI renderer this
+happens after every 66 ms of GPU idle: 24% of submits were retired
+0.1-1 s late, and about 98 s of CPU in 229 s were spent spinning.
+
+Use the CTRL0 readback to limit the mask to the implemented ports and
+skip the halt when there are none.
+---
+ drivers/gpu/drm/msm/adreno/a3xx_gpu.c | 14 ++++++++++++++
+ 1 file changed, 14 insertions(+)
+
+diff --git a/drivers/gpu/drm/msm/adreno/a3xx_gpu.c b/drivers/gpu/drm/msm/adreno/a3xx_gpu.c
+index f672abd5e..9bd2df34e 100644
+--- a/drivers/gpu/drm/msm/adreno/a3xx_gpu.c
++++ b/drivers/gpu/drm/msm/adreno/a3xx_gpu.c
+@@ -510,6 +510,20 @@ static int a3xx_vbif_halt(struct msm_gpu *gpu)
+ 		mask = GENMASK(2, 0);
+ 
+ 	gpu_write(gpu, REG_A3XX_VBIF_XIN_HALT_CTRL0, mask);
++
++	/*
++	 * Only implemented XIN ports latch their halt request bit: A306
++	 * reads back 0x7, while A320 (APQ8064) reads back 0 because it has
++	 * no XIN halt at all. Waiting for an ack that can never come spins
++	 * for a whole second and fails every runtime suspend with -EBUSY,
++	 * stalling any job submitted meanwhile in rpm_resume().
++	 */
++	mask &= gpu_read(gpu, REG_A3XX_VBIF_XIN_HALT_CTRL0);
++	if (!mask) {
++		gpu_write(gpu, REG_A3XX_VBIF_XIN_HALT_CTRL0, 0);
++		return 0;
++	}
++
+ 	ret = spin_until(((ack = gpu_read(gpu, REG_A3XX_VBIF_XIN_HALT_CTRL1)) &
+ 			  mask) == mask);
+ 	gpu_write(gpu, REG_A3XX_VBIF_XIN_HALT_CTRL0, 0);

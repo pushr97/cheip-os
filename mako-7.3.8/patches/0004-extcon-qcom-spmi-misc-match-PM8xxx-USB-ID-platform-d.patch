@@ -1,0 +1,40 @@
+From 8c723b0b0b0dce1f7c6ad8849e310028e1573319 Mon Sep 17 00:00:00 2001
+From: Alexandre MINETTE <contact@alex-min.fr>
+Date: Tue, 4 Aug 2026 08:34:30 +0200
+Subject: [PATCH 04/20] extcon: qcom-spmi-misc: match PM8xxx USB ID platform
+ device
+
+The PM8xxx MFD registers the PM8921 USB ID detector as a platform device
+named "qcom-pm8xxx-usb-id". Its reused firmware node remains compatible
+with "qcom,pm8921", so it does not match the extcon driver's OF table.
+
+Add a platform device ID so the existing extcon driver binds to this
+device and consumes its named USB ID interrupt.
+
+Signed-off-by: Alexandre MINETTE <contact@alex-min.fr>
+Link: https://patch.msgid.link/20260804-mainline-send-v1-sending-v5-5-149dd4372ac8@alex-min.fr
+(cherry picked from commit 3cffb939b3340bcf3edf6d3c6a066120f9ac879d)
+---
+ drivers/extcon/extcon-qcom-spmi-misc.c | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/drivers/extcon/extcon-qcom-spmi-misc.c b/drivers/extcon/extcon-qcom-spmi-misc.c
+index 3c522c9c9..63651c28b 100644
+--- a/drivers/extcon/extcon-qcom-spmi-misc.c
++++ b/drivers/extcon/extcon-qcom-spmi-misc.c
+@@ -203,8 +203,15 @@ static const struct of_device_id qcom_usb_extcon_dt_match[] = {
+ };
+ MODULE_DEVICE_TABLE(of, qcom_usb_extcon_dt_match);
+ 
++static const struct platform_device_id qcom_usb_extcon_id[] = {
++	{ "qcom-pm8xxx-usb-id" },
++	{ }
++};
++MODULE_DEVICE_TABLE(platform, qcom_usb_extcon_id);
++
+ static struct platform_driver qcom_usb_extcon_driver = {
+ 	.probe		= qcom_usb_extcon_probe,
++	.id_table	= qcom_usb_extcon_id,
+ 	.driver		= {
+ 		.name	= "extcon-pm8941-misc",
+ 		.pm	= &qcom_usb_extcon_pm_ops,

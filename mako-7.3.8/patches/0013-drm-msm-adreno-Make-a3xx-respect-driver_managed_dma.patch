@@ -1,0 +1,24 @@
+From c126f33bdd2300f179ff214843072b10755d7dc8 Mon Sep 17 00:00:00 2001
+From: Alexandre MINETTE <contact@alex-min.fr>
+Date: Sun, 5 Jul 2026 16:03:07 +0200
+Subject: [PATCH 13/20] drm/msm/adreno: Make a3xx respect driver_managed_dma
+
+Signed-off-by: Alexandre MINETTE <contact@alex-min.fr>
+Status: Not-Mainlined-Yet
+(cherry picked from commit 0f9e948a8ac56923c4574699d215bd3943b2057c)
+---
+ drivers/gpu/drm/msm/adreno/adreno_device.c | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/drivers/gpu/drm/msm/adreno/adreno_device.c b/drivers/gpu/drm/msm/adreno/adreno_device.c
+index 05c77fe27..cabc61665 100644
+--- a/drivers/gpu/drm/msm/adreno/adreno_device.c
++++ b/drivers/gpu/drm/msm/adreno/adreno_device.c
+@@ -409,6 +409,7 @@ static struct platform_driver adreno_driver = {
+ 	.probe = adreno_probe,
+ 	.remove = adreno_remove,
+ 	.shutdown = adreno_shutdown,
++	.driver_managed_dma = true,
+ 	.driver = {
+ 		.name = "adreno",
+ 		.of_match_table = dt_match,

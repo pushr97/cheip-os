@@ -1,0 +1,45 @@
+From 9c6f487197432ba266da2c710297912fadb560ae Mon Sep 17 00:00:00 2001
+From: Eric Anderson <ejona86@gmail.com>
+Date: Sat, 4 Jul 2026 12:47:59 -0700
+Subject: [PATCH 10/20] dt-bindings: pinctrl: qcom,pmic-gpio: Add
+ qcom,no-inversion property
+
+The pm8xxx pinctrl driver since its introduction has preserved the
+hardware's inversion configuration. This means that an ACTIVE_LOW
+configuration in the devicetree doesn't imply that the signal coming
+into the hardware is ACTIVE_LOW, because a bootloader could have
+configured the inversion and the signal is actually ACTIVE_HIGH.
+
+Unfortunately, while I believe bootloader configuring inversion is rare,
+there's no way to know which device trees are depending on their
+bootloader configure inversion. So this change introduces a custom
+property for device trees to:
+
+1. opt-in to clearing the inversion, if present
+2. declare that their GPIO ACTIVE_LOW/HIGH configuration actually
+   represents the physical hardware signal
+
+Fixes: b4c45fe ("pinctrl: qcom: ssbi: Family A gpio & mpp drivers")
+Signed-off-by: Eric Anderson <ejona86@gmail.com>
+Status: Not-Mainlined-Yet
+(cherry picked from commit ab0b52b5a5e74b785c3ec524b58965cb9f7e3424)
+---
+ .../devicetree/bindings/pinctrl/qcom,pmic-gpio.yaml          | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/Documentation/devicetree/bindings/pinctrl/qcom,pmic-gpio.yaml b/Documentation/devicetree/bindings/pinctrl/qcom,pmic-gpio.yaml
+index c27e24cb2..52accd014 100644
+--- a/Documentation/devicetree/bindings/pinctrl/qcom,pmic-gpio.yaml
++++ b/Documentation/devicetree/bindings/pinctrl/qcom,pmic-gpio.yaml
+@@ -571,6 +571,11 @@ $defs:
+           <dt-bindings/pinctrl/qcom,pmic-gpio.h>
+         enum: [0, 1, 2, 3]
+ 
++      qcom,no-inversion:
++        $ref: /schemas/types.yaml#/definitions/flag
++        description:
++          Disable hardware-level polarity inversion on the pin.
++
+       drive-push-pull: true
+       drive-open-drain: true
+       drive-open-source: true

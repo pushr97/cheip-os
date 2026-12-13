@@ -1,0 +1,15 @@
+# ProjectMako K1 — Linux 7.3.8 per LG Nexus 4 (mako)
+
+Prima build del kernel su Linux 7.3.8 stabile (sostituisce R30, apq8064-mainline 7.2 @ 9e45147).
+
+- Sorgente: `git.kernel.org` stable, tag `v7.3.8`, commit `5c986616994475d0e5f56f22dfddd2fadcd2c07b` (verificato dallo script).
+- Patch: `patches/` (20, `git format-patch v7.3.8..mako-7.3.8`), applicate con `git am`:
+  - 0001–0016: dal fork apq8064-mainline (v7.2..9e45147), solo quelle utili ad APQ8064/mako (IOMMU, MDP4, driver_managed_dma, RMI4, clock USB, extcon PM8921, pinctrl ssbi no-inversion, chipidea udc). Escluse: Galaxy S4, MSM8960, expressatt/huashan, e il drain VBIF già presente in 7.3 (be0e82b8e0c9).
+  - 0017: `drm/msm/a3xx: skip VBIF XIN halt where the ports do not latch it` — sull'A320 il XIN halt non esiste (CTRL0 rilegge 0): senza questa patch ogni runtime suspend gira a vuoto 1 s e blocca le submit (lag dell'interfaccia).
+  - 0018: device tree del mako (display, backlight, touch, GPU 200 MHz, USB periferica). Il controller dei clock Krait è escluso finché non si capisce il blocco della R58 (ramo locale `kraitcc-7.3.8`).
+  - 0019: pannello LGIT e backlight LM3530 nel tree, come moduli `panel-mako.ko` e `mako-backlight.ko`.
+  - 0020: sequenza clock/reset USB della R30 (`mako-r30/patch-usb.py`).
+- Config: `R23-original.config` (postmarketOS, come R30) + `olddefconfig` + `DRM_PANEL_LGIT_MAKO=m`, `BACKLIGHT_MAKO_LM3530=m`, `HW_RANDOM_QCOM=m`. `QCOM_SPM` resta spento (porterebbe i core a 1,3 V: va con CPUFreq).
+- Artefatti (`mako-K1`): `zImage`, `mako.dtb`, `modules.tar.gz`, `Module.symvers`, `resolved.config`, `config-diff.txt`, `patches-applied.txt`, `build.log`, `SHA256SUMS`.
+
+Sorgente git delle patch: `~/ProjectNexus/mako/kernel/linux-7.3`, branch `mako-7.3.8` (sul PC del progetto).

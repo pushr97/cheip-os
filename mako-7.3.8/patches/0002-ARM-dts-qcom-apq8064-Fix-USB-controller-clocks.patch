@@ -1,0 +1,73 @@
+From c0a7c5261d34b840f81d8176c2e32236fd4a6455 Mon Sep 17 00:00:00 2001
+From: Alexandre MINETTE <contact@alex-min.fr>
+Date: Tue, 4 Aug 2026 08:34:28 +0200
+Subject: [PATCH 02/20] ARM: dts: qcom: apq8064: Fix USB controller clocks
+
+The APQ8064 HS USB controller nodes describe the transceiver clock as
+"core", but the ChipIdea MSM glue expects "core" to be the controller
+fabric clock and "fs" to be the transceiver clock.
+
+This mismatch can leave the fabric clock disabled while the controller is
+accessed. Some boards may tolerate that if the clock is already enabled
+elsewhere, but it is not a correct description of the hardware.
+
+Describe the RPM Daytona fabric clock as "core", the AHB clock as
+"iface", and the transceiver clock as "fs" for all APQ8064 HS USB
+controllers. Without this, USB does not probe reliably on Samsung Galaxy
+S4 because the fabric clock remains disabled.
+
+Link: https://lore.kernel.org/all/20260516-qcom-ci-hdrc-clock-fix-v2-1-aaec8d33d0aa@smankusors.com/
+Suggested-by: Antony Kurniawan Soemardi <linux@smankusors.com>
+Signed-off-by: Alexandre MINETTE <contact@alex-min.fr>
+Acked-by: Konrad Dybcio <konrad.dybcio@oss.qualcomm.com>
+Reviewed-by: Dmitry Baryshkov <dmitry.baryshkov@oss.qualcomm.com>
+Reviewed-by: Linus Walleij <linusw@kernel.org>
+Link: https://patch.msgid.link/20260804-mainline-send-v1-sending-v5-3-149dd4372ac8@alex-min.fr
+(cherry picked from commit 8accaa6881234d8d66660f4a354da6a8ce015660)
+---
+ arch/arm/boot/dts/qcom/qcom-apq8064.dtsi | 18 ++++++++++++------
+ 1 file changed, 12 insertions(+), 6 deletions(-)
+
+diff --git a/arch/arm/boot/dts/qcom/qcom-apq8064.dtsi b/arch/arm/boot/dts/qcom/qcom-apq8064.dtsi
+index 09062b2ad..d64a162ab 100644
+--- a/arch/arm/boot/dts/qcom/qcom-apq8064.dtsi
++++ b/arch/arm/boot/dts/qcom/qcom-apq8064.dtsi
+@@ -813,8 +813,10 @@ usb1: usb@12500000 {
+ 			reg = <0x12500000 0x200>,
+ 			      <0x12500200 0x200>;
+ 			interrupts = <GIC_SPI 100 IRQ_TYPE_LEVEL_HIGH>;
+-			clocks = <&gcc USB_HS1_XCVR_CLK>, <&gcc USB_HS1_H_CLK>;
+-			clock-names = "core", "iface";
++			clocks = <&gcc USB_HS1_H_CLK>,
++				 <&rpmcc RPM_DAYTONA_FABRIC_CLK>,
++				 <&gcc USB_HS1_XCVR_CLK>;
++			clock-names = "iface", "core", "fs";
+ 			assigned-clocks = <&gcc USB_HS1_XCVR_CLK>;
+ 			assigned-clock-rates = <60000000>;
+ 			resets = <&gcc USB_HS1_RESET>;
+@@ -844,8 +846,10 @@ usb3: usb@12520000 {
+ 			reg = <0x12520000 0x200>,
+ 			      <0x12520200 0x200>;
+ 			interrupts = <GIC_SPI 188 IRQ_TYPE_LEVEL_HIGH>;
+-			clocks = <&gcc USB_HS3_XCVR_CLK>, <&gcc USB_HS3_H_CLK>;
+-			clock-names = "core", "iface";
++			clocks = <&gcc USB_HS3_H_CLK>,
++				 <&rpmcc RPM_DAYTONA_FABRIC_CLK>,
++				 <&gcc USB_HS3_XCVR_CLK>;
++			clock-names = "iface", "core", "fs";
+ 			assigned-clocks = <&gcc USB_HS3_XCVR_CLK>;
+ 			assigned-clock-rates = <60000000>;
+ 			resets = <&gcc USB_HS3_RESET>;
+@@ -875,8 +879,10 @@ usb4: usb@12530000 {
+ 			reg = <0x12530000 0x200>,
+ 			      <0x12530200 0x200>;
+ 			interrupts = <GIC_SPI 215 IRQ_TYPE_LEVEL_HIGH>;
+-			clocks = <&gcc USB_HS4_XCVR_CLK>, <&gcc USB_HS4_H_CLK>;
+-			clock-names = "core", "iface";
++			clocks = <&gcc USB_HS4_H_CLK>,
++				 <&rpmcc RPM_DAYTONA_FABRIC_CLK>,
++				 <&gcc USB_HS4_XCVR_CLK>;
++			clock-names = "iface", "core", "fs";
+ 			assigned-clocks = <&gcc USB_HS4_XCVR_CLK>;
+ 			assigned-clock-rates = <60000000>;
+ 			resets = <&gcc USB_HS4_RESET>;

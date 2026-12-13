@@ -1,0 +1,93 @@
+#!/usr/bin/env bash
+# ProjectMako K1: Linux 7.3.8 stable + mako patch series, built like R30
+# (Alpine edge, clang/LLVM 23, R23 postmarketOS config).
+set -euo pipefail
+cd /workspace
+ROOT=$PWD
+HERE=$ROOT/mako-7.3.8
+SRC=$ROOT/.k1-work/linux
+OUT=$ROOT/.k1-work/out
+STAGE=$ROOT/.k1-work/stage
+ART=$ROOT/k1-artifacts
+TAG=v7.3.8
+COMMIT=5c986616994475d0e5f56f22dfddd2fadcd2c07b
+REV=K1
+mkdir -p "$ART" "$OUT" "$STAGE" "$ROOT/.ccache-k1"
+exec > >(tee "$ART/build.log") 2>&1
+
+apk add --no-cache bash build-base clang llvm lld ccache git curl \
+    flex bison bc perl python3 elfutils-dev openssl openssl-dev \
+    pahole cpio rsync xz zstd zstd-dev kmod coreutils diffutils findutils linux-headers
+openssl version
+clang --version
+ld.lld --version
+pahole --version
+apk info -vv > "$ART/toolchain-packages.txt"
+clang --version | grep -Eq 'clang version 23\.'
+echo '0abb1dfe838e526d39bab8282110e5a76ef94232567b988133e71a87bd7cd406  mako-7.3.8/R23-original.config' | sha256sum -c -
+
+# Upstream stable tree, pinned by commit hash.
+git clone --depth=1 --branch "$TAG" \
+    https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git "$SRC"
+[[ "$(git -C "$SRC" rev-parse HEAD)" == "$COMMIT" ]]
+printf '%s %s\n' "$TAG" "$COMMIT" > "$ART/source-commit.txt"
+
+# Mako patch series (exported with git format-patch v7.3.8..mako-7.3.8).
+git -C "$SRC" -c user.name=project-mako -c user.email=project-mako@localhost \
+    am --quiet "$HERE"/patches/*.patch
+git -C "$SRC" log --oneline "$COMMIT"..HEAD | tee "$ART/patches-applied.txt"
+[[ "$(wc -l < "$ART/patches-applied.txt")" == "$(ls "$HERE"/patches/*.patch | wc -l)" ]]
+
+export ARCH=arm LLVM=1 KBUILD_BUILD_USER=project-mako KBUILD_BUILD_HOST=$REV
+export CCACHE_DIR="$ROOT/.ccache-k1"
+export CCACHE_COMPILERCHECK=content
+ccache --max-size=2G
+cp "$HERE/R23-original.config" "$OUT/.config"
+"$SRC/scripts/config" --file "$OUT/.config" \
+    --set-str LOCALVERSION "-postmarketos-qcom-apq8064-$REV" --disable LOCALVERSION_AUTO \
+    --module DRM_PANEL_LGIT_MAKO --module BACKLIGHT_MAKO_LM3530 --module HW_RANDOM_QCOM
+make -C "$SRC" O="$OUT" CC="ccache clang" olddefconfig
+cp "$OUT/.config" "$ART/resolved.config"
+python3 "$SRC/scripts/diffconfig" "$HERE/R23-original.config" "$OUT/.config" | tee "$ART/config-diff.txt"
+python3 - "$HERE/R23-original.config" "$OUT/.config" <<'PY'
+import sys
+from pathlib import Path
+def read(p):
+    return dict(line.split("=",1) for line in Path(p).read_text().splitlines() if line.startswith("CONFIG_") and "=" in line)
+a,b=read(sys.argv[1]),read(sys.argv[2])
+critical=("ARCH_QCOM ARM_APPENDED_DTB ARM_ATAG_DTB_COMPAT BLK_DEV_INITRD VFP NEON HIGHMEM SMP MODULES MODVERSIONS MMC MMC_ARMMMCI EXT4_FS USB_GADGET USB_CHIPIDEA USB_CHIPIDEA_MSM USB_CHIPIDEA_UDC USB_CONFIGFS USB_CONFIGFS_ACM USB_F_ACM USB_U_SERIAL USB_LIBCOMPOSITE DRM_MSM DRM_MSM_MDP4 DRM_MSM_DSI DRM_MSM_DSI_28NM_8960_PHY PSTORE PSTORE_RAM CFI CFI_ICALL_NORMALIZE_INTEGERS DEBUG_INFO_BTF DEBUG_INFO_BTF_MODULES KRAITCC KPSS_XCC SYSCTL").split()
+bad=[]
+for k in critical:
+    key="CONFIG_"+k
+    x,y=a.get(key,"n"),b.get(key,"n")
+    print(f"{key}: {x} -> {y}")
+    if x!=y and k!="SYSCTL": bad.append(key)
+for k in ("DRM_PANEL_LGIT_MAKO","BACKLIGHT_MAKO_LM3530"):
+    v=b.get("CONFIG_"+k,"n"); print(f"CONFIG_{k}: {v}")
+    if v!="m": bad.append("CONFIG_"+k)
+if b.get("CONFIG_SYSCTL")!="y": bad.append("CONFIG_SYSCTL")
+if bad: raise SystemExit("Critical configuration changed: "+", ".join(bad))
+PY
+release=$(make -s -C "$SRC" O="$OUT" CC="ccache clang" kernelrelease)
+[[ "$release" == 7.3.8*$REV ]]
+printf '%s\n' "$release" > "$ART/kernelrelease.txt"
+df -h "$ROOT"
+make -C "$SRC" O="$OUT" CC="ccache clang" -j"$(nproc)" zImage modules qcom/qcom-apq8064-lg-nexus4-mako.dtb
+test -s "$OUT/arch/arm/boot/zImage"
+test -s "$OUT/Module.symvers"
+test -s "$OUT/arch/arm/boot/dts/qcom/qcom-apq8064-lg-nexus4-mako.dtb"
+llvm-strings "$OUT/vmlinux" > "$ROOT/.k1-work/vmlinux-strings.txt"
+grep -F 'R30: USB clock and reset sequence completed' "$ROOT/.k1-work/vmlinux-strings.txt"
+make -C "$SRC" O="$OUT" CC="ccache clang" INSTALL_MOD_PATH="$STAGE" INSTALL_MOD_STRIP=1 modules_install
+find "$STAGE/lib/modules" -maxdepth 2 -type l \( -name build -o -name source \) -delete
+for mod in libcomposite usb_f_acm u_serial panel-mako mako-backlight evdev overlay; do
+    find "$STAGE" -type f \( -name "$mod.ko" -o -name "$mod.ko.zst" -o -name "$mod.ko.xz" -o -name "$mod.ko.gz" \) | tee "$ART/$mod-path.txt"
+    test -s "$ART/$mod-path.txt"
+done
+cp "$OUT/arch/arm/boot/zImage" "$ART/zImage"
+cp "$OUT/arch/arm/boot/dts/qcom/qcom-apq8064-lg-nexus4-mako.dtb" "$ART/mako.dtb"
+cp "$OUT/Module.symvers" "$ART/Module.symvers"
+tar -C "$STAGE" -czf "$ART/modules.tar.gz" .
+ccache --show-stats > "$ART/ccache.txt"
+(cd "$ART"; sha256sum zImage mako.dtb modules.tar.gz resolved.config Module.symvers > SHA256SUMS)
+echo "K1 BUILD COMPLETE"

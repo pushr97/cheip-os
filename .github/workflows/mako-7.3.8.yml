@@ -1,0 +1,35 @@
+name: ProjectMako K1 (Linux 7.3.8)
+on:
+  push:
+    branches: [mako-7.3.8]
+    paths:
+      - 'mako-7.3.8/**'
+      - '.github/workflows/mako-7.3.8.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  kernel:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/cache@v4
+        with:
+          path: .ccache-k1
+          key: mako-k1-alpine-llvm23-${{ github.sha }}
+          restore-keys: |
+            mako-k1-alpine-llvm23-
+      - name: Build Linux 7.3.8 in Alpine edge
+        run: |
+          mkdir -p k1-artifacts .ccache-k1
+          docker run --rm -v "$PWD:/workspace" -w /workspace alpine:edge sh -c 'apk add --no-cache bash && bash mako-7.3.8/build.sh'
+      - name: Upload diagnostics and kernel
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mako-K1
+          path: k1-artifacts/
+          if-no-files-found: warn

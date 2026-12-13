@@ -1,0 +1,204 @@
+From 90e38d180eabfb831a58d214286d6835e1dbbdcd Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Sun, 13 Dec 2026 12:28:55 +0100
+Subject: [PATCH 18/20] ARM: dts: qcom: apq8064-mako: display, backlight,
+ touch, GPU 200 MHz, USB periferica (equivalente al DTB binario R48)
+
+Riporta come sorgente le modifiche applicate in binario fino a R48:
+- pannello LGIT WXGA su DSI0 (lge,mako-lgit-wxga), regolatore fisso DSV (GPIO86)
+- backlight LM3530 su GSBI1 I2C
+- touchscreen Synaptics RMI4 su GSBI3 I2C, L15 3,3 V e L22 sempre accesi
+- GPU qcom,adreno-320.1 (chip id 0x03020001) e OPP 200 MHz al posto di 450 MHz
+- L8 minimo 3,0 V, USB1 in modalita periferica
+
+Verifica: DTB compilato = R38.dtb di R48 a meno della numerazione dei phandle.
+---
+ .../dts/qcom/qcom-apq8064-lg-nexus4-mako.dts  | 116 +++++++++++++++++-
+ build-mako-dtb.sh                             |  12 ++
+ 2 files changed, 125 insertions(+), 3 deletions(-)
+ create mode 100755 build-mako-dtb.sh
+
+diff --git a/arch/arm/boot/dts/qcom/qcom-apq8064-lg-nexus4-mako.dts b/arch/arm/boot/dts/qcom/qcom-apq8064-lg-nexus4-mako.dts
+index fdbbc1389..558d037bb 100644
+--- a/arch/arm/boot/dts/qcom/qcom-apq8064-lg-nexus4-mako.dts
++++ b/arch/arm/boot/dts/qcom/qcom-apq8064-lg-nexus4-mako.dts
+@@ -1,6 +1,7 @@
+ // SPDX-License-Identifier: GPL-2.0-only
+ #include <dt-bindings/gpio/gpio.h>
+ #include <dt-bindings/input/input.h>
++#include <dt-bindings/interrupt-controller/irq.h>
+ #include <dt-bindings/mfd/qcom-rpm.h>
+ #include <dt-bindings/pinctrl/qcom,pmic-gpio.h>
+ 
+@@ -29,6 +30,13 @@ battery_cell: battery-cell {
+ 		operating-range-celsius = <0 45>;
+ 	};
+ 
++	dsv_load: regulator-dsv-load {
++		compatible = "regulator-fixed";
++		regulator-name = "mako-dsv-load";
++		gpio = <&tlmm_pinmux 86 GPIO_ACTIVE_HIGH>;
++		enable-active-high;
++	};
++
+ 	reserved-memory {
+ 		#address-cells = <1>;
+ 		#size-cells = <1>;
+@@ -54,6 +62,12 @@ &gsbi1_i2c {
+ 	clock-frequency = <200000>;
+ 
+ 	status = "okay";
++
++	backlight: backlight@38 {
++		compatible = "lge,mako-lm3530";
++		reg = <0x38>;
++		enable-gpios = <&pm8921_gpio 24 GPIO_ACTIVE_HIGH>;
++	};
+ };
+ 
+ &gsbi4 {
+@@ -162,7 +176,7 @@ pm8921_l6: l6 {
+ 
+ 		/* mipi_dsi.1-dsi_vci */
+ 		pm8921_l8: l8 {
+-			regulator-min-microvolt = <2800000>;
++			regulator-min-microvolt = <3000000>;
+ 			regulator-max-microvolt = <3000000>;
+ 			bias-pull-down;
+ 		};
+@@ -183,8 +197,9 @@ pm8921_l11: l11 {
+ 
+ 		/* touch_vdd */
+ 		pm8921_l15: l15 {
+-			regulator-min-microvolt = <1800000>;
+-			regulator-max-microvolt = <2950000>;
++			regulator-min-microvolt = <3300000>;
++			regulator-max-microvolt = <3300000>;
++			regulator-always-on;
+ 			bias-pull-down;
+ 		};
+ 
+@@ -199,6 +214,7 @@ pm8921_l18: l18 {
+ 		pm8921_l22: l22 {
+ 			regulator-min-microvolt = <1800000>;
+ 			regulator-max-microvolt = <1800000>;
++			regulator-always-on;
+ 			bias-pull-down;
+ 		};
+ 
+@@ -357,3 +373,97 @@ &sdcc1 {
+ 
+ 	status = "okay";
+ };
++
++/* Display: pannello LGIT WXGA su DSI (sequenze dal kernel Android LG, vedi R31) */
++&dsi0 {
++	vdda-supply = <&pm8921_l2>;
++	avdd-supply = <&pm8921_l8>;
++	vddio-supply = <&pm8921_lvs6>;
++
++	status = "okay";
++
++	panel@0 {
++		compatible = "lge,mako-lgit-wxga";
++		reg = <0>;
++		backlight = <&backlight>;
++		dsv-load-supply = <&dsv_load>;
++		boost-gpios = <&tlmm_pinmux 57 GPIO_ACTIVE_HIGH>;
++		reset-gpios = <&pm8921_gpio 42 GPIO_ACTIVE_LOW>;
++
++		port {
++			panel_in: endpoint {
++				remote-endpoint = <&dsi0_out>;
++			};
++		};
++	};
++};
++
++&dsi0_in {
++	remote-endpoint = <&mdp_dsi1_out>;
++};
++
++&dsi0_out {
++	remote-endpoint = <&panel_in>;
++	data-lanes = <0 1 2 3>;
++};
++
++&dsi0_phy {
++	vddio-supply = <&pm8921_lvs6>;
++
++	status = "okay";
++};
++
++&mdp_dsi1_out {
++	remote-endpoint = <&dsi0_in>;
++};
++
++/* GPU: chip id letto in R46 = 0x03020001 (Adreno 320 patch 1) */
++&gpu {
++	compatible = "qcom,adreno-320.1", "qcom,adreno";
++};
++
++/* GPU: a 450 MHz (PLL15) gfx3d resta "stuck at off"; 200 MHz (PLL2) funziona (R38) */
++&gpu_opp_table {
++	/delete-node/ opp-450000000;
++
++	opp-200000000 {
++		opp-hz = /bits/ 64 <200000000>;
++	};
++};
++
++/* Touchscreen Synaptics PLG137 (RMI4 F11) su GSBI3 */
++&gsbi3 {
++	qcom,mode = <GSBI_PROT_I2C>;
++
++	status = "okay";
++};
++
++&gsbi3_i2c {
++	clock-frequency = <100000>;
++
++	status = "okay";
++
++	touchscreen@20 {
++		compatible = "syna,rmi4-i2c";
++		reg = <0x20>;
++		interrupt-parent = <&tlmm_pinmux>;
++		interrupts = <6 IRQ_TYPE_EDGE_FALLING>;
++		vdd-supply = <&pm8921_l15>;
++		vio-supply = <&pm8921_l22>;
++		syna,startup-delay-ms = <400>;
++
++		status = "okay";
++	};
++};
++
++/* USB gadget (periferica), come in R48 */
++&usb_hs1_phy {
++	v3p3-supply = <&pm8921_l3>;
++	v1p8-supply = <&pm8921_l4>;
++};
++
++&usb1 {
++	dr_mode = "peripheral";
++
++	status = "okay";
++};
+diff --git a/build-mako-dtb.sh b/build-mako-dtb.sh
+new file mode 100755
+index 000000000..3881c7dd5
+--- /dev/null
++++ b/build-mako-dtb.sh
+@@ -0,0 +1,12 @@
++#!/usr/bin/env bash
++# Compila il DTB del Nexus 4 da questi sorgenti (cpp + dtc, come fa Kbuild).
++# Uso: build-mako-dtb.sh <output.dtb>
++set -euo pipefail
++H=$(cd "$(dirname "$0")" && pwd)
++OUT=${1:?output.dtb}
++TMP=$(mktemp)
++cpp -nostdinc -undef -D__DTS__ -x assembler-with-cpp \
++    -I "$H/include" -I "$H/arch/arm/boot/dts/qcom" -I "$H/scripts/dtc/include-prefixes" \
++    "$H/arch/arm/boot/dts/qcom/qcom-apq8064-lg-nexus4-mako.dts" -o "$TMP"
++dtc -I dts -O dtb -W no-unit_address_vs_reg -o "$OUT" "$TMP"
++rm -f "$TMP"

@@ -1,0 +1,28 @@
+From 22008236faea95bf7aeac6f5b1f9661e87a35d04 Mon Sep 17 00:00:00 2001
+From: Alexandre MINETTE <contact@alex-min.fr>
+Date: Fri, 10 Jul 2026 23:16:05 +0200
+Subject: [PATCH 15/20] misc: Fix PostmarketOS apk build
+
+This file is necessary to make the PostmarketOS APKBUILD work without an error.
+
+Otherwise the build fails with this error:
+
+./tools/include/uapi/linux/types.h:5:10: fatal error: 'asm-generic/int-ll64.h' file not found
+    5 | #include <asm-generic/int-ll64.h>
+      |          ^~~~~~~~~~~~~~~~~~~~~~~~
+
+The reason of the failed build is unknown, maybe a PostmarketOS quirk?
+
+(cherry picked from commit c7c57a3e17c2331f73113e5d3bd98748ca1779a1)
+---
+ tools/include/uapi/asm-generic/int-ll64.h | 1 +
+ 1 file changed, 1 insertion(+)
+ create mode 100644 tools/include/uapi/asm-generic/int-ll64.h
+
+diff --git a/tools/include/uapi/asm-generic/int-ll64.h b/tools/include/uapi/asm-generic/int-ll64.h
+new file mode 100644
+index 000000000..d1c710d57
+--- /dev/null
++++ b/tools/include/uapi/asm-generic/int-ll64.h
+@@ -0,0 +1 @@
++#include "../../../../include/uapi/asm-generic/int-ll64.h"

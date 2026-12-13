@@ -1,0 +1,51 @@
+From c846fda37e587fdf603d9bc3b74d45e2e7af3af3 Mon Sep 17 00:00:00 2001
+From: Alexandre MINETTE <contact@alex-min.fr>
+Date: Fri, 3 Jul 2026 22:07:50 +0200
+Subject: [PATCH 08/20] Input: synaptics-rmi4 - Remove f01_container
+ initialization check
+
+This creates a race condition which prevents the Samsung Galaxy S4 touch screen to work.
+
+Signed-off-by: Alexandre MINETTE <contact@alex-min.fr>
+Status: Not-Mainlined-Yet
+(cherry picked from commit 645281d66b4b6a6c382f57c708090526c46d0d76)
+---
+ drivers/input/rmi4/rmi_driver.c | 9 +++------
+ drivers/input/rmi4/rmi_f34.c    | 4 +---
+ 2 files changed, 4 insertions(+), 9 deletions(-)
+
+diff --git a/drivers/input/rmi4/rmi_driver.c b/drivers/input/rmi4/rmi_driver.c
+index a349dfd17..be43769cd 100644
+--- a/drivers/input/rmi4/rmi_driver.c
++++ b/drivers/input/rmi4/rmi_driver.c
+@@ -1286,12 +1286,9 @@ static int rmi_driver_probe(struct device *dev)
+ 	if (retval < 0)
+ 		goto err_destroy_functions;
+ 
+-	if (data->f01_container->dev.driver) {
+-		/* Driver already bound, so enable ATTN now. */
+-		retval = rmi_enable_sensor(rmi_dev);
+-		if (retval)
+-			goto err_disable_irq;
+-	}
++	retval = rmi_enable_sensor(rmi_dev);
++	if (retval)
++		goto err_disable_irq;
+ 
+ 	return 0;
+ 
+diff --git a/drivers/input/rmi4/rmi_f34.c b/drivers/input/rmi4/rmi_f34.c
+index f1947f03b..d042c5911 100644
+--- a/drivers/input/rmi4/rmi_f34.c
++++ b/drivers/input/rmi4/rmi_f34.c
+@@ -436,9 +436,7 @@ static int rmi_firmware_update(struct rmi_driver_data *data,
+ 
+ 	rmi_enable_irq(rmi_dev, false);
+ 
+-	if (data->f01_container->dev.driver)
+-		/* Driver already bound, so enable ATTN now. */
+-		return rmi_enable_sensor(rmi_dev);
++	return rmi_enable_sensor(rmi_dev);
+ 
+ 	rmi_dbg(RMI_DEBUG_FN, dev, "%s complete\n", __func__);
+ 

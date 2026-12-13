@@ -1,0 +1,50 @@
+From cb0a5042dac8a59ea7ca25da3141677deab12c7a Mon Sep 17 00:00:00 2001
+From: Eric Anderson <ejona86@gmail.com>
+Date: Sat, 4 Jul 2026 12:36:39 -0700
+Subject: [PATCH 12/20] ARM: dts: qcom: nexus7: Disable PMIC GPIO inversion for
+ volume keys
+
+Signed-off-by: Eric Anderson <ejona86@gmail.com>
+Status: Not-Mainlined-Yet
+(cherry picked from commit 03b9179a94e2399b81180f519b783f8d55e4bd34)
+---
+ .../dts/qcom/qcom-apq8064-asus-nexus7-flo.dts    | 16 ++++++++++++++--
+ 1 file changed, 14 insertions(+), 2 deletions(-)
+
+diff --git a/arch/arm/boot/dts/qcom/qcom-apq8064-asus-nexus7-flo.dts b/arch/arm/boot/dts/qcom/qcom-apq8064-asus-nexus7-flo.dts
+index 947183992..55fb58d1f 100644
+--- a/arch/arm/boot/dts/qcom/qcom-apq8064-asus-nexus7-flo.dts
++++ b/arch/arm/boot/dts/qcom/qcom-apq8064-asus-nexus7-flo.dts
+@@ -48,14 +48,17 @@ ext_3p3v: regulator-ext-3p3v {
+ 
+ 	gpio-keys {
+ 		compatible = "gpio-keys";
++		pinctrl-names = "default";
++		pinctrl-0 = <&volume_keys_pin_a>;
++
+ 		key-volume-up {
+ 			label = "Volume Up";
+-			gpios = <&pm8921_gpio 4 GPIO_ACTIVE_HIGH>;
++			gpios = <&pm8921_gpio 4 GPIO_ACTIVE_LOW>;
+ 			linux,code = <KEY_VOLUMEUP>;
+ 		};
+ 		key-volume-down {
+ 			label = "Volume Down";
+-			gpios = <&pm8921_gpio 38 GPIO_ACTIVE_HIGH>;
++			gpios = <&pm8921_gpio 38 GPIO_ACTIVE_LOW>;
+ 			linux,code = <KEY_VOLUMEDOWN>;
+ 		};
+ 	};
+@@ -357,3 +360,12 @@ &usb1 {
+ 	dr_mode = "otg";
+ 	status = "okay";
+ };
++
++&pm8921_gpio {
++	volume_keys_pin_a: volume-keys-active {
++		pins = "gpio4", "gpio38";
++		function = "normal";
++		bias-disable;
++		qcom,no-inversion;
++	};
++};

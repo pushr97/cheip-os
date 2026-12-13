@@ -1,0 +1,26 @@
+From 92775f6c21a235ee1d6688d1959ba461d3c52a85 Mon Sep 17 00:00:00 2001
+From: Alexandre MINETTE <contact@alex-min.fr>
+Date: Fri, 24 Apr 2026 19:58:18 +0200
+Subject: [PATCH 07/20] arm: dts: qcom: apq8064: add GPU cooling cells
+
+Needed for mdp4 & GPU acceleration.
+
+Signed-off-by: Alexandre MINETTE <contact@alex-min.fr>
+Status: Not-Mainlined-Yet
+(cherry picked from commit 7765e295f6d137da62a1aaeb7f3f6fa2e48e3f95)
+---
+ arch/arm/boot/dts/qcom/qcom-apq8064.dtsi | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/arch/arm/boot/dts/qcom/qcom-apq8064.dtsi b/arch/arm/boot/dts/qcom/qcom-apq8064.dtsi
+index d64a162ab..d7fe28145 100644
+--- a/arch/arm/boot/dts/qcom/qcom-apq8064.dtsi
++++ b/arch/arm/boot/dts/qcom/qcom-apq8064.dtsi
+@@ -1033,6 +1033,7 @@ tcsr: syscon@1a400000 {
+ 
+ 		gpu: gpu@4300000 {
+ 			compatible = "qcom,adreno-320.2", "qcom,adreno";
++			#cooling-cells = <2>;
+ 			reg = <0x04300000 0x20000>;
+ 			reg-names = "kgsl_3d0_reg_memory";
+ 			interrupts = <GIC_SPI 80 IRQ_TYPE_LEVEL_HIGH>;

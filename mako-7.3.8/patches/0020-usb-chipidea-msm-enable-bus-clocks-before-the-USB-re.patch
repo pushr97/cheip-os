@@ -1,0 +1,82 @@
+From 2ceb630a034c1996bd39995fe070f88d84bffefe Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Sun, 13 Dec 2026 13:21:31 +0100
+Subject: [PATCH 20/20] usb: chipidea: msm: enable bus clocks before the USB
+ reset
+
+ProjectMako R30: on the Nexus 4 the controller reset done by
+ci_hdrc_msm_probe() needs the core and iface clocks running, or the
+controller does not come out of reset. Enable core, iface and fs
+clocks, assert and deassert the reset with a 10 ms pulse, then drop
+the transceiver clock as before.
+
+Same change as mako-r30/patch-usb.py in pushr97/cheip-os.
+---
+ drivers/usb/chipidea/ci_hdrc_msm.c | 42 +++++++++++++++++++++---------
+ 1 file changed, 30 insertions(+), 12 deletions(-)
+
+diff --git a/drivers/usb/chipidea/ci_hdrc_msm.c b/drivers/usb/chipidea/ci_hdrc_msm.c
+index 3ab3daa78..9272c5f9a 100644
+--- a/drivers/usb/chipidea/ci_hdrc_msm.c
++++ b/drivers/usb/chipidea/ci_hdrc_msm.c
+@@ -220,23 +220,39 @@ static int ci_hdrc_msm_probe(struct platform_device *pdev)
+ 	if (ret)
+ 		return ret;
+ 
+-	ret = clk_prepare_enable(ci->fs_clk);
+-	if (ret)
+-		return ret;
+-
+-	reset_control_assert(reset);
+-	usleep_range(10000, 12000);
+-	reset_control_deassert(reset);
+-
+-	clk_disable_unprepare(ci->fs_clk);
+-
++	/* ProjectMako R30: enable bus clocks before USB reset. */
+ 	ret = clk_prepare_enable(ci->core_clk);
+ 	if (ret)
+-		return ret;
++		return dev_err_probe(&pdev->dev, ret, "R30: core clock failed\n");
+ 
+ 	ret = clk_prepare_enable(ci->iface_clk);
+-	if (ret)
++	if (ret) {
++		dev_err_probe(&pdev->dev, ret, "R30: iface clock failed\n");
+ 		goto err_iface;
++	}
++
++	ret = clk_prepare_enable(ci->fs_clk);
++	if (ret) {
++		dev_err_probe(&pdev->dev, ret, "R30: transceiver clock failed\n");
++		goto err_mux;
++	}
++
++	ret = reset_control_assert(reset);
++	if (ret) {
++		dev_err_probe(&pdev->dev, ret, "R30: reset assert failed\n");
++		goto err_fs;
++	}
++
++	usleep_range(10000, 12000);
++
++	ret = reset_control_deassert(reset);
++	if (ret) {
++		dev_err_probe(&pdev->dev, ret, "R30: reset deassert failed\n");
++		goto err_fs;
++	}
++
++	clk_disable_unprepare(ci->fs_clk);
++	dev_info(&pdev->dev, "R30: USB clock and reset sequence completed\n");
+ 
+ 	ret = ci_hdrc_msm_mux_phy(ci, pdev);
+ 	if (ret)
+@@ -267,6 +283,8 @@ static int ci_hdrc_msm_probe(struct platform_device *pdev)
+ 
+ 	return 0;
+ 
++err_fs:
++	clk_disable_unprepare(ci->fs_clk);
+ err_mux:
+ 	clk_disable_unprepare(ci->iface_clk);
+ err_iface:
