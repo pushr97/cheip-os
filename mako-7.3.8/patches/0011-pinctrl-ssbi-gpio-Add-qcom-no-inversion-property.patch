@@ -1,7 +1,7 @@
 From b964ea242f20d17c8c8cc69a0ad92d8834c0b601 Mon Sep 17 00:00:00 2001
 From: Eric Anderson <ejona86@gmail.com>
 Date: Sat, 4 Jul 2026 12:36:26 -0700
-Subject: [PATCH 11/22] pinctrl: ssbi-gpio: Add qcom,no-inversion property
+Subject: [PATCH 11/23] pinctrl: ssbi-gpio: Add qcom,no-inversion property
 
 Signed-off-by: Eric Anderson <ejona86@gmail.com>
 Status: Not-Mainlined-Yet

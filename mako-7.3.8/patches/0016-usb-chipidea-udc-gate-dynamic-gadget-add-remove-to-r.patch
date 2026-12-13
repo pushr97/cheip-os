@@ -1,7 +1,7 @@
 From 95517bcfeae7c30117328a5ef4af2d083aa10a56 Mon Sep 17 00:00:00 2001
 From: Alexandre MINETTE <contact@alex-min.fr>
 Date: Fri, 4 Sep 2026 15:27:38 +0200
-Subject: [PATCH 16/22] usb: chipidea: udc: gate dynamic gadget add/remove to
+Subject: [PATCH 16/23] usb: chipidea: udc: gate dynamic gadget add/remove to
  role-switch boards
 
 dd0c03d68522 ("usb: chipidea: udc: support dynamic gadget add/remove")

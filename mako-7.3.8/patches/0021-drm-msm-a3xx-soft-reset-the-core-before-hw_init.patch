@@ -1,7 +1,7 @@
 From 2fca32fb2b73b04cdbf8305be99d150189d74a68 Mon Sep 17 00:00:00 2001
 From: Project Nexus <nexus@localhost>
 Date: Sun, 13 Dec 2026 14:46:20 +0100
-Subject: [PATCH 21/22] drm/msm/a3xx: soft reset the core before hw_init
+Subject: [PATCH 21/23] drm/msm/a3xx: soft reset the core before hw_init
 
 On APQ8064 (Adreno 320) the GPU rails are not described, so runtime
 suspend only gates the clocks and the core keeps its state. Once

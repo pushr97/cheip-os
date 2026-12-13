@@ -29,3 +29,7 @@ K3 (halt del micro engine) non evita gli hang dopo il resume (R62: 32 hangcheck)
 ## K5
 
 K4 + `0022 drm/msm: handle a busy counter that restarted in devfreq`: il soft reset di K2 azzera il contatore di attività della GPU, la differenza in `msm_devfreq_get_dev_status()` andava in negativo e il `WARN_ON` stampava una traccia completa a ogni resume (R64). Artefatto `mako-K5`.
+
+## K6
+
+K5 + `0023 wifi: wcn36xx: fall back to software scan when scan offload gets no answer`: il firmware WCN3660 (API 1.4.1.2) dichiara SCAN_OFFLOAD ma non risponde a UPDATE_CHANNEL_LIST/START_SCAN_OFFLOAD (R65: timeout 2 × 10 s, 0 reti). Artefatto `mako-K6`.

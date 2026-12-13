@@ -1,7 +1,7 @@
 From e59698ae59bafce1c6fb58e35d3cac8149371f40 Mon Sep 17 00:00:00 2001
 From: Alexandre MINETTE <contact@alex-min.fr>
 Date: Tue, 21 Apr 2026 11:45:10 +0200
-Subject: [PATCH 01/22] iommu/msm: Look up masters per IOMMU instance
+Subject: [PATCH 01/23] iommu/msm: Look up masters per IOMMU instance
 
 MSM IOMMU stores context descriptors on each IOMMU instance. Looking up
 the descriptor through dev_iommu_priv_get() is not sufficient because a

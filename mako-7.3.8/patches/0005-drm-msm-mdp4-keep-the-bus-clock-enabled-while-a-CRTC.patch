@@ -1,7 +1,7 @@
 From 40bbcde77663179ad6a36db858ff78f61ea83efd Mon Sep 17 00:00:00 2001
 From: Alexandre MINETTE <contact@alex-min.fr>
 Date: Thu, 11 Jun 2026 08:07:46 +0200
-Subject: [PATCH 05/22] drm/msm/mdp4: keep the bus clock enabled while a CRTC
+Subject: [PATCH 05/23] drm/msm/mdp4: keep the bus clock enabled while a CRTC
  is active
 
 MDP4 scanout continues to fetch framebuffer data while the CRTC is

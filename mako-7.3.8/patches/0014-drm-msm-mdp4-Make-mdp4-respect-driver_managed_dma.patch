@@ -1,7 +1,7 @@
 From 0e8b3a578e98ed17cd396e2373ab5646ad63f21f Mon Sep 17 00:00:00 2001
 From: Alexandre MINETTE <contact@alex-min.fr>
 Date: Mon, 6 Jul 2026 13:06:38 +0200
-Subject: [PATCH 14/22] drm/msm/mdp4: Make mdp4 respect driver_managed_dma
+Subject: [PATCH 14/23] drm/msm/mdp4: Make mdp4 respect driver_managed_dma
 
 Signed-off-by: Alexandre MINETTE <contact@alex-min.fr>
 Status: Not-Mainlined-Yet

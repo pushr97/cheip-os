@@ -1,7 +1,7 @@
 From 7015acde73e4b6ecb18a8048d31d1ddab103d9df Mon Sep 17 00:00:00 2001
 From: Alexandre MINETTE <contact@alex-min.fr>
 Date: Fri, 3 Jul 2026 22:11:37 +0200
-Subject: [PATCH 09/22] arm: Make arm32 respect driver_manage_dma
+Subject: [PATCH 09/23] arm: Make arm32 respect driver_manage_dma
 
 Necessary for mdp4 to work.
 

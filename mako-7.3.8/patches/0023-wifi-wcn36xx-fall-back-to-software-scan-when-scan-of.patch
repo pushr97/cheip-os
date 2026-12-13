@@ -1,0 +1,45 @@
+From 072f302e86781baa78e10e09dc69d44c6d5a5b40 Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Sun, 13 Dec 2026 16:58:30 +0100
+Subject: [PATCH 23/23] wifi: wcn36xx: fall back to software scan when scan
+ offload gets no answer
+
+The WCN3660 of APQ8064 (Nexus 4) with firmware API 1.4.1.2 advertises
+SCAN_OFFLOAD in the feature caps exchange, but never answers
+UPDATE_CHANNEL_LIST (208) nor START_SCAN_OFFLOAD (204): every scan
+spends 2 x 10 s in HAL timeouts and returns no results.
+
+When the channel list update times out, clear SCAN_OFFLOAD and return 1
+from hw_scan, so mac80211 runs this scan and all later ones in software
+with the init/start/end/finish scan requests the firmware handles.
+---
+ drivers/net/wireless/ath/wcn36xx/main.c | 16 +++++++++++++++-
+ 1 file changed, 15 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/net/wireless/ath/wcn36xx/main.c b/drivers/net/wireless/ath/wcn36xx/main.c
+index ad8a4bd91..1795e983c 100644
+--- a/drivers/net/wireless/ath/wcn36xx/main.c
++++ b/drivers/net/wireless/ath/wcn36xx/main.c
+@@ -657,7 +657,21 @@ static int wcn36xx_hw_scan(struct ieee80211_hw *hw,
+ 
+ 	mutex_unlock(&wcn->scan_lock);
+ 
+-	wcn36xx_smd_update_channel_list(wcn, &hw_req->req);
++	/*
++	 * Some firmwares advertise SCAN_OFFLOAD but never answer the offload
++	 * requests (e.g. WCN3660 on APQ8064 with firmware API 1.4.1.2). Do
++	 * not keep timing out on every scan: drop the capability and let
++	 * mac80211 run this and all later scans in software.
++	 */
++	if (wcn36xx_smd_update_channel_list(wcn, &hw_req->req) == -ETIME) {
++		wcn36xx_warn("no answer to scan offload, using software scan\n");
++		wcn36xx_firmware_clear_feat_caps(wcn->fw_feat_caps, SCAN_OFFLOAD);
++		mutex_lock(&wcn->scan_lock);
++		wcn->scan_req = NULL;
++		mutex_unlock(&wcn->scan_lock);
++		return 1;
++	}
++
+ 	return wcn36xx_smd_start_hw_scan(wcn, vif, &hw_req->req);
+ }
+ 
