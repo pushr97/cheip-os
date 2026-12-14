@@ -11,7 +11,7 @@ STAGE=$ROOT/.k1-work/stage
 ART=$ROOT/k1-artifacts
 TAG=v7.3.8
 COMMIT=5c986616994475d0e5f56f22dfddd2fadcd2c07b
-REV=K15
+REV=K16
 mkdir -p "$ART" "$OUT" "$STAGE" "$ROOT/.ccache-k1"
 exec > >(tee "$ART/build.log") 2>&1
 
@@ -49,7 +49,11 @@ cp "$HERE/R23-original.config" "$OUT/.config"
 "$SRC/scripts/config" --file "$OUT/.config" \
     --set-str LOCALVERSION "-postmarketos-qcom-apq8064-$REV" --disable LOCALVERSION_AUTO \
     --module DRM_PANEL_LGIT_MAKO --module BACKLIGHT_MAKO_LM3530 --module HW_RANDOM_QCOM \
-    --enable QCOM_PM8XXX_XOADC --enable SENSORS_IIO_HWMON --enable CHARGER_QCOM_PM8921
+    --enable QCOM_PM8XXX_XOADC --enable SENSORS_IIO_HWMON --enable CHARGER_QCOM_PM8921 \
+    --module BT_QCOMSMD --module BT_RFCOMM --enable BT_RFCOMM_TTY \
+    --module BT_BNEP --enable BT_BNEP_MC_FILTER --enable BT_BNEP_PROTO_FILTER \
+    --enable CRYPTO_CMAC \
+    --module SLIMBUS --module SLIM_QCOM_CTRL --module VIDEO_MT9M114
 make -C "$SRC" O="$OUT" CC="ccache clang" olddefconfig
 cp "$OUT/.config" "$ART/resolved.config"
 python3 "$SRC/scripts/diffconfig" "$HERE/R23-original.config" "$OUT/.config" | tee "$ART/config-diff.txt"
@@ -69,7 +73,10 @@ for k in critical:
 for k in ("DRM_PANEL_LGIT_MAKO","BACKLIGHT_MAKO_LM3530"):
     v=b.get("CONFIG_"+k,"n"); print(f"CONFIG_{k}: {v}")
     if v!="m": bad.append("CONFIG_"+k)
-for k in ("QCOM_PM8XXX_XOADC","SENSORS_IIO_HWMON","CHARGER_QCOM_PM8921"):
+for k in ("BT_QCOMSMD","BT_RFCOMM","BT_BNEP","SLIM_QCOM_CTRL"):
+    v=b.get("CONFIG_"+k,"n"); print(f"CONFIG_{k}: {v}")
+    if v!="m": bad.append("CONFIG_"+k)
+for k in ("QCOM_PM8XXX_XOADC","SENSORS_IIO_HWMON","CHARGER_QCOM_PM8921","CRYPTO_CMAC"):
     v=b.get("CONFIG_"+k,"n"); print(f"CONFIG_{k}: {v}")
     if v!="y": bad.append("CONFIG_"+k)
 if b.get("CONFIG_SYSCTL")!="y": bad.append("CONFIG_SYSCTL")

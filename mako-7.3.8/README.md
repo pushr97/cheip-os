@@ -71,3 +71,7 @@ K13 più `0034`: il caricatore sospende la ricarica se la temperatura della batt
 ## K15
 
 K14 più `0035`: il caricatore azzera un errore di carica rimasto memorizzato nella PMIC (all'avvio, a ogni collegamento USB e al massimo 3 volte per collegamento), registra lo stato della macchina a stati di carica, ferma il timer di enumerazione USB e disattiva il watchdog del caricatore come il driver Android. Dopo l'installazione (R88) il telefono restava "Not charging" con il cavo collegato anche dopo averlo ricollegato. Artefatto `mako-K15`.
+
+## K16
+
+K15 con la configurazione per il Bluetooth del WCN3660 (`BT_QCOMSMD`, RFCOMM, BNEP come moduli, `CRYPTO_CMAC` integrato per l'abbinamento LE) e, per le prove su audio e fotocamera, SLIMbus (`SLIMBUS`, `SLIM_QCOM_CTRL`) e il sensore frontale `VIDEO_MT9M114` come moduli. Nessuna patch nuova. Artefatto `mako-K16`.
