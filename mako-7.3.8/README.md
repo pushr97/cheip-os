@@ -67,3 +67,7 @@ K12 più `0032 power: supply: add a minimal Qualcomm PM8921 charger driver` e `0
 ## K14
 
 K13 più `0034`: il caricatore sospende la ricarica se la temperatura della batteria non è leggibile (R83: dopo il ricollegamento dell'XOADC i canali IIO del caricatore restavano sul dispositivo vecchio e il controllo della temperatura smetteva in silenzio). Artefatto `mako-K14`.
+
+## K15
+
+K14 più `0035`: il caricatore azzera un errore di carica rimasto memorizzato nella PMIC (all'avvio, a ogni collegamento USB e al massimo 3 volte per collegamento), registra lo stato della macchina a stati di carica, ferma il timer di enumerazione USB e disattiva il watchdog del caricatore come il driver Android. Dopo l'installazione (R88) il telefono restava "Not charging" con il cavo collegato anche dopo averlo ricollegato. Artefatto `mako-K15`.

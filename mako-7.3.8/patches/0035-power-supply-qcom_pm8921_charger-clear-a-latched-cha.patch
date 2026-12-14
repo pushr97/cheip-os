@@ -1,0 +1,216 @@
+From b713acf942920d6d77abff7feb0b70e4e6cac402 Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Mon, 14 Dec 2026 23:04:40 +0100
+Subject: [PATCH] power: supply: qcom_pm8921_charger: clear a latched charge
+ failure
+
+A failed charge cycle (safety timer expired, failed automatic trickle
+charge) stays latched in the PMIC until software clears it, also across a
+cable reconnection and a reboot. The vendor driver clears it on every USB
+insertion and from its periodic work; this driver never did, so after a
+failure the phone kept reporting "Not charging" with USB present (found
+on the Nexus 4 after a long day of reboots: 58 % -> 40 % on USB).
+
+Clear the failure when the charger is programmed and on each new USB
+connection, and restart a failed cycle at most three times per connection
+so a fault that keeps failing stays stopped until the cable is replugged.
+Log the charge state machine (captured through CHG_TEST like the vendor
+driver) at probe and on every change. Also stop the USB enumeration timer
+and disable the charger watchdog at init, as the vendor driver does.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/power/supply/qcom_pm8921_charger.c | 114 +++++++++++++++++++++
+ 1 file changed, 114 insertions(+)
+
+diff --git a/drivers/power/supply/qcom_pm8921_charger.c b/drivers/power/supply/qcom_pm8921_charger.c
+index 2bb730732..e5c2dc2e4 100644
+--- a/drivers/power/supply/qcom_pm8921_charger.c
++++ b/drivers/power/supply/qcom_pm8921_charger.c
+@@ -28,14 +28,20 @@
+ 
+ #define PBL_ACCESS2		0x005
+ #define  PBL_IUSB_MASK		GENMASK(4, 2)
++#define  PBL_ENUM_TIMER_STOP	BIT(1)
+ #define CHG_CNTRL		0x204
+ #define  CHG_CHARGE_DIS		BIT(1)
+ #define CHG_IBAT_MAX		0x205
++#define CHG_TEST		0x206
+ #define CHG_IBAT_SAFE		0x210
+ #define CHG_VBAT_DET		0x213
+ #define CHG_ITERM		0x215
+ #define CHG_CNTRL_3		0x216
+ #define  CHG_EN			BIT(7)
++#define  CHG_ATC_FAILED_CLEAR	BIT(1)
++#define  CHG_FAILED_CLEAR	BIT(0)
++#define CHG_TWDOG		0x218
++#define  CHG_TWDOG_MASK		GENMASK(4, 0)
+ #define CHG_TCHG_MAX		0x21b
+ #define CHG_VDD_MAX		0x220
+ #define CHG_VDD_SAFE		0x221
+@@ -72,6 +78,14 @@
+ #define CHG_TEMP_HYST_MC	2000
+ #define CHG_POLL_MS		30000
+ 
++/* Charge state machine readout through the test register (vendor driver) */
++#define CHG_TEST_CAPTURE_FSM	0xc2
++#define CHG_TEST_BANK(n)	((n) << 4)
++#define CHG_FSM_ATC_FAIL	4
++#define CHG_FSM_CHG_FAIL	9
++/* Failed charge cycles restarted per USB connection before giving up */
++#define CHG_FAIL_RETRIES	3
++
+ enum pm8921_chg_irq {
+ 	IRQ_USBIN_VALID,
+ 	IRQ_TRKLCHG,
+@@ -110,6 +124,9 @@ struct pm8921_chg {
+ 	int temp_max_mc;
+ 	bool enabled;		/* limits programmed, charging allowed */
+ 	bool temp_suspended;
++	bool usb_present;
++	int fsm_state;		/* last state logged, -1 before the first */
++	int fail_clears;	/* failed cycles restarted on this connection */
+ 	struct delayed_work poll;
+ };
+ 
+@@ -173,6 +190,43 @@ static int pm8921_chg_set_dis(struct pm8921_chg *chg, bool disable)
+ 				  disable ? CHG_CHARGE_DIS : 0);
+ }
+ 
++/* Charge state machine state (0-31), captured like the vendor driver does */
++static int pm8921_chg_fsm_state(struct pm8921_chg *chg)
++{
++	unsigned int lo, hi;
++	int ret;
++
++	ret = regmap_write(chg->regmap, CHG_TEST, CHG_TEST_CAPTURE_FSM);
++	if (!ret)
++		ret = regmap_write(chg->regmap, CHG_TEST, CHG_TEST_BANK(7));
++	if (!ret)
++		ret = regmap_read(chg->regmap, CHG_TEST, &lo);
++	if (!ret)
++		ret = regmap_write(chg->regmap, CHG_TEST, CHG_TEST_BANK(4));
++	if (!ret)
++		ret = regmap_read(chg->regmap, CHG_TEST, &hi);
++	if (ret)
++		return ret;
++	return (lo & 0xf) | (hi & 0x1) << 4;
++}
++
++/*
++ * A failed charge cycle (safety timer, failed automatic trickle charge) is
++ * latched by the PMIC until software clears it, across cable reconnections
++ * and reboots: the vendor driver clears it on every USB insertion and from
++ * its periodic work. Pulse both clear bits.
++ */
++static int pm8921_chg_failed_clear(struct pm8921_chg *chg)
++{
++	const unsigned int bits = CHG_ATC_FAILED_CLEAR | CHG_FAILED_CLEAR;
++	int ret;
++
++	ret = regmap_update_bits(chg->regmap, CHG_CNTRL_3, bits, bits);
++	if (ret)
++		return ret;
++	return regmap_update_bits(chg->regmap, CHG_CNTRL_3, bits, 0);
++}
++
+ /*
+  * Program the battery limits. Same order as the vendor driver: the safety
+  * limits first, then the values used for charging. The safety limits are
+@@ -213,9 +267,23 @@ static int pm8921_chg_hw_init(struct pm8921_chg *chg)
+ 	/* Any USB port can give 500 mA; faster chargers need detection first */
+ 	ret = regmap_update_bits(chg->regmap, PBL_ACCESS2, PBL_IUSB_MASK,
+ 				 FIELD_PREP(PBL_IUSB_MASK, CHG_IUSB_500MA));
++	if (ret)
++		return ret;
++	/*
++	 * Like the vendor driver: no USB enumeration timer and no charger
++	 * watchdog (nothing here would pet it).
++	 */
++	ret = regmap_update_bits(chg->regmap, PBL_ACCESS2, PBL_ENUM_TIMER_STOP,
++				 PBL_ENUM_TIMER_STOP);
++	if (ret)
++		return ret;
++	ret = regmap_update_bits(chg->regmap, CHG_TWDOG, CHG_TWDOG_MASK, 0);
+ 	if (ret)
+ 		return ret;
+ 	ret = pm8921_chg_set_dis(chg, chg->temp_suspended);
++	if (ret)
++		return ret;
++	ret = pm8921_chg_failed_clear(chg);
+ 	if (ret)
+ 		return ret;
+ 	ret = regmap_update_bits(chg->regmap, CHG_CNTRL_3, CHG_EN, CHG_EN);
+@@ -274,11 +342,54 @@ static void pm8921_chg_check_temp(struct pm8921_chg *chg)
+ 	}
+ }
+ 
++/*
++ * Log state machine changes and restart a failed charge cycle: always on a
++ * new USB connection, otherwise at most CHG_FAIL_RETRIES times, so a fault
++ * that keeps failing (a cell that never reaches the end of charge) stays
++ * stopped until the cable is reconnected.
++ */
++static void pm8921_chg_check_fsm(struct pm8921_chg *chg)
++{
++	bool usb = pm8921_chg_irq_state(chg, IRQ_USBIN_VALID);
++	int fsm = pm8921_chg_fsm_state(chg);
++
++	if (fsm >= 0 && fsm != chg->fsm_state) {
++		dev_info(chg->dev, "charger state %d -> %d\n", chg->fsm_state, fsm);
++		chg->fsm_state = fsm;
++	}
++
++	if (usb != chg->usb_present) {
++		chg->usb_present = usb;
++		chg->fail_clears = 0;
++		if (usb && chg->enabled)
++			pm8921_chg_failed_clear(chg);
++		return;
++	}
++
++	if (!chg->enabled || !usb)
++		return;
++	if (fsm != CHG_FSM_CHG_FAIL && fsm != CHG_FSM_ATC_FAIL &&
++	    !pm8921_chg_irq_state(chg, IRQ_CHGFAIL))
++		return;
++
++	if (chg->fail_clears < CHG_FAIL_RETRIES) {
++		chg->fail_clears++;
++		dev_warn(chg->dev, "charge cycle failed (state %d): restart %d of %d\n",
++			 fsm, chg->fail_clears, CHG_FAIL_RETRIES);
++		pm8921_chg_failed_clear(chg);
++	} else if (chg->fail_clears == CHG_FAIL_RETRIES) {
++		chg->fail_clears++;
++		dev_warn(chg->dev,
++			 "charge cycle failed again: stopped until the cable is reconnected\n");
++	}
++}
++
+ static void pm8921_chg_poll(struct work_struct *work)
+ {
+ 	struct pm8921_chg *chg = container_of(work, struct pm8921_chg, poll.work);
+ 
+ 	pm8921_chg_check_temp(chg);
++	pm8921_chg_check_fsm(chg);
+ 	power_supply_changed(chg->usb_psy);
+ 	power_supply_changed(chg->bat_psy);
+ 	schedule_delayed_work(&chg->poll, msecs_to_jiffies(CHG_POLL_MS));
+@@ -546,11 +657,14 @@ static int pm8921_chg_probe(struct platform_device *pdev)
+ 			chg->temp_suspended = true;
+ 			dev_warn(dev, "battery at %d C: charging suspended\n", mc / 1000);
+ 		}
++		dev_info(dev, "charger state at probe: %d\n", pm8921_chg_fsm_state(chg));
+ 		ret = pm8921_chg_hw_init(chg);
+ 		if (ret)
+ 			return dev_err_probe(dev, ret, "programming the charger\n");
+ 		chg->enabled = true;
+ 	}
++	chg->fsm_state = -1;
++	chg->usb_present = pm8921_chg_irq_state(chg, IRQ_USBIN_VALID);
+ 
+ 	for (i = 0; i < IRQ_COUNT; i++) {
+ 		if (chg->irq[i] <= 0)
+-- 
+2.56.1
+
