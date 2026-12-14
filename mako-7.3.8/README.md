@@ -55,3 +55,7 @@ K9 più `0028 usb: chipidea: msm: recover a transceiver clock stuck at off`: in 
 ## K11
 
 K10 più `0029 clk: qcom: rcg: release an M/N counter left in reset on enable` (il framework salta set_rate se la frequenza lasciata dal bootloader coincide, quindi un contatore M/N lasciato in reset non viene mai rilasciato; Android riprogramma sempre) e `0030` (solo diagnostica ProjectMako: registri GCC dell'USB e PLL8 nel log, sola lettura). R79/R80: né il reset di PHY/link né L3 sempre accesa fanno partire il transceiver. Artefatto `mako-K11`.
+
+## K12
+
+K11 senza `0029` (R81: il contatore non era in reset) e con `0031 clk: qcom: rcg: only apply M/N when the counter is enabled`. Causa trovata in R81 dai registri GCC: il bootloader lascia `usb_hs1_xcvr_src` con NS `0x00e40043` (PLL8, M/N 5/32, modalità dual edge, **bit 8 di abilitazione del contatore a 0**). `clk_rcg_recalc_rate()` ignorava quel bit e dichiarava 60 MHz, quindi il framework saltava `set_rate` (l'unica che lo accende) e il clock non partiva mai: "stuck at off". Android riprogramma sempre il clock. Artefatto `mako-K12`.

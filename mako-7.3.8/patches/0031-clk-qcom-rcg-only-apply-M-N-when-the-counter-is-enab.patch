@@ -1,0 +1,50 @@
+From 6ce64ebb0f766982e1c22e14a57fd3e33dae3246 Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Mon, 14 Dec 2026 16:06:12 +0100
+Subject: [PATCH] clk: qcom: rcg: only apply M/N when the counter is enabled
+
+clk_rcg_recalc_rate() applies M/N whenever the mode field is set, without
+looking at the counter enable bit. A boot loader can leave M, N and the
+mode programmed with the enable bit cleared; the recalculated rate then
+matches what a consumer asks for, the framework skips set_rate, and the
+enable bit, which only set_rate writes, stays clear.
+
+On the Nexus 4 (APQ8064) this is why the USB transceiver clock reports
+"stuck at off" on most boots: the boot loader leaves usb_hs1_xcvr_src
+with NS 0x00e40043 (PLL8, M/N 5/32, dual edge mode, counter disabled),
+the framework believes it runs at 60 MHz and never reprograms it, and
+the controller never probes. The vendor kernel always reprograms it.
+
+Treat a disabled counter as not dividing.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/clk/qcom/clk-rcg.c | 12 +++++++++++-
+ 1 file changed, 11 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/clk/qcom/clk-rcg.c b/drivers/clk/qcom/clk-rcg.c
+index 1664101e8..4556d6aad 100644
+--- a/drivers/clk/qcom/clk-rcg.c
++++ b/drivers/clk/qcom/clk-rcg.c
+@@ -357,7 +357,17 @@ clk_rcg_recalc_rate(struct clk_hw *hw, unsigned long parent_rate)
+ 			regmap_read(rcg->clkr.regmap, rcg->clkr.enable_reg, &mode);
+ 		else
+ 			mode = ns;
+-		mode = reg_to_mnctr_mode(mn, mode);
++		/*
++		 * The counter only divides when enabled. A boot loader may leave
++		 * M, N and the mode programmed with the enable bit cleared: the
++		 * clock then does not run at the M/N rate, and reporting that
++		 * rate would make the framework skip set_rate, which is what
++		 * sets the enable bit again.
++		 */
++		if (mode & BIT(mn->mnctr_en_bit))
++			mode = reg_to_mnctr_mode(mn, mode);
++		else
++			mode = 0;
+ 	}
+ 
+ 	return calc_rate(parent_rate, m, n, mode, pre_div);
+-- 
+2.56.1
+
