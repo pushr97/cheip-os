@@ -1,0 +1,65 @@
+From c6db5bd43156fd1a88be08e4202543f4bceaea87 Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Mon, 14 Dec 2026 12:29:36 +0100
+Subject: [PATCH] iio: adc: qcom-pm8xxx-xoadc: set the input reference of every
+ channel
+
+pm8xxx_xoadc_parse_channel() never stores amux_ip_rsv: neither the value
+from the hardware channel table nor the one read from the optional
+"qcom,ratiometric" property. The channel info is zero-allocated, so every
+conversion runs with AMUX_RSV0 (XO_IN/XOADC_GND) and returns the same code
+whatever AMUX channel is selected. Only the ratiometric calibration, which
+passes RSV5/RSV4 explicitly, sees a difference.
+
+On the Nexus 4 (PM8921) every channel read ~24865, the code for a 0 V
+input; the vendor driver uses AMUX_RSV1 (PMIC_IN/XOADC_GND) for these
+channels and reads vbat 4.29 V. Copy the table value and let the device
+tree override it.
+
+Also drop a comment added with the vendor ANA/DIG parameters that blamed
+the identical readings on the digital filter.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/iio/adc/qcom-pm8xxx-xoadc.c | 11 ++++++++---
+ 1 file changed, 8 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/iio/adc/qcom-pm8xxx-xoadc.c b/drivers/iio/adc/qcom-pm8xxx-xoadc.c
+index 0f41f476e..631e021f4 100644
+--- a/drivers/iio/adc/qcom-pm8xxx-xoadc.c
++++ b/drivers/iio/adc/qcom-pm8xxx-xoadc.c
+@@ -505,9 +505,6 @@ static int pm8xxx_read_channel_rsv(struct pm8xxx_xoadc *adc,
+ 		 * The PM8921 vendor driver (drivers/hwmon/pm8xxx-adc.c)
+ 		 * writes 0xa0 to both DIG_PARAM and ANA_PARAM for every
+ 		 * conversion: digital filter enabled, decimation rate 0.
+-		 * With the PM8058 values below the filter enable bit stays
+-		 * clear and, from the second conversion on, every channel
+-		 * returns the same code.
+ 		 */
+ 		ret = regmap_write(adc->map, ADC_ARB_USRP_DIG_PARAM,
+ 				   ADC_ARB_USRP_DIG_PARAM_EN |
+@@ -800,6 +797,13 @@ static int pm8xxx_xoadc_parse_channel(struct device *dev,
+ 	ch->label = hwchan->datasheet_name;
+ 	fwnode_property_read_string(fwnode, "label", &ch->label);
+ 	ch->hwchan = hwchan;
++	/*
++	 * The input reference selection comes from the hardware channel
++	 * table unless the device tree asks for a ratiometric one. Left at
++	 * zero it selects AMUX_RSV0 (XO_IN/XOADC_GND) for every channel and
++	 * all of them return the same code.
++	 */
++	ch->amux_ip_rsv = hwchan->amux_ip_rsv;
+ 	/* Everyone seems to use absolute calibration except in special cases */
+ 	ch->calibration = VADC_CALIB_ABSOLUTE;
+ 	/* Everyone seems to use default ("type 2") decimation */
+@@ -815,6 +819,7 @@ static int pm8xxx_xoadc_parse_channel(struct device *dev,
+ 			dev_err(dev, "%s invalid RSV value %d\n", name, rsv);
+ 			return -EINVAL;
+ 		}
++		ch->amux_ip_rsv = rsv;
+ 	}
+ 
+ 	/* Optional decimation, if omitted we use the default */
+-- 
+2.56.1
+

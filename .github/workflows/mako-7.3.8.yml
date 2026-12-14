@@ -30,6 +30,6 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: mako-K7
+          name: mako-K8
           path: k1-artifacts/
           if-no-files-found: warn
