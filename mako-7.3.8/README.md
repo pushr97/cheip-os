@@ -36,4 +36,6 @@ K5 + `0023 wifi: wcn36xx: fall back to software scan when scan offload gets no a
 
 ## K7
 
-K6 + `0024 wifi: wcn36xx: take the scan channel from mac80211 during a software scan`: durante la scansione software il driver prendeva banda e canale dal descrittore (`rf_band`), che il firmware WCN3660 lascia a 0; ogni trama a 2,4 GHz finiva su un canale a 5 GHz (1 → 36, 6 → 56…). R67: firmware sintonizzato su tutti i canali 1–14, 0 reti a 2,4 GHz e 21 "a 5 GHz". Artefatto `mako-K7`.
+K6 + `0024 wifi: wcn36xx: take the scan channel from mac80211 during a software scan`: durante la scansione software il driver prendeva banda e canale dal descrittore (`rf_band`), che il firmware WCN3660 lascia a 0; ogni trama a 2,4 GHz finiva su un canale a 5 GHz (1 → 36, 6 → 56…). R67: firmware sintonizzato su tutti i canali 1–14, 0 reti a 2,4 GHz e 21 "a 5 GHz".
+
+E `0025 iio: adc: qcom-pm8xxx-xoadc: use the vendor ANA/DIG parameters on PM8921`: il driver scriveva ANA_PARAM/DIG_PARAM con la sequenza della PM8058 (bit di abilitazione del filtro digitale mai acceso); il driver Android della PM8921 scrive 0xa0 in entrambi. R68: dalla seconda conversione ogni canale restituisce lo stesso codice (~49720). Artefatto `mako-K7`.

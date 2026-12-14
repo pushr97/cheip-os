@@ -1,0 +1,123 @@
+From da193c00a2dc9e96f493bfcc1c974a481d4469ad Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Mon, 14 Dec 2026 01:55:47 +0100
+Subject: [PATCH] iio: adc: qcom-pm8xxx-xoadc: use the vendor ANA/DIG
+ parameters on PM8921
+
+The driver programs ANA_PARAM and DIG_PARAM with the sequence from the
+PM8058 vendor driver: ANA_PARAM 0xfe, DIG_PARAM with the two SEL_SHIFT
+bits and the decimation, ANA_PARAM 0xff. DIG_PARAM_EN is never set.
+
+On a PM8921 (LG Nexus 4, APQ8064) the absolute calibration at probe
+reads a plausible step (dy = 5249), but the ratiometric one comes out
+negative (dy = -28734), and afterwards every channel returns the same
+code (about 49720 for vbat, die_temp and both references, sampled
+every 250 ms from 4 s to 100 s after boot). A rebind gives dy = 126.
+
+The PM8921 vendor driver (drivers/hwmon/pm8xxx-adc.c) writes 0xa0 to
+DIG_PARAM and then to ANA_PARAM for every conversion: digital filter
+enabled, decimation rate 0. Do the same on PM8921 and keep the old
+sequence for the other variants.
+---
+ drivers/iio/adc/qcom-pm8xxx-xoadc.c | 55 +++++++++++++++++++++--------
+ 1 file changed, 40 insertions(+), 15 deletions(-)
+
+diff --git a/drivers/iio/adc/qcom-pm8xxx-xoadc.c b/drivers/iio/adc/qcom-pm8xxx-xoadc.c
+index 3cdf90c44..0f41f476e 100644
+--- a/drivers/iio/adc/qcom-pm8xxx-xoadc.c
++++ b/drivers/iio/adc/qcom-pm8xxx-xoadc.c
+@@ -87,6 +87,7 @@
+ #define ADC_ARB_USRP_ANA_PARAM			0x199
+ #define ADC_ARB_USRP_ANA_PARAM_DIS		0xFE
+ #define ADC_ARB_USRP_ANA_PARAM_EN		0xFF
++#define ADC_ARB_USRP_ANA_PARAM_VENDOR		0xA0
+ 
+ #define ADC_ARB_USRP_DIG_PARAM			0x19A
+ #define ADC_ARB_USRP_DIG_PARAM_SEL_SHIFT0	BIT(0)
+@@ -189,6 +190,8 @@ struct xoadc_channel {
+  * @prescaling: this variant uses AMUX bits 2 & 3 for prescaling (PM8058)
+  * @second_level_mux: this variant uses AMUX bits 2 & 3 for a second level
+  * mux
++ * @vendor_ana_dig: program ANA_PARAM and DIG_PARAM with the fixed value the
++ * vendor driver uses for this PMIC (PM8921) instead of the PM8058 sequence
+  */
+ struct xoadc_variant {
+ 	const char name[16];
+@@ -196,6 +199,7 @@ struct xoadc_variant {
+ 	bool broken_ratiometric;
+ 	bool prescaling;
+ 	bool second_level_mux;
++	bool vendor_ana_dig;
+ };
+ 
+ /*
+@@ -496,23 +500,43 @@ static int pm8xxx_read_channel_rsv(struct pm8xxx_xoadc *adc,
+ 	if (ret)
+ 		goto unlock;
+ 
+-	ret = regmap_write(adc->map, ADC_ARB_USRP_ANA_PARAM,
+-			   ADC_ARB_USRP_ANA_PARAM_DIS);
+-	if (ret)
+-		goto unlock;
++	if (adc->variant->vendor_ana_dig) {
++		/*
++		 * The PM8921 vendor driver (drivers/hwmon/pm8xxx-adc.c)
++		 * writes 0xa0 to both DIG_PARAM and ANA_PARAM for every
++		 * conversion: digital filter enabled, decimation rate 0.
++		 * With the PM8058 values below the filter enable bit stays
++		 * clear and, from the second conversion on, every channel
++		 * returns the same code.
++		 */
++		ret = regmap_write(adc->map, ADC_ARB_USRP_DIG_PARAM,
++				   ADC_ARB_USRP_DIG_PARAM_EN |
++				   ADC_ARB_USRP_DIG_PARAM_DEC_RATE0);
++		if (ret)
++			goto unlock;
++		ret = regmap_write(adc->map, ADC_ARB_USRP_ANA_PARAM,
++				   ADC_ARB_USRP_ANA_PARAM_VENDOR);
++		if (ret)
++			goto unlock;
++	} else {
++		ret = regmap_write(adc->map, ADC_ARB_USRP_ANA_PARAM,
++				   ADC_ARB_USRP_ANA_PARAM_DIS);
++		if (ret)
++			goto unlock;
+ 
+-	/* Decimation factor */
+-	ret = regmap_write(adc->map, ADC_ARB_USRP_DIG_PARAM,
+-			   ADC_ARB_USRP_DIG_PARAM_SEL_SHIFT0 |
+-			   ADC_ARB_USRP_DIG_PARAM_SEL_SHIFT1 |
+-			   ch->decimation << ADC_DIG_PARAM_DEC_SHIFT);
+-	if (ret)
+-		goto unlock;
++		/* Decimation factor */
++		ret = regmap_write(adc->map, ADC_ARB_USRP_DIG_PARAM,
++				   ADC_ARB_USRP_DIG_PARAM_SEL_SHIFT0 |
++				   ADC_ARB_USRP_DIG_PARAM_SEL_SHIFT1 |
++				   ch->decimation << ADC_DIG_PARAM_DEC_SHIFT);
++		if (ret)
++			goto unlock;
+ 
+-	ret = regmap_write(adc->map, ADC_ARB_USRP_ANA_PARAM,
+-			   ADC_ARB_USRP_ANA_PARAM_EN);
+-	if (ret)
+-		goto unlock;
++		ret = regmap_write(adc->map, ADC_ARB_USRP_ANA_PARAM,
++				   ADC_ARB_USRP_ANA_PARAM_EN);
++		if (ret)
++			goto unlock;
++	}
+ 
+ 	/* Enable the arbiter, the Qualcomm code does it twice like this */
+ 	ret = regmap_write(adc->map, ADC_ARB_USRP_CNTRL,
+@@ -989,6 +1013,7 @@ static const struct xoadc_variant pm8921_variant = {
+ 	.name = "PM8921-XOADC",
+ 	.channels = pm8921_xoadc_channels,
+ 	.second_level_mux = true,
++	.vendor_ana_dig = true,
+ };
+ 
+ static const struct of_device_id pm8xxx_xoadc_id_table[] = {
+-- 
+2.56.1
+
