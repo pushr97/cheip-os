@@ -51,3 +51,7 @@ K8 più `0027 usb: chipidea: msm: vote the TCXO D0 buffer before the USB clocks`
 ## K10
 
 K9 più `0028 usb: chipidea: msm: recover a transceiver clock stuck at off`: in R78 il voto TCXO D0 non è bastato (10 tentativi in 2 s, sempre "stuck at off"). Il codice dei clock vendor in quel caso avvisa soltanto e prosegue con reset di PHY e link. Ora: registri USBCMD/USBSTS/PORTSC/HS_PHY_CTRL nel log prima e dopo, e tentativi in sequenza (diretto, dopo aver tolto PORTSC.PHCD, dopo il reset POR del PHY, dopo il reset del link) con il passo riuscito nel log. Artefatto `mako-K10`.
+
+## K11
+
+K10 più `0029 clk: qcom: rcg: release an M/N counter left in reset on enable` (il framework salta set_rate se la frequenza lasciata dal bootloader coincide, quindi un contatore M/N lasciato in reset non viene mai rilasciato; Android riprogramma sempre) e `0030` (solo diagnostica ProjectMako: registri GCC dell'USB e PLL8 nel log, sola lettura). R79/R80: né il reset di PHY/link né L3 sempre accesa fanno partire il transceiver. Artefatto `mako-K11`.

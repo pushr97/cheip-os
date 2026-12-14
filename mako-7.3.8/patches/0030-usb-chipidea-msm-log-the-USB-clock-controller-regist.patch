@@ -1,0 +1,61 @@
+From 3239dcc59b6f9eb64691a1fcf3afb308f2525886 Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Mon, 14 Dec 2026 15:40:42 +0100
+Subject: [PATCH 30/30] usb: chipidea: msm: log the USB clock controller
+ registers (ProjectMako debug)
+
+Read only, APQ8064 only: USB HS1 HCLK, transceiver M/N and NS, reset,
+halt status, PLL8 mode/status/vote, next to the link registers, before
+and after the transceiver clock. Not meant for upstream.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/usb/chipidea/ci_hdrc_msm.c | 20 ++++++++++++++++++++
+ 1 file changed, 20 insertions(+)
+
+diff --git a/drivers/usb/chipidea/ci_hdrc_msm.c b/drivers/usb/chipidea/ci_hdrc_msm.c
+index a5385f820..7e7df8273 100644
+--- a/drivers/usb/chipidea/ci_hdrc_msm.c
++++ b/drivers/usb/chipidea/ci_hdrc_msm.c
+@@ -39,6 +39,8 @@
+ #define CI_MSM_USBSTS			0x144
+ #define CI_MSM_PORTSC			0x184
+ #define CI_MSM_PORTSC_PHCD		BIT(23)
++/* APQ8064 global clock controller, from 0x00902000 (registers 0x2900-0x3fff) */
++#define CI_MSM_GCC_BASE			0x00902000
+ 
+ struct ci_hdrc_msm {
+ 	struct platform_device *ci;
+@@ -87,11 +89,29 @@ static const struct reset_control_ops ci_hdrc_msm_reset_ops = {
+ static void ci_hdrc_msm_dump(struct ci_hdrc_msm *ci, struct device *dev,
+ 			     void __iomem *regs, const char *when)
+ {
++	void __iomem *gcc;
++
+ 	dev_info(dev, "%s: USBCMD %08x USBSTS %08x PORTSC %08x HS_PHY_CTRL %08x\n",
+ 		 when, readl_relaxed(regs + CI_MSM_USBCMD),
+ 		 readl_relaxed(regs + CI_MSM_USBSTS),
+ 		 readl_relaxed(regs + CI_MSM_PORTSC),
+ 		 readl_relaxed(ci->base + HS_PHY_CTRL));
++
++	/*
++	 * ProjectMako diagnostics, APQ8064 only, read only: USB HS1 clock
++	 * registers of the global clock controller and PLL8.
++	 */
++	if (!of_machine_is_compatible("qcom,apq8064"))
++		return;
++	gcc = ioremap(CI_MSM_GCC_BASE, 0x2000);
++	if (!gcc)
++		return;
++	dev_info(dev, "%s: GCC hclk %08x md %08x ns %08x reset %08x halt %08x pll8 mode %08x status %08x vote %08x\n",
++		 when, readl_relaxed(gcc + 0x900), readl_relaxed(gcc + 0x908),
++		 readl_relaxed(gcc + 0x90c), readl_relaxed(gcc + 0x910),
++		 readl_relaxed(gcc + 0xfc8), readl_relaxed(gcc + 0x1140),
++		 readl_relaxed(gcc + 0x1158), readl_relaxed(gcc + 0x14c0));
++	iounmap(gcc);
+ }
+ 
+ /*
+-- 
+2.56.1
+

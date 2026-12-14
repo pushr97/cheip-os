@@ -1,0 +1,83 @@
+From 685f3c5d29c5064fd2db02d7281a3fd91f73cf92 Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Mon, 14 Dec 2026 15:40:42 +0100
+Subject: [PATCH 29/30] clk: qcom: rcg: release an M/N counter left in reset on
+ enable
+
+The M/N counter reset is only held while the divider is reprogrammed.
+The clock framework skips set_rate when the rate left by the boot loader
+already matches the requested one, so a counter that the boot loader
+left in reset is never released and the clock never runs, while
+recalc_rate still reports the expected frequency.
+
+On the Nexus 4 (APQ8064) this is the suspected cause of the USB
+transceiver clock reporting "stuck at off" on most boots: the vendor
+kernel always reprograms it with clk_set_rate(), which ends by
+releasing the reset. Release it in the enable path and say so.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/clk/qcom/clk-rcg.c | 33 +++++++++++++++++++++++++++++++--
+ 1 file changed, 31 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/clk/qcom/clk-rcg.c b/drivers/clk/qcom/clk-rcg.c
+index 1664101e8..fbbfe1d90 100644
+--- a/drivers/clk/qcom/clk-rcg.c
++++ b/drivers/clk/qcom/clk-rcg.c
+@@ -513,6 +513,35 @@ static int __clk_rcg_set_rate(struct clk_rcg *rcg, const struct freq_tbl *f)
+ 	return 0;
+ }
+ 
++/*
++ * The M/N counter reset is only meant to be held while the divider is
++ * reprogrammed. The clock framework skips set_rate when the rate left by
++ * the boot loader already matches, so a counter that the boot loader left
++ * in reset stays there and the clock never runs (on the Nexus 4 the USB
++ * transceiver clock then reports "stuck at off"). Release it on enable.
++ */
++static int clk_rcg_enable(struct clk_hw *hw)
++{
++	struct clk_rcg *rcg = to_clk_rcg(hw);
++	unsigned int reset_reg, ns, md;
++	u32 mask;
++
++	if (rcg->mn.width) {
++		reset_reg = rcg->mn.reset_in_cc ? rcg->clkr.enable_reg : rcg->ns_reg;
++		mask = BIT(rcg->mn.mnctr_reset_bit);
++		regmap_read(rcg->clkr.regmap, reset_reg, &ns);
++		if (ns & mask) {
++			regmap_read(rcg->clkr.regmap, rcg->ns_reg, &ns);
++			regmap_read(rcg->clkr.regmap, rcg->md_reg, &md);
++			pr_warn("%s: M/N counter left in reset (ns %08x md %08x), releasing it\n",
++				clk_hw_get_name(hw), ns, md);
++			regmap_update_bits(rcg->clkr.regmap, reset_reg, mask, 0);
++		}
++	}
++
++	return clk_enable_regmap(hw);
++}
++
+ static int clk_rcg_set_rate(struct clk_hw *hw, unsigned long rate,
+ 			    unsigned long parent_rate)
+ {
+@@ -820,7 +849,7 @@ static int clk_dyn_rcg_set_rate_and_parent(struct clk_hw *hw,
+ }
+ 
+ const struct clk_ops clk_rcg_ops = {
+-	.enable = clk_enable_regmap,
++	.enable = clk_rcg_enable,
+ 	.disable = clk_disable_regmap,
+ 	.get_parent = clk_rcg_get_parent,
+ 	.set_parent = clk_rcg_set_parent,
+@@ -831,7 +860,7 @@ const struct clk_ops clk_rcg_ops = {
+ EXPORT_SYMBOL_GPL(clk_rcg_ops);
+ 
+ const struct clk_ops clk_rcg_floor_ops = {
+-	.enable = clk_enable_regmap,
++	.enable = clk_rcg_enable,
+ 	.disable = clk_disable_regmap,
+ 	.get_parent = clk_rcg_get_parent,
+ 	.set_parent = clk_rcg_set_parent,
+-- 
+2.56.1
+
