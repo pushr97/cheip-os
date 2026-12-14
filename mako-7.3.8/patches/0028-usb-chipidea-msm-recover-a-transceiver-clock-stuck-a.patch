@@ -1,0 +1,158 @@
+From 4eb5167e7ad755fe3129352b369134d43af66b1a Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Mon, 14 Dec 2026 14:58:39 +0100
+Subject: [PATCH] usb: chipidea: msm: recover a transceiver clock stuck at off
+
+R78 (K9) showed the crystal buffer vote is not enough: the transceiver
+clock reported "stuck at off" for ten tries over two seconds. The vendor
+clock code only warns in that case and goes on to reset the PHY and the
+link, which mainline never reaches because the enable fails.
+
+Log USBCMD, USBSTS, PORTSC and HS_PHY_CTRL before and after, then try
+the clock plainly, after clearing PORTSC.PHCD (PHY clock disabled by a
+low power mode left by the boot loader), after a PHY power-on reset and
+after a link reset, and log which step worked. The ten plain retries go.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/usb/chipidea/ci_hdrc_msm.c | 100 +++++++++++++++++++++++------
+ 1 file changed, 81 insertions(+), 19 deletions(-)
+
+diff --git a/drivers/usb/chipidea/ci_hdrc_msm.c b/drivers/usb/chipidea/ci_hdrc_msm.c
+index 83aa4db50..a5385f820 100644
+--- a/drivers/usb/chipidea/ci_hdrc_msm.c
++++ b/drivers/usb/chipidea/ci_hdrc_msm.c
+@@ -34,9 +34,11 @@
+ #define HS_PHY_DIG_CLAMP_N		BIT(16)
+ #define HS_PHY_POR_ASSERT		BIT(0)
+ 
+-/* K9: retries for a transceiver clock that reports "stuck at off" */
+-#define CI_MSM_FS_CLK_TRIES		10
+-#define CI_MSM_FS_CLK_DELAY_MS		20
++/* Link registers in the first resource, read before the transceiver clock */
++#define CI_MSM_USBCMD			0x140
++#define CI_MSM_USBSTS			0x144
++#define CI_MSM_PORTSC			0x184
++#define CI_MSM_PORTSC_PHCD		BIT(23)
+ 
+ struct ci_hdrc_msm {
+ 	struct platform_device *ci;
+@@ -82,6 +84,79 @@ static const struct reset_control_ops ci_hdrc_msm_reset_ops = {
+ 	.reset = ci_hdrc_msm_por_reset,
+ };
+ 
++static void ci_hdrc_msm_dump(struct ci_hdrc_msm *ci, struct device *dev,
++			     void __iomem *regs, const char *when)
++{
++	dev_info(dev, "%s: USBCMD %08x USBSTS %08x PORTSC %08x HS_PHY_CTRL %08x\n",
++		 when, readl_relaxed(regs + CI_MSM_USBCMD),
++		 readl_relaxed(regs + CI_MSM_USBSTS),
++		 readl_relaxed(regs + CI_MSM_PORTSC),
++		 readl_relaxed(ci->base + HS_PHY_CTRL));
++}
++
++/*
++ * The transceiver clock reports "stuck at off" on most boots (R61-R78),
++ * with or without the crystal buffer vote and however long we wait. The
++ * vendor clock code only warns about it and goes on to reset the PHY and
++ * the link. Here: try plainly, then after leaving low power mode, after a
++ * PHY power-on reset and after a link reset, and log which step worked.
++ */
++static int ci_hdrc_msm_fs_clk_on(struct ci_hdrc_msm *ci,
++				 struct platform_device *pdev,
++				 struct reset_control *reset)
++{
++	static const char * const steps[] = {
++		"first try", "low power mode cleared", "PHY reset", "link reset",
++	};
++	struct device *dev = &pdev->dev;
++	struct resource *res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
++	void __iomem *regs = NULL;
++	unsigned int step;
++	u32 val;
++	int ret = -EBUSY;
++
++	/* Not requested: the core maps the same region later */
++	if (res)
++		regs = ioremap(res->start, resource_size(res));
++	if (regs)
++		ci_hdrc_msm_dump(ci, dev, regs, "before transceiver clock");
++
++	for (step = 0; step < ARRAY_SIZE(steps); step++) {
++		switch (step) {
++		case 1:
++			if (!regs)
++				continue;
++			val = readl_relaxed(regs + CI_MSM_PORTSC);
++			if (!(val & CI_MSM_PORTSC_PHCD))
++				continue;
++			writel(val & ~CI_MSM_PORTSC_PHCD, regs + CI_MSM_PORTSC);
++			break;
++		case 2:
++			ci_hdrc_msm_por_reset(&ci->rcdev, 0);
++			break;
++		case 3:
++			reset_control_assert(reset);
++			usleep_range(10000, 12000);
++			reset_control_deassert(reset);
++			break;
++		}
++		if (step)
++			usleep_range(2000, 3000);
++		ret = clk_prepare_enable(ci->fs_clk);
++		if (!ret)
++			break;
++	}
++
++	if (!ret)
++		dev_info(dev, "transceiver clock on: %s (xo %s)\n", steps[step],
++			 ci->xo_clk ? "voted" : "absent");
++	if (regs) {
++		ci_hdrc_msm_dump(ci, dev, regs, "after transceiver clock");
++		iounmap(regs);
++	}
++	return ret;
++}
++
+ static int ci_hdrc_msm_notify_event(struct ci_hdrc *ci, unsigned event)
+ {
+ 	struct device *dev = ci->dev->parent;
+@@ -181,7 +256,7 @@ static int ci_hdrc_msm_probe(struct platform_device *pdev)
+ 	struct platform_device *plat_ci;
+ 	struct clk *clk;
+ 	struct reset_control *reset;
+-	int ret, tries;
++	int ret;
+ 	struct device_node *ulpi_node, *phy_node;
+ 
+ 	dev_dbg(&pdev->dev, "ci_hdrc_msm_probe\n");
+@@ -253,24 +328,11 @@ static int ci_hdrc_msm_probe(struct platform_device *pdev)
+ 		goto err_iface;
+ 	}
+ 
+-	/*
+-	 * K9: the transceiver clock sometimes reports "stuck at off" on the
+-	 * first try (R61-R77). Retry a few times and say how many tries it
+-	 * took, so the boot log tells whether the crystal vote alone is enough.
+-	 */
+-	for (tries = 1; ; tries++) {
+-		ret = clk_prepare_enable(ci->fs_clk);
+-		if (!ret || tries == CI_MSM_FS_CLK_TRIES)
+-			break;
+-		msleep(CI_MSM_FS_CLK_DELAY_MS);
+-	}
++	ret = ci_hdrc_msm_fs_clk_on(ci, pdev, reset);
+ 	if (ret) {
+-		dev_err_probe(&pdev->dev, ret,
+-			      "R30: transceiver clock failed after %d tries\n", tries);
++		dev_err_probe(&pdev->dev, ret, "R30: transceiver clock failed\n");
+ 		goto err_mux;
+ 	}
+-	dev_info(&pdev->dev, "transceiver clock on after %d tr%s (xo %s)\n",
+-		 tries, tries == 1 ? "y" : "ies", ci->xo_clk ? "voted" : "absent");
+ 
+ 	ret = reset_control_assert(reset);
+ 	if (ret) {
+-- 
+2.56.1
+

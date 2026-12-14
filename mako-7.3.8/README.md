@@ -47,3 +47,7 @@ K7 più `0026 iio: adc: qcom-pm8xxx-xoadc: set the input reference of every chan
 ## K9
 
 K8 più `0027 usb: chipidea: msm: vote the TCXO D0 buffer before the USB clocks`: il controller USB partiva solo in alcuni avvii (`usb_hs1_xcvr_clk status stuck at 'off'`, 7 fallimenti su 9 log R61–R77). Il driver vendor `msm_otg` vota il buffer TCXO D0 prima di qualsiasi clock USB; mainline non vota mai i buffer XO dell'RPM. Clock opzionale `xo` (`RPM_XO_D0`) acceso per primo, `RPM_XO_D0` come riferimento del PHY nel DT del mako, tentativi ripetuti sul clock del transceiver con il numero di tentativi nel log. Artefatto `mako-K9`.
+
+## K10
+
+K9 più `0028 usb: chipidea: msm: recover a transceiver clock stuck at off`: in R78 il voto TCXO D0 non è bastato (10 tentativi in 2 s, sempre "stuck at off"). Il codice dei clock vendor in quel caso avvisa soltanto e prosegue con reset di PHY e link. Ora: registri USBCMD/USBSTS/PORTSC/HS_PHY_CTRL nel log prima e dopo, e tentativi in sequenza (diretto, dopo aver tolto PORTSC.PHCD, dopo il reset POR del PHY, dopo il reset del link) con il passo riuscito nel log. Artefatto `mako-K10`.
