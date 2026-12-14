@@ -43,3 +43,7 @@ E `0025 iio: adc: qcom-pm8xxx-xoadc: use the vendor ANA/DIG parameters on PM8921
 ## K8
 
 K7 più `0026 iio: adc: qcom-pm8xxx-xoadc: set the input reference of every channel`: `pm8xxx_xoadc_parse_channel()` non assegnava mai `amux_ip_rsv`, quindi ogni conversione usava `AMUX_RSV0` (XO_IN/XOADC_GND) invece di `AMUX_RSV1` (PMIC_IN/XOADC_GND): tutti i canali restituivano il codice di 0 V (R72/R74, confronto dei registri con Android). La patch toglie anche il commento di `0025` che dava la colpa al filtro digitale. Artefatto `mako-K8`.
+
+## K9
+
+K8 più `0027 usb: chipidea: msm: vote the TCXO D0 buffer before the USB clocks`: il controller USB partiva solo in alcuni avvii (`usb_hs1_xcvr_clk status stuck at 'off'`, 7 fallimenti su 9 log R61–R77). Il driver vendor `msm_otg` vota il buffer TCXO D0 prima di qualsiasi clock USB; mainline non vota mai i buffer XO dell'RPM. Clock opzionale `xo` (`RPM_XO_D0`) acceso per primo, `RPM_XO_D0` come riferimento del PHY nel DT del mako, tentativi ripetuti sul clock del transceiver con il numero di tentativi nel log. Artefatto `mako-K9`.

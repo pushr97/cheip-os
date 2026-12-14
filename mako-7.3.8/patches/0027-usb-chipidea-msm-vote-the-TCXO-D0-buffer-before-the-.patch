@@ -1,0 +1,172 @@
+From 6bda50e9a2d63a572602c6b031abf966d4fc9320 Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Mon, 14 Dec 2026 14:27:14 +0100
+Subject: [PATCH] usb: chipidea: msm: vote the TCXO D0 buffer before the USB
+ clocks
+
+On the Nexus 4 (APQ8064) the transceiver clock reports "stuck at off" on
+some boots and not on others with the same kernel (7 failures in 9 logs,
+R61-R77), so the controller never probes. The vendor msm_otg driver
+votes the TCXO D0 buffer (msm_xo_mode_vote) before enabling any USB
+clock; mainline never votes the RPM crystal buffers, so their state is
+whatever the boot loader and the RPM left.
+
+Take an optional "xo" clock and enable it first, and use RPM_XO_D0 as
+the PHY reference on mako. Retry the transceiver clock a few times and
+log how many tries it took, to tell whether the vote alone fixes it.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../dts/qcom/qcom-apq8064-lg-nexus4-mako.dts  | 13 +++++
+ drivers/usb/chipidea/ci_hdrc_msm.c            | 48 +++++++++++++++++--
+ 2 files changed, 56 insertions(+), 5 deletions(-)
+
+diff --git a/arch/arm/boot/dts/qcom/qcom-apq8064-lg-nexus4-mako.dts b/arch/arm/boot/dts/qcom/qcom-apq8064-lg-nexus4-mako.dts
+index 558d037bb..ba7e415bf 100644
+--- a/arch/arm/boot/dts/qcom/qcom-apq8064-lg-nexus4-mako.dts
++++ b/arch/arm/boot/dts/qcom/qcom-apq8064-lg-nexus4-mako.dts
+@@ -460,10 +460,23 @@ touchscreen@20 {
+ &usb_hs1_phy {
+ 	v3p3-supply = <&pm8921_l3>;
+ 	v1p8-supply = <&pm8921_l4>;
++	/*
++	 * The PHY reference comes from the TCXO D0 buffer: vote it through
++	 * the RPM instead of the fixed cxo_board, as the vendor msm_otg did.
++	 */
++	clocks = <&sleep_clk>, <&rpmcc RPM_XO_D0>;
++	clock-names = "sleep", "ref";
+ };
+ 
+ &usb1 {
+ 	dr_mode = "peripheral";
+ 
++	/* Same clocks as qcom-apq8064.dtsi plus the crystal buffer vote. */
++	clocks = <&gcc USB_HS1_H_CLK>,
++		 <&rpmcc RPM_DAYTONA_FABRIC_CLK>,
++		 <&gcc USB_HS1_XCVR_CLK>,
++		 <&rpmcc RPM_XO_D0>;
++	clock-names = "iface", "core", "fs", "xo";
++
+ 	status = "okay";
+ };
+diff --git a/drivers/usb/chipidea/ci_hdrc_msm.c b/drivers/usb/chipidea/ci_hdrc_msm.c
+index 9272c5f9a..83aa4db50 100644
+--- a/drivers/usb/chipidea/ci_hdrc_msm.c
++++ b/drivers/usb/chipidea/ci_hdrc_msm.c
+@@ -1,6 +1,7 @@
+ // SPDX-License-Identifier: GPL-2.0
+ /* Copyright (c) 2010, Code Aurora Forum. All rights reserved. */
+ 
++#include <linux/delay.h>
+ #include <linux/module.h>
+ #include <linux/platform_device.h>
+ #include <linux/pm_runtime.h>
+@@ -33,11 +34,16 @@
+ #define HS_PHY_DIG_CLAMP_N		BIT(16)
+ #define HS_PHY_POR_ASSERT		BIT(0)
+ 
++/* K9: retries for a transceiver clock that reports "stuck at off" */
++#define CI_MSM_FS_CLK_TRIES		10
++#define CI_MSM_FS_CLK_DELAY_MS		20
++
+ struct ci_hdrc_msm {
+ 	struct platform_device *ci;
+ 	struct clk *core_clk;
+ 	struct clk *iface_clk;
+ 	struct clk *fs_clk;
++	struct clk *xo_clk;
+ 	struct ci_hdrc_platform_data pdata;
+ 	struct reset_controller_dev rcdev;
+ 	bool secondary_phy;
+@@ -175,7 +181,7 @@ static int ci_hdrc_msm_probe(struct platform_device *pdev)
+ 	struct platform_device *plat_ci;
+ 	struct clk *clk;
+ 	struct reset_control *reset;
+-	int ret;
++	int ret, tries;
+ 	struct device_node *ulpi_node, *phy_node;
+ 
+ 	dev_dbg(&pdev->dev, "ci_hdrc_msm_probe\n");
+@@ -208,6 +214,15 @@ static int ci_hdrc_msm_probe(struct platform_device *pdev)
+ 	if (IS_ERR(clk))
+ 		return PTR_ERR(clk);
+ 
++	/*
++	 * Optional crystal buffer feeding the PHY. Without a vote its state is
++	 * whatever the boot loader and the RPM left, and the transceiver clock
++	 * may never report as running.
++	 */
++	ci->xo_clk = clk = devm_clk_get_optional(&pdev->dev, "xo");
++	if (IS_ERR(clk))
++		return PTR_ERR(clk);
++
+ 	ci->base = devm_platform_ioremap_resource(pdev, 1);
+ 	if (IS_ERR(ci->base))
+ 		return PTR_ERR(ci->base);
+@@ -220,10 +235,17 @@ static int ci_hdrc_msm_probe(struct platform_device *pdev)
+ 	if (ret)
+ 		return ret;
+ 
++	/* The vendor driver votes the crystal buffer before any USB clock. */
++	ret = clk_prepare_enable(ci->xo_clk);
++	if (ret)
++		return dev_err_probe(&pdev->dev, ret, "xo clock failed\n");
++
+ 	/* ProjectMako R30: enable bus clocks before USB reset. */
+ 	ret = clk_prepare_enable(ci->core_clk);
+-	if (ret)
+-		return dev_err_probe(&pdev->dev, ret, "R30: core clock failed\n");
++	if (ret) {
++		dev_err_probe(&pdev->dev, ret, "R30: core clock failed\n");
++		goto err_core;
++	}
+ 
+ 	ret = clk_prepare_enable(ci->iface_clk);
+ 	if (ret) {
+@@ -231,11 +253,24 @@ static int ci_hdrc_msm_probe(struct platform_device *pdev)
+ 		goto err_iface;
+ 	}
+ 
+-	ret = clk_prepare_enable(ci->fs_clk);
++	/*
++	 * K9: the transceiver clock sometimes reports "stuck at off" on the
++	 * first try (R61-R77). Retry a few times and say how many tries it
++	 * took, so the boot log tells whether the crystal vote alone is enough.
++	 */
++	for (tries = 1; ; tries++) {
++		ret = clk_prepare_enable(ci->fs_clk);
++		if (!ret || tries == CI_MSM_FS_CLK_TRIES)
++			break;
++		msleep(CI_MSM_FS_CLK_DELAY_MS);
++	}
+ 	if (ret) {
+-		dev_err_probe(&pdev->dev, ret, "R30: transceiver clock failed\n");
++		dev_err_probe(&pdev->dev, ret,
++			      "R30: transceiver clock failed after %d tries\n", tries);
+ 		goto err_mux;
+ 	}
++	dev_info(&pdev->dev, "transceiver clock on after %d tr%s (xo %s)\n",
++		 tries, tries == 1 ? "y" : "ies", ci->xo_clk ? "voted" : "absent");
+ 
+ 	ret = reset_control_assert(reset);
+ 	if (ret) {
+@@ -289,6 +324,8 @@ static int ci_hdrc_msm_probe(struct platform_device *pdev)
+ 	clk_disable_unprepare(ci->iface_clk);
+ err_iface:
+ 	clk_disable_unprepare(ci->core_clk);
++err_core:
++	clk_disable_unprepare(ci->xo_clk);
+ 	return ret;
+ }
+ 
+@@ -300,6 +337,7 @@ static void ci_hdrc_msm_remove(struct platform_device *pdev)
+ 	ci_hdrc_remove_device(ci->ci);
+ 	clk_disable_unprepare(ci->iface_clk);
+ 	clk_disable_unprepare(ci->core_clk);
++	clk_disable_unprepare(ci->xo_clk);
+ }
+ 
+ static const struct of_device_id msm_ci_dt_match[] = {
+-- 
+2.56.1
+
