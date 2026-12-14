@@ -74,4 +74,4 @@ K14 più `0035`: il caricatore azzera un errore di carica rimasto memorizzato ne
 
 ## K16
 
-K15 con la configurazione per il Bluetooth del WCN3660 (`BT_QCOMSMD`, RFCOMM, BNEP come moduli, `CRYPTO_CMAC` integrato per l'abbinamento LE) e, per le prove su audio e fotocamera, SLIMbus (`SLIMBUS`, `SLIM_QCOM_CTRL`) e il sensore frontale `VIDEO_MT9M114` come moduli. Nessuna patch nuova. Artefatto `mako-K16`.
+K15 con la configurazione per il Bluetooth del WCN3660 (`BT_QCOMSMD`, RFCOMM, BNEP come moduli, `CRYPTO_CMAC` integrato per l'abbinamento LE) e il sensore frontale `VIDEO_MT9M114` come modulo (prove sulla fotocamera). Il controller SLIMbus dell'APQ8064 (`SLIM_QCOM_CTRL`, `qcom-ctrl.c`) non esiste più in Linux 7.3: rimosso da mainline. Nessuna patch nuova. Artefatto `mako-K16`.

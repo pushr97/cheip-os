@@ -53,7 +53,7 @@ cp "$HERE/R23-original.config" "$OUT/.config"
     --module BT_QCOMSMD --module BT_RFCOMM --enable BT_RFCOMM_TTY \
     --module BT_BNEP --enable BT_BNEP_MC_FILTER --enable BT_BNEP_PROTO_FILTER \
     --enable CRYPTO_CMAC \
-    --module SLIMBUS --module SLIM_QCOM_CTRL --module VIDEO_MT9M114
+    --module VIDEO_MT9M114
 make -C "$SRC" O="$OUT" CC="ccache clang" olddefconfig
 cp "$OUT/.config" "$ART/resolved.config"
 python3 "$SRC/scripts/diffconfig" "$HERE/R23-original.config" "$OUT/.config" | tee "$ART/config-diff.txt"
@@ -73,7 +73,7 @@ for k in critical:
 for k in ("DRM_PANEL_LGIT_MAKO","BACKLIGHT_MAKO_LM3530"):
     v=b.get("CONFIG_"+k,"n"); print(f"CONFIG_{k}: {v}")
     if v!="m": bad.append("CONFIG_"+k)
-for k in ("BT_QCOMSMD","BT_RFCOMM","BT_BNEP","SLIM_QCOM_CTRL"):
+for k in ("BT_QCOMSMD","BT_RFCOMM","BT_BNEP"):
     v=b.get("CONFIG_"+k,"n"); print(f"CONFIG_{k}: {v}")
     if v!="m": bad.append("CONFIG_"+k)
 for k in ("QCOM_PM8XXX_XOADC","SENSORS_IIO_HWMON","CHARGER_QCOM_PM8921","CRYPTO_CMAC"):
