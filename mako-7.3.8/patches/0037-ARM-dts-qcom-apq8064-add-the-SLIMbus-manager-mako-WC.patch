@@ -1,0 +1,112 @@
+From 0ff76c314adc70e1b53429df64da0e9778f3ac73 Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Tue, 15 Dec 2026 00:14:55 +0100
+Subject: [PATCH 37/38] ARM: dts: qcom: apq8064: add the SLIMbus manager; mako:
+ WCD9310 codec
+
+Describe the APQ8064 SLIMbus manager (LPASS, 0x28080000, SPI 33, LCC
+SLIMBUS_SRC and AUDIO_SLIMBUS_CLK, pins 40/41) and, on the Nexus 4,
+enable it with the WCD9310 ("tabla" 2.x) codec: interface device 0,0
+and generic device 1,0 (SLIMbus e_addr 0x217/0x60 from the vendor board
+file). The codec supplies (S4 1.8 V, L25 1.25 V) are already always on;
+its reset is PM8921 GPIO 34, driven from the S4 rail as in the vendor
+kernel.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../dts/qcom/qcom-apq8064-lg-nexus4-mako.dts  | 36 +++++++++++++++++++
+ arch/arm/boot/dts/qcom/qcom-apq8064-pins.dtsi |  7 ++++
+ arch/arm/boot/dts/qcom/qcom-apq8064.dtsi      | 12 +++++++
+ 3 files changed, 55 insertions(+)
+
+diff --git a/arch/arm/boot/dts/qcom/qcom-apq8064-lg-nexus4-mako.dts b/arch/arm/boot/dts/qcom/qcom-apq8064-lg-nexus4-mako.dts
+index a6ddc48b1..845f3a275 100644
+--- a/arch/arm/boot/dts/qcom/qcom-apq8064-lg-nexus4-mako.dts
++++ b/arch/arm/boot/dts/qcom/qcom-apq8064-lg-nexus4-mako.dts
+@@ -485,6 +485,42 @@ touchscreen@20 {
+ 	};
+ };
+ 
++&pm8921_gpio {
++	/* WCD_RESET_N of the audio codec, on the 1.8 V (S4) rail like the codec */
++	wcd9310_reset_default: wcd9310-reset-state {
++		pins = "gpio34";
++		function = "normal";
++		power-source = <PM8921_GPIO_S4>;
++		qcom,drive-strength = <PMIC_GPIO_STRENGTH_HIGH>;
++		bias-disable;
++	};
++};
++
++&slim {
++	pinctrl-0 = <&slimbus_default>;
++	pinctrl-names = "default";
++	status = "okay";
++
++	/*
++	 * WCD9310 ("tabla" 2.x) audio codec. Supplies: S4 1.8 V and L25 1.25 V,
++	 * both always on. Interface device (registers of the SLIMbus
++	 * interface) and generic device (the codec itself).
++	 */
++	wcd9310_ifd: ifd@0,0 {
++		compatible = "slim217,60";
++		reg = <0 0>;
++	};
++
++	audio-codec@1,0 {
++		compatible = "slim217,60";
++		reg = <1 0>;
++		reset-gpios = <&pm8921_gpio 34 GPIO_ACTIVE_LOW>;
++		pinctrl-0 = <&wcd9310_reset_default>;
++		pinctrl-names = "default";
++		slim-ifc-dev = <&wcd9310_ifd>;
++	};
++};
++
+ &pm8921_charger {
+ 	monitored-battery = <&battery_cell>;
+ 	status = "okay";
+diff --git a/arch/arm/boot/dts/qcom/qcom-apq8064-pins.dtsi b/arch/arm/boot/dts/qcom/qcom-apq8064-pins.dtsi
+index e95da7612..f81436926 100644
+--- a/arch/arm/boot/dts/qcom/qcom-apq8064-pins.dtsi
++++ b/arch/arm/boot/dts/qcom/qcom-apq8064-pins.dtsi
+@@ -207,6 +207,13 @@ riva_fm_pin_a: riva-fm-active-state {
+ 		function = "riva_fm";
+ 	};
+ 
++	slimbus_default: slimbus-default-state {
++		pins = "gpio40", "gpio41";
++		function = "slimbus";
++		drive-strength = <8>;
++		bias-bus-hold;
++	};
++
+ 	riva_bt_pin_a: riva-bt-active-state {
+ 		pins = "gpio16", "gpio17";
+ 		function = "riva_bt";
+diff --git a/arch/arm/boot/dts/qcom/qcom-apq8064.dtsi b/arch/arm/boot/dts/qcom/qcom-apq8064.dtsi
+index d7fe28145..e3a733d34 100644
+--- a/arch/arm/boot/dts/qcom/qcom-apq8064.dtsi
++++ b/arch/arm/boot/dts/qcom/qcom-apq8064.dtsi
+@@ -756,6 +756,18 @@ lcc: clock-controller@28000000 {
+ 				      "pcm_codec_clk";
+ 		};
+ 
++		slim: slim@28080000 {
++			compatible = "qcom,apq8064-slim", "qcom,slim";
++			reg = <0x28080000 0x2000>, <0x0080207c 0x4>;
++			reg-names = "ctrl", "slew";
++			interrupts = <GIC_SPI 33 IRQ_TYPE_LEVEL_HIGH>;
++			clocks = <&lcc SLIMBUS_SRC>, <&lcc AUDIO_SLIMBUS_CLK>;
++			clock-names = "iface", "core";
++			#address-cells = <2>;
++			#size-cells = <0>;
++			status = "disabled";
++		};
++
+ 		mmcc: clock-controller@4000000 {
+ 			compatible = "qcom,mmcc-apq8064";
+ 			reg = <0x4000000 0x1000>;
+-- 
+2.56.1
+

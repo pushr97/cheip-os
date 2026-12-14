@@ -11,7 +11,7 @@ STAGE=$ROOT/.k1-work/stage
 ART=$ROOT/k1-artifacts
 TAG=v7.3.8
 COMMIT=5c986616994475d0e5f56f22dfddd2fadcd2c07b
-REV=K16
+REV=K17
 mkdir -p "$ART" "$OUT" "$STAGE" "$ROOT/.ccache-k1"
 exec > >(tee "$ART/build.log") 2>&1
 
@@ -53,7 +53,7 @@ cp "$HERE/R23-original.config" "$OUT/.config"
     --module BT_QCOMSMD --module BT_RFCOMM --enable BT_RFCOMM_TTY \
     --module BT_BNEP --enable BT_BNEP_MC_FILTER --enable BT_BNEP_PROTO_FILTER \
     --enable CRYPTO_CMAC \
-    --module VIDEO_MT9M114
+    --module SLIMBUS --module SLIM_QCOM_CTRL --module SND_SOC_WCD9310
 make -C "$SRC" O="$OUT" CC="ccache clang" olddefconfig
 cp "$OUT/.config" "$ART/resolved.config"
 python3 "$SRC/scripts/diffconfig" "$HERE/R23-original.config" "$OUT/.config" | tee "$ART/config-diff.txt"
@@ -73,7 +73,7 @@ for k in critical:
 for k in ("DRM_PANEL_LGIT_MAKO","BACKLIGHT_MAKO_LM3530"):
     v=b.get("CONFIG_"+k,"n"); print(f"CONFIG_{k}: {v}")
     if v!="m": bad.append("CONFIG_"+k)
-for k in ("BT_QCOMSMD","BT_RFCOMM","BT_BNEP"):
+for k in ("BT_QCOMSMD","BT_RFCOMM","BT_BNEP","SLIMBUS","SLIM_QCOM_CTRL","SND_SOC_WCD9310"):
     v=b.get("CONFIG_"+k,"n"); print(f"CONFIG_{k}: {v}")
     if v!="m": bad.append("CONFIG_"+k)
 for k in ("QCOM_PM8XXX_XOADC","SENSORS_IIO_HWMON","CHARGER_QCOM_PM8921","CRYPTO_CMAC"):

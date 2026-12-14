@@ -1,0 +1,183 @@
+From 11ffad25ac4405c8f4675e74a7bcc2ae8cd27f83 Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Tue, 15 Dec 2026 00:15:32 +0100
+Subject: [PATCH 38/38] ASoC: codecs: add a minimal WCD9310 SLIMbus probe
+ driver
+
+First step towards audio on APQ8064/MSM8960 phones (Nexus 4): take the
+WCD9310 ("tabla") codec out of reset once, wait for it to report present
+on SLIMbus, then identify it from its chip id and version registers,
+read like the vendor wcd9xxx core does (generic device, value elements
+from 0x800). No audio paths yet.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ sound/soc/codecs/Kconfig   |   8 +++
+ sound/soc/codecs/Makefile  |   2 +
+ sound/soc/codecs/wcd9310.c | 115 +++++++++++++++++++++++++++++++++++++
+ 3 files changed, 125 insertions(+)
+ create mode 100644 sound/soc/codecs/wcd9310.c
+
+diff --git a/sound/soc/codecs/Kconfig b/sound/soc/codecs/Kconfig
+index 8e251e1d8..0563c05f3 100644
+--- a/sound/soc/codecs/Kconfig
++++ b/sound/soc/codecs/Kconfig
+@@ -2436,6 +2436,14 @@ config SND_SOC_WCD_CLASSH
+ config SND_SOC_WCD_COMMON
+ 	tristate
+ 
++config SND_SOC_WCD9310
++	tristate "WCD9310 (tabla) codec: SLIMbus probe"
++	depends on SLIMBUS
++	help
++	  Minimal driver for the Qualcomm WCD9310 codec of APQ8064 and
++	  MSM8960 phones (Nexus 4): takes it out of reset and identifies it
++	  on SLIMbus. No audio paths yet.
++
+ config SND_SOC_WCD9335
+ 	tristate "WCD9335 Codec"
+ 	depends on SLIMBUS
+diff --git a/sound/soc/codecs/Makefile b/sound/soc/codecs/Makefile
+index 3d122ace7..a25b125c2 100644
+--- a/sound/soc/codecs/Makefile
++++ b/sound/soc/codecs/Makefile
+@@ -358,6 +358,7 @@ snd-soc-uda1380-y := uda1380.o
+ snd-soc-wcd-classh-y := wcd-clsh-v2.o
+ snd-soc-wcd-common-y := wcd-common.o
+ snd-soc-wcd-mbhc-y := wcd-mbhc-v2.o
++snd-soc-wcd9310-y := wcd9310.o
+ snd-soc-wcd9335-y := wcd9335.o
+ snd-soc-wcd934x-y := wcd934x.o
+ snd-soc-wcd937x-y := wcd937x.o
+@@ -802,6 +803,7 @@ obj-$(CONFIG_SND_SOC_UDA1380)	+= snd-soc-uda1380.o
+ obj-$(CONFIG_SND_SOC_WCD_CLASSH)	+= snd-soc-wcd-classh.o
+ obj-$(CONFIG_SND_SOC_WCD_COMMON)	+= snd-soc-wcd-common.o
+ obj-$(CONFIG_SND_SOC_WCD_MBHC)	+= snd-soc-wcd-mbhc.o
++obj-$(CONFIG_SND_SOC_WCD9310)	+= snd-soc-wcd9310.o
+ obj-$(CONFIG_SND_SOC_WCD9335)	+= snd-soc-wcd9335.o
+ obj-$(CONFIG_SND_SOC_WCD934X)	+= snd-soc-wcd934x.o
+ obj-$(CONFIG_SND_SOC_WCD937X)	+= snd-soc-wcd937x.o
+diff --git a/sound/soc/codecs/wcd9310.c b/sound/soc/codecs/wcd9310.c
+new file mode 100644
+index 000000000..49f8ce5aa
+--- /dev/null
++++ b/sound/soc/codecs/wcd9310.c
+@@ -0,0 +1,115 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Qualcomm WCD9310 ("tabla") audio codec on SLIMbus: minimal probe.
++ *
++ * Found in APQ8064/MSM8960 phones such as the Nexus 4. This first step only
++ * takes the codec out of reset, waits for it to report present on the bus
++ * and identifies it from its chip id registers. No audio paths yet.
++ *
++ * Register access follows the vendor wcd9xxx core: the codec registers are
++ * SLIMbus value elements of the generic device (index 1), starting at 0x800.
++ */
++
++#include <linux/delay.h>
++#include <linux/gpio/consumer.h>
++#include <linux/module.h>
++#include <linux/slimbus.h>
++
++#define WCD9310_SLIM_MANF_ID		0x217
++#define WCD9310_SLIM_PROD_CODE		0x60
++#define WCD9310_SLIM_IFD		0	/* interface device */
++#define WCD9310_SLIM_GEN		1	/* generic device: the codec */
++
++#define WCD9310_REG_OFFSET		0x800
++#define WCD9310_A_CHIP_ID_BYTE_0	0x04
++#define WCD9310_A_CHIP_VERSION		0x08
++
++/* The reset pulse is given once: a deferred probe must not reset again */
++static bool wcd9310_reset_done;
++
++static int wcd9310_probe(struct slim_device *sdev)
++{
++	struct device *dev = &sdev->dev;
++	struct gpio_desc *reset;
++
++	if (sdev->e_addr.dev_index != WCD9310_SLIM_GEN)
++		return 0;
++
++	reset = devm_gpiod_get_optional(dev, "reset", GPIOD_ASIS);
++	if (IS_ERR(reset))
++		return dev_err_probe(dev, PTR_ERR(reset), "reset gpio\n");
++
++	if (reset && !wcd9310_reset_done && !sdev->is_laddr_valid) {
++		/* Same timing as the vendor driver: 20 ms in reset, 20 ms after */
++		gpiod_direction_output(reset, 1);
++		msleep(20);
++		gpiod_set_value_cansleep(reset, 0);
++		msleep(20);
++		wcd9310_reset_done = true;
++		dev_info(dev, "out of reset, waiting for the codec on the bus\n");
++	}
++
++	return 0;
++}
++
++static void wcd9310_identify(struct slim_device *sdev)
++{
++	struct device *dev = &sdev->dev;
++	u8 id[4];
++	int i, ret;
++
++	for (i = 0; i < ARRAY_SIZE(id); i++) {
++		ret = slim_readb(sdev, WCD9310_REG_OFFSET +
++				 WCD9310_A_CHIP_ID_BYTE_0 + i);
++		if (ret < 0) {
++			dev_err(dev, "reading chip id byte %d: %d\n", i, ret);
++			return;
++		}
++		id[i] = ret;
++	}
++
++	ret = slim_readb(sdev, WCD9310_REG_OFFSET + WCD9310_A_CHIP_VERSION);
++	if (ret < 0) {
++		dev_err(dev, "reading chip version: %d\n", ret);
++		return;
++	}
++
++	dev_info(dev, "chip id %02x %02x %02x %02x, version %d%s\n",
++		 id[0], id[1], id[2], id[3], ret & 0x1f,
++		 (id[0] == 2 && !id[1] && !id[2] && id[3] == 1) ?
++		 ": WCD9310 tabla 2.x" : "");
++}
++
++static int wcd9310_status(struct slim_device *sdev,
++			  enum slim_device_status status)
++{
++	dev_info(&sdev->dev, "device %u %s, logical address 0x%02x\n",
++		 sdev->e_addr.dev_index,
++		 status == SLIM_DEVICE_STATUS_UP ? "up" : "down", sdev->laddr);
++
++	if (status == SLIM_DEVICE_STATUS_UP &&
++	    sdev->e_addr.dev_index == WCD9310_SLIM_GEN)
++		wcd9310_identify(sdev);
++
++	return 0;
++}
++
++static const struct slim_device_id wcd9310_slim_id[] = {
++	{ WCD9310_SLIM_MANF_ID, WCD9310_SLIM_PROD_CODE, WCD9310_SLIM_GEN, 0 },
++	{ WCD9310_SLIM_MANF_ID, WCD9310_SLIM_PROD_CODE, WCD9310_SLIM_IFD, 0 },
++	{ }
++};
++MODULE_DEVICE_TABLE(slim, wcd9310_slim_id);
++
++static struct slim_driver wcd9310_slim_driver = {
++	.driver = {
++		.name = "wcd9310-slim",
++	},
++	.probe = wcd9310_probe,
++	.device_status = wcd9310_status,
++	.id_table = wcd9310_slim_id,
++};
++module_slim_driver(wcd9310_slim_driver);
++
++MODULE_DESCRIPTION("Qualcomm WCD9310 codec: SLIMbus probe");
++MODULE_LICENSE("GPL");
+-- 
+2.56.1
+
