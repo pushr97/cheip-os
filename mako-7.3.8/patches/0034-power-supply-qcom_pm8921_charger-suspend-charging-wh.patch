@@ -1,0 +1,72 @@
+From 174ff4290a90d730876690815afeaac26467b385 Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Mon, 14 Dec 2026 17:18:48 +0100
+Subject: [PATCH] power: supply: qcom_pm8921_charger: suspend charging when the
+ temperature cannot be read
+
+R83 showed that after the XOADC driver is rebound the charger's IIO
+channels stay attached to the old device and every read fails; the
+temperature check then silently stopped. Treat an unreadable battery
+temperature like one out of range: suspend charging until a valid
+reading within the range comes back. The charger's own hardware
+temperature comparator stays enabled as a second line.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/power/supply/qcom_pm8921_charger.c | 29 ++++++++++++++++++----
+ 1 file changed, 24 insertions(+), 5 deletions(-)
+
+diff --git a/drivers/power/supply/qcom_pm8921_charger.c b/drivers/power/supply/qcom_pm8921_charger.c
+index 3ca4d69f8..2bb730732 100644
+--- a/drivers/power/supply/qcom_pm8921_charger.c
++++ b/drivers/power/supply/qcom_pm8921_charger.c
+@@ -235,13 +235,28 @@ static int pm8921_chg_read_temp(struct pm8921_chg *chg, int *mc)
+ 	return iio_read_channel_processed(chg->batt_therm, mc);
+ }
+ 
+-/* Suspend charging outside the operating range, with some hysteresis. */
++/*
++ * Suspend charging outside the operating range, with some hysteresis, and
++ * whenever the temperature cannot be read: never charge unwatched.
++ */
+ static void pm8921_chg_check_temp(struct pm8921_chg *chg)
+ {
+-	int mc;
++	int mc, ret;
+ 
+-	if (!chg->enabled || pm8921_chg_read_temp(chg, &mc))
++	if (!chg->enabled)
++		return;
++
++	ret = pm8921_chg_read_temp(chg, &mc);
++	if (ret) {
++		if (!chg->temp_suspended) {
++			chg->temp_suspended = true;
++			pm8921_chg_set_dis(chg, true);
++			dev_warn(chg->dev,
++				 "battery temperature unreadable (%d): charging suspended\n",
++				 ret);
++		}
+ 		return;
++	}
+ 
+ 	if (!chg->temp_suspended &&
+ 	    (mc < chg->temp_min_mc || mc > chg->temp_max_mc)) {
+@@ -522,8 +537,12 @@ static int pm8921_chg_probe(struct platform_device *pdev)
+ 	} else if (!pm8921_chg_parse_battery(chg)) {
+ 		int mc;
+ 
+-		if (!pm8921_chg_read_temp(chg, &mc) &&
+-		    (mc < chg->temp_min_mc || mc > chg->temp_max_mc)) {
++		ret = pm8921_chg_read_temp(chg, &mc);
++		if (ret) {
++			chg->temp_suspended = true;
++			dev_warn(dev, "battery temperature unreadable (%d): charging suspended\n",
++				 ret);
++		} else if (mc < chg->temp_min_mc || mc > chg->temp_max_mc) {
+ 			chg->temp_suspended = true;
+ 			dev_warn(dev, "battery at %d C: charging suspended\n", mc / 1000);
+ 		}
+-- 
+2.56.1
+
