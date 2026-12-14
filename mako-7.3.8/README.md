@@ -59,3 +59,7 @@ K10 più `0029 clk: qcom: rcg: release an M/N counter left in reset on enable` (
 ## K12
 
 K11 senza `0029` (R81: il contatore non era in reset) e con `0031 clk: qcom: rcg: only apply M/N when the counter is enabled`. Causa trovata in R81 dai registri GCC: il bootloader lascia `usb_hs1_xcvr_src` con NS `0x00e40043` (PLL8, M/N 5/32, modalità dual edge, **bit 8 di abilitazione del contatore a 0**). `clk_rcg_recalc_rate()` ignorava quel bit e dichiarava 60 MHz, quindi il framework saltava `set_rate` (l'unica che lo accende) e il clock non partiva mai: "stuck at off". Android riprogramma sempre il clock. Artefatto `mako-K12`.
+
+## K13
+
+K12 più `0032 power: supply: add a minimal Qualcomm PM8921 charger driver` e `0033` (DT: nodo del caricatore in pm8921.dtsi, batteria LG 2100 mAh del mako con 4,36 V, 900 mA, fine carica 100 mA, 0–45 °C e tabelle OCV a 0/25/40 °C). In Linux il caricatore restava con i limiti del bootloader (3,6 V, 325 mA, ingresso USB 1,5 A, abilitazione automatica spenta): la batteria non caricava. Il driver programma i limiti (sicurezza = valore di carica), ingresso USB 500 mA, timer 512 min, abilita la ricarica, la sospende fuori 0–45 °C, espone `pm8921-usb` e `pm8921-battery` (con percentuale dalla tabella OCV). `CONFIG_CHARGER_QCOM_PM8921=y`. Artefatto `mako-K13`.

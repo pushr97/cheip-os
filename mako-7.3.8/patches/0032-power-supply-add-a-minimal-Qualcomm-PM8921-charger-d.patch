@@ -1,0 +1,641 @@
+From db90585c2142da562ee7253606d163ec0928cb0d Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Mon, 14 Dec 2026 16:46:42 +0100
+Subject: [PATCH 32/33] power: supply: add a minimal Qualcomm PM8921 charger
+ driver
+
+The PM8921 charger has no mainline driver. The boot loader leaves it with
+conservative limits (on the Nexus 4: VDD_MAX 3.6 V, IBAT 325 mA, USB input
+1.5 A) and the automatic charging enable bit clear, so a battery above
+3.6 V never charges under Linux (R78/R82: -21 mV/min on USB).
+
+Program the limits of the battery described by "monitored-battery":
+safety and charging voltage (equal, so the PMIC refuses anything higher),
+resume threshold, charge and safety current, termination current, the
+512 minute fast charge timer and a 500 mA USB input limit, then enable
+charging. Suspend it outside the battery's operating temperature range.
+Report online/status/charge type/health from the PMIC interrupt status
+lines, and a first capacity estimate from the OCV table. The end of
+charge is left to the charger state machine.
+
+Register layout and encodings follow the vendor pm8921-charger driver.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/power/supply/Kconfig               |  11 +
+ drivers/power/supply/Makefile              |   1 +
+ drivers/power/supply/qcom_pm8921_charger.c | 568 +++++++++++++++++++++
+ 3 files changed, 580 insertions(+)
+ create mode 100644 drivers/power/supply/qcom_pm8921_charger.c
+
+diff --git a/drivers/power/supply/Kconfig b/drivers/power/supply/Kconfig
+index b89ef40df..baf0688be 100644
+--- a/drivers/power/supply/Kconfig
++++ b/drivers/power/supply/Kconfig
+@@ -731,6 +731,17 @@ config CHARGER_MT6370
+ 	  This driver can also be built as a module. If so, the module
+ 	  will be called "mt6370-charger".
+ 
++config CHARGER_QCOM_PM8921
++	tristate "Qualcomm PM8921 battery charger"
++	depends on MFD_PM8XXX || COMPILE_TEST
++	depends on IIO
++	help
++	  Say Y to include a minimal driver for the battery charger of the
++	  Qualcomm PM8921 PMIC (APQ8064/MSM8960 phones such as the Nexus 4).
++	  It programs the limits of the battery described in the device tree,
++	  enables charging, suspends it outside the battery's temperature
++	  range and reports the charger state.
++
+ config CHARGER_QCOM_SMBB
+ 	tristate "Qualcomm Switch-Mode Battery Charger and Boost"
+ 	depends on MFD_SPMI_PMIC || COMPILE_TEST
+diff --git a/drivers/power/supply/Makefile b/drivers/power/supply/Makefile
+index f3c0d1006..56a09387c 100644
+--- a/drivers/power/supply/Makefile
++++ b/drivers/power/supply/Makefile
+@@ -94,6 +94,7 @@ obj-$(CONFIG_CHARGER_MAX8998)	+= max8998_charger.o
+ obj-$(CONFIG_CHARGER_MP2629)	+= mp2629_charger.o
+ obj-$(CONFIG_CHARGER_MT6360)	+= mt6360_charger.o
+ obj-$(CONFIG_CHARGER_MT6370)	+= mt6370-charger.o
++obj-$(CONFIG_CHARGER_QCOM_PM8921)	+= qcom_pm8921_charger.o
+ obj-$(CONFIG_CHARGER_QCOM_SMBB)	+= qcom_smbb.o
+ obj-$(CONFIG_BATTERY_PM8916_BMS_VM)	+= pm8916_bms_vm.o
+ obj-$(CONFIG_CHARGER_PM8916_LBC)	+= pm8916_lbc.o
+diff --git a/drivers/power/supply/qcom_pm8921_charger.c b/drivers/power/supply/qcom_pm8921_charger.c
+new file mode 100644
+index 000000000..3ca4d69f8
+--- /dev/null
++++ b/drivers/power/supply/qcom_pm8921_charger.c
+@@ -0,0 +1,568 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Qualcomm PM8921 battery charger, minimal driver.
++ *
++ * The boot loader leaves the charger with conservative limits (on the
++ * Nexus 4: 3.6 V and 325 mA, so a battery above 3.6 V never charges) and
++ * the automatic charging enable bit clear. This driver programs the limits
++ * of the battery described by "monitored-battery", enables charging,
++ * suspends it outside the battery's operating temperature range and
++ * reports the state read from the PMIC interrupt status lines. The end of
++ * charge is left to the charger's own state machine.
++ *
++ * Register layout and encodings follow the vendor pm8921-charger driver.
++ */
++
++#include <linux/bitfield.h>
++#include <linux/devm-helpers.h>
++#include <linux/iio/consumer.h>
++#include <linux/interrupt.h>
++#include <linux/kernel.h>
++#include <linux/module.h>
++#include <linux/mod_devicetable.h>
++#include <linux/platform_device.h>
++#include <linux/power_supply.h>
++#include <linux/property.h>
++#include <linux/regmap.h>
++#include <linux/workqueue.h>
++
++#define PBL_ACCESS2		0x005
++#define  PBL_IUSB_MASK		GENMASK(4, 2)
++#define CHG_CNTRL		0x204
++#define  CHG_CHARGE_DIS		BIT(1)
++#define CHG_IBAT_MAX		0x205
++#define CHG_IBAT_SAFE		0x210
++#define CHG_VBAT_DET		0x213
++#define CHG_ITERM		0x215
++#define CHG_CNTRL_3		0x216
++#define  CHG_EN			BIT(7)
++#define CHG_TCHG_MAX		0x21b
++#define CHG_VDD_MAX		0x220
++#define CHG_VDD_SAFE		0x221
++
++/* Voltages: 3240 mV + 20 mV steps in bits 6:0, bit 7 adds 10 mV */
++#define CHG_V_MIN_MV		3240
++#define CHG_V_STEP_MV		20
++#define CHG_V_MASK		GENMASK(6, 0)
++#define CHG_V_10MV		BIT(7)
++#define CHG_VDD_MIN_MV		3400
++/* Hardware allows 4500 mV; refuse anything above a high-voltage Li-ion cell */
++#define CHG_VDD_LIMIT_MV	4400
++/* Currents: 225 mA + 50 mA steps in bits 5:0 */
++#define CHG_I_MIN_MA		225
++#define CHG_I_STEP_MA		50
++#define CHG_I_MASK		GENMASK(5, 0)
++#define CHG_IBAT_MIN_MA		325
++#define CHG_IBAT_LIMIT_MA	2000
++/* Termination current: 50 mA + 10 mA steps in bits 3:0 */
++#define CHG_ITERM_MIN_MA	50
++#define CHG_ITERM_MAX_MA	200
++#define CHG_ITERM_STEP_MA	10
++#define CHG_ITERM_MASK		GENMASK(3, 0)
++/* Fast charge safety timer: 4 minute steps, at most 512 minutes */
++#define CHG_TCHG_MASK		GENMASK(6, 0)
++#define CHG_TCHG_MINUTES	512
++#define CHG_TCHG_STEP		4
++/* USB input limit field: vendor usb_ma_table value >> 1; 500 mA is 0x2 >> 1 */
++#define CHG_IUSB_500MA		1
++#define CHG_IUSB_MA		500
++
++/* Charging resumes below the full voltage minus this (vendor: 50 mV) */
++#define CHG_RESUME_DELTA_MV	60
++#define CHG_TEMP_HYST_MC	2000
++#define CHG_POLL_MS		30000
++
++enum pm8921_chg_irq {
++	IRQ_USBIN_VALID,
++	IRQ_TRKLCHG,
++	IRQ_FASTCHG,
++	IRQ_CHGDONE,
++	IRQ_CHGFAIL,
++	IRQ_BATTTEMP_HOT,
++	IRQ_BATTTEMP_COLD,
++	IRQ_COUNT,
++};
++
++static const char * const pm8921_chg_irq_names[IRQ_COUNT] = {
++	[IRQ_USBIN_VALID]	= "usbin-valid",
++	[IRQ_TRKLCHG]		= "trklchg",
++	[IRQ_FASTCHG]		= "fastchg",
++	[IRQ_CHGDONE]		= "chgdone",
++	[IRQ_CHGFAIL]		= "chgfail",
++	[IRQ_BATTTEMP_HOT]	= "batttemp-hot",
++	[IRQ_BATTTEMP_COLD]	= "batttemp-cold",
++};
++
++struct pm8921_chg {
++	struct device *dev;
++	struct regmap *regmap;
++	struct power_supply *usb_psy;
++	struct power_supply *bat_psy;
++	struct power_supply_battery_info *info;
++	struct iio_channel *vbat;
++	struct iio_channel *batt_therm;
++	struct iio_channel *usb_vbus;
++	int irq[IRQ_COUNT];
++	int vdd_max_mv;
++	int ibat_max_ma;
++	int iterm_ma;
++	int temp_min_mc;
++	int temp_max_mc;
++	bool enabled;		/* limits programmed, charging allowed */
++	bool temp_suspended;
++	struct delayed_work poll;
++};
++
++static bool pm8921_chg_irq_state(struct pm8921_chg *chg, enum pm8921_chg_irq i)
++{
++	bool state = false;
++
++	if (chg->irq[i] <= 0 ||
++	    irq_get_irqchip_state(chg->irq[i], IRQCHIP_STATE_LINE_LEVEL, &state))
++		return false;
++	return state;
++}
++
++static u8 pm8921_chg_v_to_reg(int mv)
++{
++	u8 val = (mv - CHG_V_MIN_MV) / CHG_V_STEP_MV;
++
++	if (mv % CHG_V_STEP_MV >= 10)
++		val |= CHG_V_10MV;
++	return val;
++}
++
++static int pm8921_chg_vdd_max_get(struct pm8921_chg *chg, int *mv)
++{
++	unsigned int val;
++	int ret;
++
++	ret = regmap_read(chg->regmap, CHG_VDD_MAX, &val);
++	if (ret)
++		return ret;
++	*mv = FIELD_GET(CHG_V_MASK, val) * CHG_V_STEP_MV + CHG_V_MIN_MV +
++	      ((val & CHG_V_10MV) ? 10 : 0);
++	return 0;
++}
++
++/* Like the vendor driver: move in 20 mV steps while USB is present. */
++static int pm8921_chg_vdd_max_set(struct pm8921_chg *chg, int mv)
++{
++	int cur, ret;
++
++	ret = pm8921_chg_vdd_max_get(chg, &cur);
++	if (ret)
++		return ret;
++
++	if (pm8921_chg_irq_state(chg, IRQ_USBIN_VALID)) {
++		while (abs(mv - cur) >= CHG_V_STEP_MV) {
++			cur += mv > cur ? CHG_V_STEP_MV : -CHG_V_STEP_MV;
++			ret = regmap_write(chg->regmap, CHG_VDD_MAX,
++					   pm8921_chg_v_to_reg(cur));
++			if (ret)
++				return ret;
++		}
++	}
++
++	return regmap_write(chg->regmap, CHG_VDD_MAX, pm8921_chg_v_to_reg(mv));
++}
++
++static int pm8921_chg_set_dis(struct pm8921_chg *chg, bool disable)
++{
++	return regmap_update_bits(chg->regmap, CHG_CNTRL, CHG_CHARGE_DIS,
++				  disable ? CHG_CHARGE_DIS : 0);
++}
++
++/*
++ * Program the battery limits. Same order as the vendor driver: the safety
++ * limits first, then the values used for charging. The safety limits are
++ * set equal to the charging values, so the PMIC itself refuses anything
++ * higher even if software misbehaves.
++ */
++static int pm8921_chg_hw_init(struct pm8921_chg *chg)
++{
++	int ibat_reg = (chg->ibat_max_ma - CHG_I_MIN_MA) / CHG_I_STEP_MA;
++	int vbat_det_mv = chg->vdd_max_mv - CHG_RESUME_DELTA_MV;
++	int ret;
++
++	ret = regmap_update_bits(chg->regmap, CHG_VDD_SAFE, CHG_V_MASK | CHG_V_10MV,
++				 pm8921_chg_v_to_reg(chg->vdd_max_mv));
++	if (ret)
++		return ret;
++	ret = regmap_update_bits(chg->regmap, CHG_VBAT_DET, CHG_V_MASK,
++				 pm8921_chg_v_to_reg(vbat_det_mv) & CHG_V_MASK);
++	if (ret)
++		return ret;
++	ret = pm8921_chg_vdd_max_set(chg, chg->vdd_max_mv);
++	if (ret)
++		return ret;
++	ret = regmap_update_bits(chg->regmap, CHG_IBAT_SAFE, CHG_I_MASK, ibat_reg);
++	if (ret)
++		return ret;
++	ret = regmap_update_bits(chg->regmap, CHG_IBAT_MAX, CHG_I_MASK, ibat_reg);
++	if (ret)
++		return ret;
++	ret = regmap_update_bits(chg->regmap, CHG_ITERM, CHG_ITERM_MASK,
++				 (chg->iterm_ma - CHG_ITERM_MIN_MA) / CHG_ITERM_STEP_MA);
++	if (ret)
++		return ret;
++	ret = regmap_update_bits(chg->regmap, CHG_TCHG_MAX, CHG_TCHG_MASK,
++				 (CHG_TCHG_MINUTES - 1) / CHG_TCHG_STEP);
++	if (ret)
++		return ret;
++	/* Any USB port can give 500 mA; faster chargers need detection first */
++	ret = regmap_update_bits(chg->regmap, PBL_ACCESS2, PBL_IUSB_MASK,
++				 FIELD_PREP(PBL_IUSB_MASK, CHG_IUSB_500MA));
++	if (ret)
++		return ret;
++	ret = pm8921_chg_set_dis(chg, chg->temp_suspended);
++	if (ret)
++		return ret;
++	ret = regmap_update_bits(chg->regmap, CHG_CNTRL_3, CHG_EN, CHG_EN);
++	if (ret)
++		return ret;
++
++	dev_info(chg->dev,
++		 "charging enabled: %d mV (resume below %d mV), %d mA (%d mA steps), end at %d mA, USB input %d mA\n",
++		 chg->vdd_max_mv, vbat_det_mv,
++		 ibat_reg * CHG_I_STEP_MA + CHG_I_MIN_MA, CHG_I_STEP_MA,
++		 chg->iterm_ma, CHG_IUSB_MA);
++	return 0;
++}
++
++static int pm8921_chg_read_temp(struct pm8921_chg *chg, int *mc)
++{
++	return iio_read_channel_processed(chg->batt_therm, mc);
++}
++
++/* Suspend charging outside the operating range, with some hysteresis. */
++static void pm8921_chg_check_temp(struct pm8921_chg *chg)
++{
++	int mc;
++
++	if (!chg->enabled || pm8921_chg_read_temp(chg, &mc))
++		return;
++
++	if (!chg->temp_suspended &&
++	    (mc < chg->temp_min_mc || mc > chg->temp_max_mc)) {
++		chg->temp_suspended = true;
++		pm8921_chg_set_dis(chg, true);
++		dev_warn(chg->dev, "battery at %d.%d C: charging suspended\n",
++			 mc / 1000, abs(mc % 1000) / 100);
++	} else if (chg->temp_suspended &&
++		   mc >= chg->temp_min_mc + CHG_TEMP_HYST_MC &&
++		   mc <= chg->temp_max_mc - CHG_TEMP_HYST_MC) {
++		chg->temp_suspended = false;
++		pm8921_chg_set_dis(chg, false);
++		dev_info(chg->dev, "battery at %d.%d C: charging resumed\n",
++			 mc / 1000, abs(mc % 1000) / 100);
++	}
++}
++
++static void pm8921_chg_poll(struct work_struct *work)
++{
++	struct pm8921_chg *chg = container_of(work, struct pm8921_chg, poll.work);
++
++	pm8921_chg_check_temp(chg);
++	power_supply_changed(chg->usb_psy);
++	power_supply_changed(chg->bat_psy);
++	schedule_delayed_work(&chg->poll, msecs_to_jiffies(CHG_POLL_MS));
++}
++
++static irqreturn_t pm8921_chg_irq(int irq, void *data)
++{
++	struct pm8921_chg *chg = data;
++
++	mod_delayed_work(system_wq, &chg->poll, 0);
++	return IRQ_HANDLED;
++}
++
++static int pm8921_chg_status(struct pm8921_chg *chg)
++{
++	if (!pm8921_chg_irq_state(chg, IRQ_USBIN_VALID))
++		return POWER_SUPPLY_STATUS_DISCHARGING;
++	if (!chg->enabled || chg->temp_suspended ||
++	    pm8921_chg_irq_state(chg, IRQ_CHGFAIL))
++		return POWER_SUPPLY_STATUS_NOT_CHARGING;
++	if (pm8921_chg_irq_state(chg, IRQ_CHGDONE))
++		return POWER_SUPPLY_STATUS_FULL;
++	if (pm8921_chg_irq_state(chg, IRQ_FASTCHG) ||
++	    pm8921_chg_irq_state(chg, IRQ_TRKLCHG))
++		return POWER_SUPPLY_STATUS_CHARGING;
++	return POWER_SUPPLY_STATUS_NOT_CHARGING;
++}
++
++static int pm8921_chg_health(struct pm8921_chg *chg)
++{
++	if (pm8921_chg_irq_state(chg, IRQ_BATTTEMP_HOT))
++		return POWER_SUPPLY_HEALTH_OVERHEAT;
++	if (pm8921_chg_irq_state(chg, IRQ_BATTTEMP_COLD))
++		return POWER_SUPPLY_HEALTH_COLD;
++	if (chg->temp_suspended)
++		return POWER_SUPPLY_HEALTH_UNSPEC_FAILURE;
++	return POWER_SUPPLY_HEALTH_GOOD;
++}
++
++static int pm8921_chg_usb_get(struct power_supply *psy,
++			      enum power_supply_property psp,
++			      union power_supply_propval *val)
++{
++	struct pm8921_chg *chg = power_supply_get_drvdata(psy);
++
++	switch (psp) {
++	case POWER_SUPPLY_PROP_ONLINE:
++		val->intval = pm8921_chg_irq_state(chg, IRQ_USBIN_VALID);
++		return 0;
++	case POWER_SUPPLY_PROP_STATUS:
++		val->intval = pm8921_chg_status(chg);
++		return 0;
++	case POWER_SUPPLY_PROP_CHARGE_TYPE:
++		if (pm8921_chg_status(chg) != POWER_SUPPLY_STATUS_CHARGING)
++			val->intval = POWER_SUPPLY_CHARGE_TYPE_NONE;
++		else if (pm8921_chg_irq_state(chg, IRQ_FASTCHG))
++			val->intval = POWER_SUPPLY_CHARGE_TYPE_FAST;
++		else
++			val->intval = POWER_SUPPLY_CHARGE_TYPE_TRICKLE;
++		return 0;
++	case POWER_SUPPLY_PROP_VOLTAGE_NOW:
++		return iio_read_channel_processed(chg->usb_vbus, &val->intval);
++	case POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT:
++		val->intval = CHG_IUSB_MA * 1000;
++		return 0;
++	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT_MAX:
++		val->intval = chg->ibat_max_ma * 1000;
++		return 0;
++	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE_MAX:
++		val->intval = chg->vdd_max_mv * 1000;
++		return 0;
++	default:
++		return -EINVAL;
++	}
++}
++
++static int pm8921_chg_bat_get(struct power_supply *psy,
++			      enum power_supply_property psp,
++			      union power_supply_propval *val)
++{
++	struct pm8921_chg *chg = power_supply_get_drvdata(psy);
++	int uv, mc, ret;
++
++	switch (psp) {
++	case POWER_SUPPLY_PROP_STATUS:
++		val->intval = pm8921_chg_status(chg);
++		return 0;
++	case POWER_SUPPLY_PROP_HEALTH:
++		val->intval = pm8921_chg_health(chg);
++		return 0;
++	case POWER_SUPPLY_PROP_PRESENT:
++		val->intval = 1;
++		return 0;
++	case POWER_SUPPLY_PROP_TECHNOLOGY:
++		val->intval = POWER_SUPPLY_TECHNOLOGY_LION;
++		return 0;
++	case POWER_SUPPLY_PROP_VOLTAGE_NOW:
++		return iio_read_channel_processed(chg->vbat, &val->intval);
++	case POWER_SUPPLY_PROP_TEMP:
++		ret = pm8921_chg_read_temp(chg, &mc);
++		if (ret)
++			return ret;
++		val->intval = mc / 100;	/* tenths of a degree */
++		return 0;
++	case POWER_SUPPLY_PROP_CAPACITY:
++		/*
++		 * From the open circuit voltage table: the voltage read under
++		 * load reads low, while charging it reads high. A first
++		 * estimate until the fuel gauge (BMS) is supported.
++		 */
++		if (!chg->info || !chg->info->ocv_table_size[0])
++			return -ENODATA;
++		ret = iio_read_channel_processed(chg->vbat, &uv);
++		if (ret)
++			return ret;
++		if (pm8921_chg_read_temp(chg, &mc))
++			mc = 25000;
++		val->intval = clamp(power_supply_batinfo_ocv2cap(chg->info, uv,
++								 mc / 1000), 0, 100);
++		return 0;
++	case POWER_SUPPLY_PROP_VOLTAGE_MAX_DESIGN:
++		val->intval = chg->vdd_max_mv * 1000;
++		return 0;
++	default:
++		return -EINVAL;
++	}
++}
++
++static const enum power_supply_property pm8921_chg_usb_props[] = {
++	POWER_SUPPLY_PROP_ONLINE,
++	POWER_SUPPLY_PROP_STATUS,
++	POWER_SUPPLY_PROP_CHARGE_TYPE,
++	POWER_SUPPLY_PROP_VOLTAGE_NOW,
++	POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT,
++	POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT_MAX,
++	POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE_MAX,
++};
++
++static const enum power_supply_property pm8921_chg_bat_props[] = {
++	POWER_SUPPLY_PROP_STATUS,
++	POWER_SUPPLY_PROP_HEALTH,
++	POWER_SUPPLY_PROP_PRESENT,
++	POWER_SUPPLY_PROP_TECHNOLOGY,
++	POWER_SUPPLY_PROP_VOLTAGE_NOW,
++	POWER_SUPPLY_PROP_TEMP,
++	POWER_SUPPLY_PROP_CAPACITY,
++	POWER_SUPPLY_PROP_VOLTAGE_MAX_DESIGN,
++};
++
++static const struct power_supply_desc pm8921_chg_usb_desc = {
++	.name		= "pm8921-usb",
++	.type		= POWER_SUPPLY_TYPE_USB,
++	.properties	= pm8921_chg_usb_props,
++	.num_properties	= ARRAY_SIZE(pm8921_chg_usb_props),
++	.get_property	= pm8921_chg_usb_get,
++};
++
++static const struct power_supply_desc pm8921_chg_bat_desc = {
++	.name		= "pm8921-battery",
++	.type		= POWER_SUPPLY_TYPE_BATTERY,
++	.properties	= pm8921_chg_bat_props,
++	.num_properties	= ARRAY_SIZE(pm8921_chg_bat_props),
++	.get_property	= pm8921_chg_bat_get,
++};
++
++/*
++ * Take the limits from the battery node. Without a voltage and a current
++ * the driver only reports and leaves the charger as the boot loader set it.
++ */
++static int pm8921_chg_parse_battery(struct pm8921_chg *chg)
++{
++	struct power_supply_battery_info *info = chg->info;
++	struct device *dev = chg->dev;
++
++	if (info->voltage_max_design_uv <= 0 ||
++	    info->constant_charge_current_max_ua <= 0)
++		return dev_err_probe(dev, -EINVAL,
++				     "battery voltage or current limit missing: charging left disabled\n");
++
++	chg->vdd_max_mv = info->voltage_max_design_uv / 1000;
++	if (chg->vdd_max_mv < CHG_VDD_MIN_MV || chg->vdd_max_mv > CHG_VDD_LIMIT_MV)
++		return dev_err_probe(dev, -EINVAL, "refusing %d mV\n", chg->vdd_max_mv);
++
++	chg->ibat_max_ma = clamp(info->constant_charge_current_max_ua / 1000,
++				 CHG_IBAT_MIN_MA, CHG_IBAT_LIMIT_MA);
++
++	chg->iterm_ma = CHG_ITERM_MAX_MA;
++	if (info->charge_term_current_ua > 0)
++		chg->iterm_ma = clamp(info->charge_term_current_ua / 1000,
++				      CHG_ITERM_MIN_MA, CHG_ITERM_MAX_MA);
++
++	/* operating-range-celsius; without it, 0-45 C */
++	chg->temp_min_mc = 0;
++	chg->temp_max_mc = 45000;
++	if (info->temp_min != INT_MIN && info->temp_max != INT_MAX &&
++	    info->temp_min < info->temp_max) {
++		chg->temp_min_mc = info->temp_min * 1000;
++		chg->temp_max_mc = info->temp_max * 1000;
++	}
++	return 0;
++}
++
++static int pm8921_chg_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct power_supply_config cfg = {};
++	struct pm8921_chg *chg;
++	int i, ret;
++
++	chg = devm_kzalloc(dev, sizeof(*chg), GFP_KERNEL);
++	if (!chg)
++		return -ENOMEM;
++	chg->dev = dev;
++
++	chg->regmap = dev_get_regmap(dev->parent, NULL);
++	if (!chg->regmap)
++		return dev_err_probe(dev, -ENODEV, "no parent regmap\n");
++
++	chg->vbat = devm_iio_channel_get(dev, "vbat");
++	if (IS_ERR(chg->vbat))
++		return dev_err_probe(dev, PTR_ERR(chg->vbat), "vbat channel\n");
++	chg->batt_therm = devm_iio_channel_get(dev, "batt_therm");
++	if (IS_ERR(chg->batt_therm))
++		return dev_err_probe(dev, PTR_ERR(chg->batt_therm), "batt_therm channel\n");
++	chg->usb_vbus = devm_iio_channel_get(dev, "usb_vbus");
++	if (IS_ERR(chg->usb_vbus))
++		return dev_err_probe(dev, PTR_ERR(chg->usb_vbus), "usb_vbus channel\n");
++
++	for (i = 0; i < IRQ_COUNT; i++) {
++		chg->irq[i] = platform_get_irq_byname_optional(pdev,
++							      pm8921_chg_irq_names[i]);
++		if (chg->irq[i] == -EPROBE_DEFER)
++			return -EPROBE_DEFER;
++	}
++	if (chg->irq[IRQ_USBIN_VALID] <= 0)
++		return dev_err_probe(dev, -EINVAL, "usbin-valid interrupt missing\n");
++
++	cfg.drv_data = chg;
++	cfg.fwnode = dev_fwnode(dev);
++	chg->usb_psy = devm_power_supply_register(dev, &pm8921_chg_usb_desc, &cfg);
++	if (IS_ERR(chg->usb_psy))
++		return dev_err_probe(dev, PTR_ERR(chg->usb_psy), "usb supply\n");
++	chg->bat_psy = devm_power_supply_register(dev, &pm8921_chg_bat_desc, &cfg);
++	if (IS_ERR(chg->bat_psy))
++		return dev_err_probe(dev, PTR_ERR(chg->bat_psy), "battery supply\n");
++
++	/* Before the interrupts, whose handlers queue it */
++	ret = devm_delayed_work_autocancel(dev, &chg->poll, pm8921_chg_poll);
++	if (ret)
++		return ret;
++
++	ret = power_supply_get_battery_info(chg->bat_psy, &chg->info);
++	if (ret) {
++		chg->info = NULL;
++		dev_err(dev, "no monitored-battery (%d): charging left disabled\n", ret);
++	} else if (!pm8921_chg_parse_battery(chg)) {
++		int mc;
++
++		if (!pm8921_chg_read_temp(chg, &mc) &&
++		    (mc < chg->temp_min_mc || mc > chg->temp_max_mc)) {
++			chg->temp_suspended = true;
++			dev_warn(dev, "battery at %d C: charging suspended\n", mc / 1000);
++		}
++		ret = pm8921_chg_hw_init(chg);
++		if (ret)
++			return dev_err_probe(dev, ret, "programming the charger\n");
++		chg->enabled = true;
++	}
++
++	for (i = 0; i < IRQ_COUNT; i++) {
++		if (chg->irq[i] <= 0)
++			continue;
++		ret = devm_request_threaded_irq(dev, chg->irq[i], NULL,
++						pm8921_chg_irq, IRQF_ONESHOT,
++						pm8921_chg_irq_names[i], chg);
++		if (ret)
++			return dev_err_probe(dev, ret, "irq %s\n",
++					     pm8921_chg_irq_names[i]);
++	}
++
++	schedule_delayed_work(&chg->poll, msecs_to_jiffies(CHG_POLL_MS));
++
++	return 0;
++}
++
++static const struct of_device_id pm8921_chg_of_match[] = {
++	{ .compatible = "qcom,pm8921-charger" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, pm8921_chg_of_match);
++
++static struct platform_driver pm8921_chg_driver = {
++	.probe = pm8921_chg_probe,
++	.driver = {
++		.name = "qcom-pm8921-charger",
++		.of_match_table = pm8921_chg_of_match,
++	},
++};
++module_platform_driver(pm8921_chg_driver);
++
++MODULE_DESCRIPTION("Qualcomm PM8921 battery charger (minimal)");
++MODULE_LICENSE("GPL");
+-- 
+2.56.1
+
