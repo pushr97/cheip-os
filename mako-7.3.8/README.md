@@ -33,3 +33,7 @@ K4 + `0022 drm/msm: handle a busy counter that restarted in devfreq`: il soft re
 ## K6
 
 K5 + `0023 wifi: wcn36xx: fall back to software scan when scan offload gets no answer`: il firmware WCN3660 (API 1.4.1.2) dichiara SCAN_OFFLOAD ma non risponde a UPDATE_CHANNEL_LIST/START_SCAN_OFFLOAD (R65: timeout 2 × 10 s, 0 reti). Artefatto `mako-K6`.
+
+## K7
+
+K6 + `0024 wifi: wcn36xx: take the scan channel from mac80211 during a software scan`: durante la scansione software il driver prendeva banda e canale dal descrittore (`rf_band`), che il firmware WCN3660 lascia a 0; ogni trama a 2,4 GHz finiva su un canale a 5 GHz (1 → 36, 6 → 56…). R67: firmware sintonizzato su tutti i canali 1–14, 0 reti a 2,4 GHz e 21 "a 5 GHz". Artefatto `mako-K7`.

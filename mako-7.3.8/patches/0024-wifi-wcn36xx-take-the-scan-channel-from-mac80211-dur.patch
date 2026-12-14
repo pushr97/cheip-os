@@ -1,0 +1,40 @@
+From 656d6a857066821ed254d1530b7873157ef5120e Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Mon, 14 Dec 2026 01:43:47 +0100
+Subject: [PATCH] wifi: wcn36xx: take the scan channel from mac80211 during a
+ software scan
+
+Frames received while scanning carry scan_learn, and the driver takes
+their band and channel from the buffer descriptor. That is right for
+hardware scan offload, but the WCN3660 firmware (riva, API 1.4.1.2)
+leaves rf_band at 0, so during a software scan every 2.4 GHz frame
+was reported on a 5 GHz channel (channel 1 as 36, 6 as 56, ...).
+
+During a software scan the radio stays on the channel mac80211 set
+in config(), so report that one instead.
+---
+ drivers/net/wireless/ath/wcn36xx/txrx.c | 7 +++++--
+ 1 file changed, 5 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/net/wireless/ath/wcn36xx/txrx.c b/drivers/net/wireless/ath/wcn36xx/txrx.c
+index 882699879..dd1aa703b 100644
+--- a/drivers/net/wireless/ath/wcn36xx/txrx.c
++++ b/drivers/net/wireless/ath/wcn36xx/txrx.c
+@@ -361,9 +361,12 @@ int wcn36xx_rx_skb(struct wcn36xx *wcn, struct sk_buff *skb)
+ 
+ 	wcn36xx_dbg(WCN36XX_DBG_RX, "status.flags=%x\n", status.flag);
+ 
+-	if (bd->scan_learn) {
++	if (bd->scan_learn && !wcn->sw_scan) {
+ 		/* If packet originate from hardware scanning, extract the
+-		 * band/channel from bd descriptor.
++		 * band/channel from bd descriptor. During a software scan
++		 * the radio sits on the channel mac80211 asked for, and
++		 * older firmware (WCN3660) leaves rf_band at 0, which would
++		 * report every 2.4 GHz frame as a 5 GHz one.
+ 		 */
+ 		u8 hwch = (bd->reserved0 << 4) + bd->rx_ch;
+ 
+-- 
+2.56.1
+
