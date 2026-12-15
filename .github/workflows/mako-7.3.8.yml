@@ -26,10 +26,14 @@ jobs:
         run: |
           mkdir -p k1-artifacts .ccache-k1
           docker run --rm -v "$PWD:/workspace" -w /workspace alpine:edge sh -c 'apk add --no-cache bash && bash mako-7.3.8/build.sh'
+      - name: Read the kernel revision
+        id: rev
+        if: always()
+        run: echo "rev=$(sed -n 's/^REV=//p' mako-7.3.8/build.sh)" >> "$GITHUB_OUTPUT"
       - name: Upload diagnostics and kernel
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: mako-K17
+          name: mako-${{ steps.rev.outputs.rev }}
           path: k1-artifacts/
           if-no-files-found: warn

@@ -1,0 +1,150 @@
+From 746f8eb2d14b93b8f724fd407cda53b419b35d8c Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Tue, 15 Dec 2026 19:45:55 +0100
+Subject: [PATCH] power: supply: qcom_pm8921_charger: use the largest trickle
+ currents
+
+Below the fast charge threshold the PMIC trickle charges: linearly at
+ITRKL below VTRKL, through the switching charger at IWEAK below VWEAK,
+for at most TTRKL minutes, after which it fails the charge cycle. The
+Nexus 4 boot loader leaves the power-on values; the vendor documents a
+15 minute trickle timer.
+
+Started from an empty battery, the system draws more than a small
+trickle current: the battery does not reach fast charging before the
+timer runs out, the cycle fails, and the phone discharges on the
+charger until it browns out, again and again.
+
+Log the values found at probe, then set ITRKL to 200 mA (the maximum,
+about C/10 for the 2100 mAh cell), IWEAK to 525 mA and the trickle
+timer to the longest the field allows. The voltage thresholds are left
+as they are.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/power/supply/qcom_pm8921_charger.c | 73 +++++++++++++++++++++-
+ 1 file changed, 72 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/power/supply/qcom_pm8921_charger.c b/drivers/power/supply/qcom_pm8921_charger.c
+index e5c2dc2e4..5d0dfdbe9 100644
+--- a/drivers/power/supply/qcom_pm8921_charger.c
++++ b/drivers/power/supply/qcom_pm8921_charger.c
+@@ -5,7 +5,8 @@
+  * The boot loader leaves the charger with conservative limits (on the
+  * Nexus 4: 3.6 V and 325 mA, so a battery above 3.6 V never charges) and
+  * the automatic charging enable bit clear. This driver programs the limits
+- * of the battery described by "monitored-battery", enables charging,
++ * of the battery described by "monitored-battery", raises the trickle
++ * charging currents so an empty battery can recover, enables charging,
+  * suspends it outside the battery's operating temperature range and
+  * reports the state read from the PMIC interrupt status lines. The end of
+  * charge is left to the charger's own state machine.
+@@ -34,7 +35,13 @@
+ #define CHG_IBAT_MAX		0x205
+ #define CHG_TEST		0x206
+ #define CHG_IBAT_SAFE		0x210
++#define CHG_ITRICKLE		0x211
++#define  CHG_IWEAK_525MA	BIT(7)
++#define  CHG_ITRKL_MASK		GENMASK(3, 0)
+ #define CHG_VBAT_DET		0x213
++#define CHG_VTRICKLE		0x214
++#define  CHG_VTRKL_MASK		GENMASK(7, 4)
++#define  CHG_VWEAK_MASK		GENMASK(3, 0)
+ #define CHG_ITERM		0x215
+ #define CHG_CNTRL_3		0x216
+ #define  CHG_EN			BIT(7)
+@@ -42,6 +49,8 @@
+ #define  CHG_FAILED_CLEAR	BIT(0)
+ #define CHG_TWDOG		0x218
+ #define  CHG_TWDOG_MASK		GENMASK(4, 0)
++#define CHG_TTRKL_MAX		0x219
++#define  CHG_TTRKL_MASK		GENMASK(4, 0)
+ #define CHG_TCHG_MAX		0x21b
+ #define CHG_VDD_MAX		0x220
+ #define CHG_VDD_SAFE		0x221
+@@ -69,6 +78,19 @@
+ #define CHG_TCHG_MASK		GENMASK(6, 0)
+ #define CHG_TCHG_MINUTES	512
+ #define CHG_TCHG_STEP		4
++/*
++ * Trickle charging, below the fast charge threshold: linear at ITRKL
++ * (50-200 mA, 10 mA steps) below VTRKL (2050-2800 mV, 50 mV steps), through
++ * the switching charger at IWEAK (325 or 525 mA) below VWEAK (2100-3600 mV,
++ * 100 mV steps), for at most TTRKL minutes (field: minutes - 1).
++ */
++#define CHG_ITRKL_MIN_MA	50
++#define CHG_ITRKL_STEP_MA	10
++#define CHG_ITRKL_MA		200
++#define CHG_VTRKL_MIN_MV	2050
++#define CHG_VTRKL_STEP_MV	50
++#define CHG_VWEAK_MIN_MV	2100
++#define CHG_VWEAK_STEP_MV	100
+ /* USB input limit field: vendor usb_ma_table value >> 1; 500 mA is 0x2 >> 1 */
+ #define CHG_IUSB_500MA		1
+ #define CHG_IUSB_MA		500
+@@ -227,6 +249,52 @@ static int pm8921_chg_failed_clear(struct pm8921_chg *chg)
+ 	return regmap_update_bits(chg->regmap, CHG_CNTRL_3, bits, 0);
+ }
+ 
++/*
++ * The boot loader leaves the power-on trickle settings, documented by the
++ * vendor as a 15 minute timer. Started from an empty battery, the system
++ * draws more than a small trickle current, the timer runs out and the PMIC
++ * fails the charge cycle: the battery never reaches fast charging. Log what
++ * was there, then use the largest trickle currents and the longest timer.
++ * The voltage thresholds stay as they are.
++ */
++static int pm8921_chg_trickle_init(struct pm8921_chg *chg)
++{
++	unsigned int itrkl, vtrkl, ttrkl;
++	int ret;
++
++	ret = regmap_read(chg->regmap, CHG_ITRICKLE, &itrkl);
++	if (!ret)
++		ret = regmap_read(chg->regmap, CHG_VTRICKLE, &vtrkl);
++	if (!ret)
++		ret = regmap_read(chg->regmap, CHG_TTRKL_MAX, &ttrkl);
++	if (ret)
++		return ret;
++
++	dev_info(chg->dev,
++		 "trickle at probe: %d mA below %d mV, %d mA below %d mV, %d min (%02x %02x %02x)\n",
++		 (int)FIELD_GET(CHG_ITRKL_MASK, itrkl) * CHG_ITRKL_STEP_MA + CHG_ITRKL_MIN_MA,
++		 (int)FIELD_GET(CHG_VTRKL_MASK, vtrkl) * CHG_VTRKL_STEP_MV + CHG_VTRKL_MIN_MV,
++		 (itrkl & CHG_IWEAK_525MA) ? 525 : 325,
++		 (int)FIELD_GET(CHG_VWEAK_MASK, vtrkl) * CHG_VWEAK_STEP_MV + CHG_VWEAK_MIN_MV,
++		 (int)FIELD_GET(CHG_TTRKL_MASK, ttrkl) + 1, itrkl, vtrkl, ttrkl);
++
++	ret = regmap_update_bits(chg->regmap, CHG_ITRICKLE,
++				 CHG_IWEAK_525MA | CHG_ITRKL_MASK,
++				 CHG_IWEAK_525MA |
++				 FIELD_PREP(CHG_ITRKL_MASK,
++					    (CHG_ITRKL_MA - CHG_ITRKL_MIN_MA) / CHG_ITRKL_STEP_MA));
++	if (ret)
++		return ret;
++	ret = regmap_update_bits(chg->regmap, CHG_TTRKL_MAX, CHG_TTRKL_MASK,
++				 CHG_TTRKL_MASK);
++	if (ret)
++		return ret;
++
++	dev_info(chg->dev, "trickle charging: %d mA linear, 525 mA switching, %lu min\n",
++		 CHG_ITRKL_MA, CHG_TTRKL_MASK + 1);
++	return 0;
++}
++
+ /*
+  * Program the battery limits. Same order as the vendor driver: the safety
+  * limits first, then the values used for charging. The safety limits are
+@@ -262,6 +330,9 @@ static int pm8921_chg_hw_init(struct pm8921_chg *chg)
+ 		return ret;
+ 	ret = regmap_update_bits(chg->regmap, CHG_TCHG_MAX, CHG_TCHG_MASK,
+ 				 (CHG_TCHG_MINUTES - 1) / CHG_TCHG_STEP);
++	if (ret)
++		return ret;
++	ret = pm8921_chg_trickle_init(chg);
+ 	if (ret)
+ 		return ret;
+ 	/* Any USB port can give 500 mA; faster chargers need detection first */
+-- 
+2.56.1
+

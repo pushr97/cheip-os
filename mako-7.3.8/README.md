@@ -83,3 +83,7 @@ K16 più tre patch per la prima prova sull'audio del Nexus 4: `0036` ripristina 
 ## K18
 
 K17 più `0039`: il watchdog KPSS può partire già all'avvio del kernel (parametro `qcom_wdt.start_at_boot=1`); il nucleo watchdog lo tiene vivo finché l'init non apre `/dev/watchdog`, e con `watchdog.open_timeout` un avvio che non arriva mai all'init finisce in un riavvio invece che in un telefono fermo sulla schermata di avvio a scaricare la batteria (notte del 15/12: R91 bloccata prima dell'init, batteria dal 19 % a zero). `WATCHDOG_SYSFS` integrato per leggere `bootstatus`. Artefatto `mako-K18`.
+
+## K19
+
+K18 più `0040`: pre-carica del PM8921 al massimo. Sotto la soglia della carica veloce il PMIC carica a corrente ridotta (lineare a ITRKL, poi a commutazione a IWEAK) per al più TTRKL minuti, poi dichiara fallito il ciclo. Il bootloader lascia i valori di accensione (timer di 15 minuti secondo il fornitore): partendo da batteria vuota, il sistema acceso consuma più della corrente di pre-carica, il timer scade e il telefono si scarica anche collegato al caricatore. Il driver ora registra i valori trovati e imposta ITRKL 200 mA (il massimo, circa C/10), IWEAK 525 mA e il timer più lungo; soglie di tensione invariate. Il nome dell'artefatto ora viene da `REV` in `build.sh` (fino a K18 restava `mako-K17`).
