@@ -79,3 +79,7 @@ K15 con la configurazione per il Bluetooth del WCN3660 (`BT_QCOMSMD`, RFCOMM, BN
 ## K17
 
 K16 più tre patch per la prima prova sull'audio del Nexus 4: `0036` ripristina il driver del gestore SLIMbus dell'APQ8064/MSM8960 (`qcom-ctrl.c`, rimosso da mainline, identico alla v6.6 salvo il `remove` void), `0037` descrive il controller SLIMbus (LPASS 0x28080000, SPI 33, clock LCC, pin 40/41) e il codec WCD9310 (e_addr 0x217/0x60, dispositivi 0,0 e 1,0, reset su PM8921 GPIO 34 alimentato da S4), `0038` aggiunge un driver minimo che toglie il reset al codec e ne legge l'identificativo. Tutto come moduli (`SLIMBUS`, `SLIM_QCOM_CTRL`, `SND_SOC_WCD9310`), da caricare a mano per le prove. Il sensore MT9M114 è tolto: il mako monta IMX111 e IMX119. Artefatto `mako-K17`.
+
+## K18
+
+K17 più `0039`: il watchdog KPSS può partire già all'avvio del kernel (parametro `qcom_wdt.start_at_boot=1`); il nucleo watchdog lo tiene vivo finché l'init non apre `/dev/watchdog`, e con `watchdog.open_timeout` un avvio che non arriva mai all'init finisce in un riavvio invece che in un telefono fermo sulla schermata di avvio a scaricare la batteria (notte del 15/12: R91 bloccata prima dell'init, batteria dal 19 % a zero). `WATCHDOG_SYSFS` integrato per leggere `bootstatus`. Artefatto `mako-K18`.

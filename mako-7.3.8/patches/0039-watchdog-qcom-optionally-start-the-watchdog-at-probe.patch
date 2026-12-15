@@ -1,0 +1,63 @@
+From ebd87381dab2791149e90fd59134c58f42d58be1 Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Tue, 15 Dec 2026 05:55:35 +0100
+Subject: [PATCH] watchdog: qcom: optionally start the watchdog at probe
+
+The Nexus 4 (APQ8064) boot loader leaves the KPSS watchdog stopped. A
+hang between kernel start and the moment userspace opens /dev/watchdog
+then leaves the phone stuck on the boot screen until someone holds the
+power key, draining the battery meanwhile.
+
+Add a start_at_boot module parameter: when set, the driver starts a
+stopped watchdog at probe and marks it WDOG_HW_RUNNING, so the
+watchdog core pings it until userspace takes over. Together with
+watchdog.open_timeout, a boot that never reaches userspace ends in a
+reset instead.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/watchdog/qcom-wdt.c | 17 ++++++++++++++++-
+ 1 file changed, 16 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/watchdog/qcom-wdt.c b/drivers/watchdog/qcom-wdt.c
+index 4eb1bf979..1d4397b96 100644
+--- a/drivers/watchdog/qcom-wdt.c
++++ b/drivers/watchdog/qcom-wdt.c
+@@ -23,6 +23,11 @@ enum wdt_reg {
+ 
+ #define QCOM_WDT_ENABLE		BIT(0)
+ 
++static bool start_at_boot;
++module_param(start_at_boot, bool, 0444);
++MODULE_PARM_DESC(start_at_boot,
++		 "Start the watchdog at probe and let the watchdog core ping it until userspace opens it (default=false)");
++
+ static const u32 reg_offset_data_apcs_tmr[] = {
+ 	[WDT_RST] = 0x38,
+ 	[WDT_EN] = 0x40,
+@@ -343,11 +348,21 @@ static int qcom_wdt_probe(struct platform_device *pdev)
+ 	 * If WDT is already running, call WDT start which
+ 	 * will stop the WDT, set timeouts as bootloader
+ 	 * might use different ones and set running bit
+-	 * to inform the WDT subsystem to ping the WDT
++	 * to inform the WDT subsystem to ping the WDT.
++	 *
++	 * With start_at_boot, do the same for a WDT the bootloader
++	 * left stopped: a hang before userspace takes over then ends
++	 * in a reset instead of a dead system. watchdog.open_timeout
++	 * bounds how long the core keeps pinging on userspace's behalf.
+ 	 */
+ 	if (qcom_wdt_is_running(&wdt->wdd)) {
+ 		qcom_wdt_start(&wdt->wdd);
+ 		set_bit(WDOG_HW_RUNNING, &wdt->wdd.status);
++	} else if (start_at_boot) {
++		qcom_wdt_start(&wdt->wdd);
++		set_bit(WDOG_HW_RUNNING, &wdt->wdd.status);
++		dev_info(dev, "started at probe, timeout %u s, bootstatus 0x%x\n",
++			 wdt->wdd.timeout, wdt->wdd.bootstatus);
+ 	}
+ 
+ 	ret = devm_watchdog_register_device(dev, &wdt->wdd);
+-- 
+2.56.1
+

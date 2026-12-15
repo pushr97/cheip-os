@@ -11,7 +11,7 @@ STAGE=$ROOT/.k1-work/stage
 ART=$ROOT/k1-artifacts
 TAG=v7.3.8
 COMMIT=5c986616994475d0e5f56f22dfddd2fadcd2c07b
-REV=K17
+REV=K18
 mkdir -p "$ART" "$OUT" "$STAGE" "$ROOT/.ccache-k1"
 exec > >(tee "$ART/build.log") 2>&1
 
@@ -53,7 +53,8 @@ cp "$HERE/R23-original.config" "$OUT/.config"
     --module BT_QCOMSMD --module BT_RFCOMM --enable BT_RFCOMM_TTY \
     --module BT_BNEP --enable BT_BNEP_MC_FILTER --enable BT_BNEP_PROTO_FILTER \
     --enable CRYPTO_CMAC \
-    --module SLIMBUS --module SLIM_QCOM_CTRL --module SND_SOC_WCD9310
+    --module SLIMBUS --module SLIM_QCOM_CTRL --module SND_SOC_WCD9310 \
+    --enable WATCHDOG_SYSFS
 make -C "$SRC" O="$OUT" CC="ccache clang" olddefconfig
 cp "$OUT/.config" "$ART/resolved.config"
 python3 "$SRC/scripts/diffconfig" "$HERE/R23-original.config" "$OUT/.config" | tee "$ART/config-diff.txt"
@@ -76,7 +77,7 @@ for k in ("DRM_PANEL_LGIT_MAKO","BACKLIGHT_MAKO_LM3530"):
 for k in ("BT_QCOMSMD","BT_RFCOMM","BT_BNEP","SLIMBUS","SLIM_QCOM_CTRL","SND_SOC_WCD9310"):
     v=b.get("CONFIG_"+k,"n"); print(f"CONFIG_{k}: {v}")
     if v!="m": bad.append("CONFIG_"+k)
-for k in ("QCOM_PM8XXX_XOADC","SENSORS_IIO_HWMON","CHARGER_QCOM_PM8921","CRYPTO_CMAC"):
+for k in ("QCOM_PM8XXX_XOADC","SENSORS_IIO_HWMON","CHARGER_QCOM_PM8921","CRYPTO_CMAC","QCOM_WDT","WATCHDOG_SYSFS"):
     v=b.get("CONFIG_"+k,"n"); print(f"CONFIG_{k}: {v}")
     if v!="y": bad.append("CONFIG_"+k)
 if b.get("CONFIG_SYSCTL")!="y": bad.append("CONFIG_SYSCTL")
@@ -92,6 +93,7 @@ test -s "$OUT/Module.symvers"
 test -s "$OUT/arch/arm/boot/dts/qcom/qcom-apq8064-lg-nexus4-mako.dtb"
 llvm-strings "$OUT/vmlinux" > "$ROOT/.k1-work/vmlinux-strings.txt"
 grep -F 'R30: USB clock and reset sequence completed' "$ROOT/.k1-work/vmlinux-strings.txt"
+grep -F 'started at probe, timeout' "$ROOT/.k1-work/vmlinux-strings.txt"
 make -C "$SRC" O="$OUT" CC="ccache clang" INSTALL_MOD_PATH="$STAGE" INSTALL_MOD_STRIP=1 modules_install
 find "$STAGE/lib/modules" -maxdepth 2 -type l \( -name build -o -name source \) -delete
 for mod in libcomposite usb_f_acm u_serial panel-mako mako-backlight evdev overlay; do
