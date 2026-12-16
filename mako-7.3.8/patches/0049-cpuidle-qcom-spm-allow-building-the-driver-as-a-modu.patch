@@ -1,0 +1,57 @@
+From 52cab26396a66a75658db1b240e8286abc0d95a1 Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Wed, 16 Dec 2026 16:05:07 +0100
+Subject: [PATCH 49/50] cpuidle: qcom-spm: allow building the driver as a
+ module
+
+So that power collapse can be tried after boot, with a watchdog running,
+instead of from the first idle loop. The module cannot be unloaded.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/cpuidle/Kconfig.arm        | 4 ++--
+ drivers/cpuidle/cpuidle-qcom-spm.c | 6 +++++-
+ 2 files changed, 7 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/cpuidle/Kconfig.arm b/drivers/cpuidle/Kconfig.arm
+index b88b01aa5..cb31cd6b5 100644
+--- a/drivers/cpuidle/Kconfig.arm
++++ b/drivers/cpuidle/Kconfig.arm
+@@ -117,11 +117,11 @@ config ARM_TEGRA_CPUIDLE
+ 	  Select this to enable cpuidle for NVIDIA Tegra20/30/114/124 SoCs.
+ 
+ config ARM_QCOM_SPM_CPUIDLE
+-	bool "CPU Idle Driver for Qualcomm Subsystem Power Manager (SPM)"
++	tristate "CPU Idle Driver for Qualcomm Subsystem Power Manager (SPM)"
+ 	depends on (ARCH_QCOM || COMPILE_TEST) && !ARM64 && MMU
+ 	depends on ARCH_SUSPEND_POSSIBLE
+ 	depends on QCOM_SCM=y
+-	depends on QCOM_SPM=y
++	depends on QCOM_SPM
+ 	select ARM_CPU_SUSPEND
+ 	select CPU_IDLE_MULTIPLE_DRIVERS
+ 	select DT_IDLE_STATES
+diff --git a/drivers/cpuidle/cpuidle-qcom-spm.c b/drivers/cpuidle/cpuidle-qcom-spm.c
+index 7ab6f68b9..494813ffc 100644
+--- a/drivers/cpuidle/cpuidle-qcom-spm.c
++++ b/drivers/cpuidle/cpuidle-qcom-spm.c
+@@ -7,6 +7,7 @@
+  */
+ 
+ #include <linux/kernel.h>
++#include <linux/module.h>
+ #include <linux/init.h>
+ #include <linux/io.h>
+ #include <linux/slab.h>
+@@ -195,4 +196,7 @@ static int __init qcom_spm_cpuidle_init(void)
+ 
+ 	return 0;
+ }
+-device_initcall(qcom_spm_cpuidle_init);
++module_init(qcom_spm_cpuidle_init);
++
++MODULE_DESCRIPTION("Qualcomm SPM cpuidle driver");
++MODULE_LICENSE("GPL");
+-- 
+2.56.1
+

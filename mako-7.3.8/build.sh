@@ -11,7 +11,7 @@ STAGE=$ROOT/.k1-work/stage
 ART=$ROOT/k1-artifacts
 TAG=v7.3.8
 COMMIT=5c986616994475d0e5f56f22dfddd2fadcd2c07b
-REV=K23
+REV=K24
 mkdir -p "$ART" "$OUT" "$STAGE" "$ROOT/.ccache-k1"
 exec > >(tee "$ART/build.log") 2>&1
 
@@ -54,7 +54,8 @@ cp "$HERE/R23-original.config" "$OUT/.config"
     --module BT_BNEP --enable BT_BNEP_MC_FILTER --enable BT_BNEP_PROTO_FILTER \
     --enable CRYPTO_CMAC \
     --module SLIMBUS --module SLIM_QCOM_CTRL --module SND_SOC_WCD9310 \
-    --enable WATCHDOG_SYSFS
+    --enable WATCHDOG_SYSFS \
+    --module QCOM_SPM --module ARM_QCOM_SPM_CPUIDLE
 make -C "$SRC" O="$OUT" CC="ccache clang" olddefconfig
 cp "$OUT/.config" "$ART/resolved.config"
 python3 "$SRC/scripts/diffconfig" "$HERE/R23-original.config" "$OUT/.config" | tee "$ART/config-diff.txt"
@@ -103,7 +104,7 @@ grep -F 'extcon = <' "$ROOT/.k1-work/mako-dtb.dts"
 grep -F 'qcom,lpg-channel' "$ROOT/.k1-work/mako-dtb.dts"
 make -C "$SRC" O="$OUT" CC="ccache clang" INSTALL_MOD_PATH="$STAGE" INSTALL_MOD_STRIP=1 modules_install
 find "$STAGE/lib/modules" -maxdepth 2 -type l \( -name build -o -name source \) -delete
-for mod in libcomposite usb_f_acm u_serial panel-mako mako-backlight evdev overlay; do
+for mod in libcomposite usb_f_acm u_serial panel-mako mako-backlight evdev overlay spm cpuidle-qcom-spm; do
     find "$STAGE" -type f \( -name "$mod.ko" -o -name "$mod.ko.zst" -o -name "$mod.ko.xz" -o -name "$mod.ko.gz" \) | tee "$ART/$mod-path.txt"
     test -s "$ART/$mod-path.txt"
 done

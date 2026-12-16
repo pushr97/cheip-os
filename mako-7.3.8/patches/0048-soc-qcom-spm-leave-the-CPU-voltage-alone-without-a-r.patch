@@ -1,0 +1,56 @@
+From 1761072359fbaed109ea1c655e4f3373a8f709e3 Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Wed, 16 Dec 2026 16:05:06 +0100
+Subject: [PATCH 48/50] soc: qcom: spm: leave the CPU voltage alone without a
+ regulator node
+
+The SPM driver programs init_uV (1.3 V on APQ8064) on every CPU as soon as
+the SoC data has a set_vdd hook, whether or not the device tree describes
+the SAW regulator. Without cpufreq that raises the Krait voltage for no
+use. Only program it when the node has a "regulator" child, and export
+spm_set_low_power_mode() for the cpuidle driver built as a module.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/soc/qcom/spm.c | 12 ++++++++++++
+ 1 file changed, 12 insertions(+)
+
+diff --git a/drivers/soc/qcom/spm.c b/drivers/soc/qcom/spm.c
+index f75659fff..b9455957a 100644
+--- a/drivers/soc/qcom/spm.c
++++ b/drivers/soc/qcom/spm.c
+@@ -301,6 +301,7 @@ void spm_set_low_power_mode(struct spm_driver_data *drv,
+ 	ctl_val |= SPM_CTL_EN;
+ 	spm_register_write_sync(drv, SPM_REG_SPM_CTL, ctl_val);
+ }
++EXPORT_SYMBOL_GPL(spm_set_low_power_mode);
+ 
+ static int spm_set_voltage_sel(struct regulator_dev *rdev, unsigned int selector)
+ {
+@@ -419,12 +420,23 @@ static int spm_register_regulator(struct device *dev, struct spm_driver_data *dr
+ 	};
+ 	struct regulator_desc *rdesc;
+ 	struct regulator_dev *rdev;
++	struct device_node *np;
+ 	int ret;
+ 	bool found;
+ 
+ 	if (!drv->reg_data->set_vdd)
+ 		return 0;
+ 
++	/*
++	 * Without a "regulator" child node nothing will drive the SAW
++	 * regulator: leave the boot loader's CPU voltage alone instead of
++	 * programming init_uV.
++	 */
++	np = of_get_child_by_name(dev->of_node, "regulator");
++	if (!np)
++		return 0;
++	of_node_put(np);
++
+ 	rdesc = devm_kzalloc(dev, sizeof(*rdesc), GFP_KERNEL);
+ 	if (!rdesc)
+ 		return -ENOMEM;
+-- 
+2.56.1
+

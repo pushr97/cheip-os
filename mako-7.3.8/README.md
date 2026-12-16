@@ -106,3 +106,11 @@ K21 più `0044` e `0045`: il LED di notifica. Nel PM8921 i tre LED a bassa corre
 ## K23
 
 K22 più `0046`. Con K22 il LED restava spento, anche se i registri del LED e del generatore LPG contenevano i valori previsti. La prova è stata fatta su R100, con luce fissa e lampeggio a schermo spento. Con Android originale il LED funziona: l'ha confermato l'autore. Android accende una luce fissa con una tabella di valori (LUT) che gira in loop al 100 %, sul clock a 19,2 MHz diviso per 5 e per 2^3 (circa 1 ms di periodo), e ogni LED ha la sua zona di tabella (16, 32, 48). Con `0046` il driver fa lo stesso invece di saltare la tabella sul clock a 32 kHz.
+
+## K24
+
+K23 più `0047`–`0050`: lo spegnimento dei core inattivi (power collapse) come modulo. Il device tree dell'APQ8064 descrive già lo stato di riposo `cpu_spc` e le SAW dei core, ma la configurazione di partenza tiene spenti `QCOM_SPM` e il driver cpuidle. In K24 sono moduli (`spm.ko`, `cpuidle-qcom-spm.ko`), così la prova si fa dopo l'avvio con il watchdog attivo: se il telefono si blocca, il watchdog lo riavvia su R98.
+- `0047` esporta `cpu_suspend()` e `cpu_resume_arm()`, che servono al driver cpuidle come modulo.
+- `0048`: il driver SPM, appena caricato, programmava 1,3 V su ogni core anche senza regolatore descritto. Ora non tocca la tensione se il nodo non ha un figlio `regulator`. Esporta anche `spm_set_low_power_mode()`.
+- `0049` permette di compilare il driver cpuidle come modulo.
+- `0050` toglie dal device tree del mako i regolatori SAW: senza cpufreq la tensione resta quella del bootloader.
