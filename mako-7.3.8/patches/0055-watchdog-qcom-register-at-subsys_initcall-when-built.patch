@@ -1,0 +1,50 @@
+From 5d26fc74192f788b003b8dcfc1983816de03701d Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Wed, 16 Dec 2026 18:11:55 +0100
+Subject: [PATCH] watchdog: qcom: register at subsys_initcall when built in
+
+With start_at_boot the watchdog starts at probe, which device_initcall
+reaches late: about 4.6 s into boot on the Nexus 4. A hang before that,
+such as the occasional one seen on the phone in the first seconds of
+boot, never resets. Register the driver at subsys_initcall, so that the
+watchdog runs from the first second; the watchdog core keeps the device on
+its deferred registration list until watchdog_init() runs.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/watchdog/qcom-wdt.c | 19 ++++++++++++++++++-
+ 1 file changed, 18 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/watchdog/qcom-wdt.c b/drivers/watchdog/qcom-wdt.c
+index 1d4397b96..7ef84b716 100644
+--- a/drivers/watchdog/qcom-wdt.c
++++ b/drivers/watchdog/qcom-wdt.c
+@@ -416,7 +416,24 @@ static struct platform_driver qcom_watchdog_driver = {
+ 		.pm		= &qcom_wdt_pm_ops,
+ 	},
+ };
+-module_platform_driver(qcom_watchdog_driver);
++/*
++ * Built in, register at subsys_initcall rather than device_initcall: with
++ * start_at_boot the watchdog then runs from the first second of boot instead
++ * of from when device_initcall reaches it (about 4.6 s on the Nexus 4), so a
++ * hang in the rest of the kernel's boot also ends in a reset. The watchdog
++ * core takes the device on its deferred list until watchdog_init() runs.
++ */
++static int __init qcom_watchdog_init(void)
++{
++	return platform_driver_register(&qcom_watchdog_driver);
++}
++subsys_initcall(qcom_watchdog_init);
++
++static void __exit qcom_watchdog_exit(void)
++{
++	platform_driver_unregister(&qcom_watchdog_driver);
++}
++module_exit(qcom_watchdog_exit);
+ 
+ MODULE_DESCRIPTION("QCOM KPSS Watchdog Driver");
+ MODULE_LICENSE("GPL v2");
+-- 
+2.56.1
+

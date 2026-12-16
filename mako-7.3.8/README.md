@@ -126,3 +126,7 @@ K24 più `0051` e `0052`: il WFI dei Krait. Sul Nexus 4 un core inattivo esce da
 K25 più `0053` e `0054`: la corrente della batteria. Il driver di carica misura la tensione sulla resistenza da 10 mΩ con il CCADC, attraverso il canale secondario dell'arbitro ADC, come `pm8xxx-ccadc` di Android. Lo zero e il guadagno si misurano sui riferimenti interni (massa e 25 mV) all'avvio e ogni 10 minuti, senza scrivere i registri di taratura. La corrente compare in `current_now` di `pm8921-battery`, positiva in carica.
 
 Con la resistenza interna della cella nel device tree (182 mΩ della cella più 37 mΩ dei contatti, dati di Android), la percentuale toglie la caduta di tensione dovuta alla corrente prima di leggere la tabella OCV: in carica non risulta più gonfiata.
+
+## K27
+
+K26 più `0055`: il driver del watchdog Qualcomm, se compilato nel kernel, si registra a `subsys_initcall` invece che a `device_initcall`. Con `start_at_boot` il watchdog parte così nel primo secondo dell'avvio e non a circa 4,6 s, e anche un blocco nei primi secondi del kernel finisce in un riavvio. Il 16/12 alle 17:54 un avvio dalla RAM (R105 normale) si è fermato prima che partisse il watchdog e il telefono è rimasto irraggiungibile.
