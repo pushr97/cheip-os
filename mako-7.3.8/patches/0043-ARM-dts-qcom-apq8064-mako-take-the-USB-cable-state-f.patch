@@ -1,0 +1,34 @@
+From d70b705e4b3f708be089b1896007e399e713aee7 Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Wed, 16 Dec 2026 13:21:29 +0100
+Subject: [PATCH 43/43] ARM: dts: qcom: apq8064-mako: take the USB cable state
+ from the charger
+
+Point the USB controller at the PM8921 charger's extcon, so the gadget
+comes back when a cable is plugged in again after an unplug.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ arch/arm/boot/dts/qcom/qcom-apq8064-lg-nexus4-mako.dts | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/arch/arm/boot/dts/qcom/qcom-apq8064-lg-nexus4-mako.dts b/arch/arm/boot/dts/qcom/qcom-apq8064-lg-nexus4-mako.dts
+index 845f3a275..925f1e9ab 100644
+--- a/arch/arm/boot/dts/qcom/qcom-apq8064-lg-nexus4-mako.dts
++++ b/arch/arm/boot/dts/qcom/qcom-apq8064-lg-nexus4-mako.dts
+@@ -541,6 +541,12 @@ &usb_hs1_phy {
+ &usb1 {
+ 	dr_mode = "peripheral";
+ 
++	/*
++	 * The controller powers the PHY down when the cable goes away; the
++	 * charger tells it when a cable is back.
++	 */
++	extcon = <&pm8921_charger>;
++
+ 	/* Same clocks as qcom-apq8064.dtsi plus the crystal buffer vote. */
+ 	clocks = <&gcc USB_HS1_H_CLK>,
+ 		 <&rpmcc RPM_DAYTONA_FABRIC_CLK>,
+-- 
+2.56.1
+

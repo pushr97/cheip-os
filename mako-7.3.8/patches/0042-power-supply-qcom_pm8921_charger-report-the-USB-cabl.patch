@@ -1,0 +1,125 @@
+From 822e62ea31c3d4c775b9ad84026f663f1fc9160c Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Wed, 16 Dec 2026 13:21:29 +0100
+Subject: [PATCH 42/43] power: supply: qcom_pm8921_charger: report the USB
+ cable through extcon
+
+On the Nexus 4 the USB gadget stops working after the first unplug. When
+VBUS goes away, the ChipIdea controller tells the MSM glue to power the
+PHY down (CI_HDRC_CONTROLLER_STOPPED_EVENT), and with the PHY down the
+controller never sees the B-session become valid again: the gadget stays
+"not attached" until the next boot, whatever is plugged in.
+
+The msm8974 boards avoid this with the extcon of their charger (smbb):
+the controller then takes the session state from extcon instead of the
+PHY. Do the same with the USBIN_VALID line: register an EXTCON_USB device
+and update it on every change of that line.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/power/supply/Kconfig               |  1 +
+ drivers/power/supply/qcom_pm8921_charger.c | 38 ++++++++++++++++++----
+ 2 files changed, 33 insertions(+), 6 deletions(-)
+
+diff --git a/drivers/power/supply/Kconfig b/drivers/power/supply/Kconfig
+index baf0688be..c57671243 100644
+--- a/drivers/power/supply/Kconfig
++++ b/drivers/power/supply/Kconfig
+@@ -735,6 +735,7 @@ config CHARGER_QCOM_PM8921
+ 	tristate "Qualcomm PM8921 battery charger"
+ 	depends on MFD_PM8XXX || COMPILE_TEST
+ 	depends on IIO
++	select EXTCON
+ 	help
+ 	  Say Y to include a minimal driver for the battery charger of the
+ 	  Qualcomm PM8921 PMIC (APQ8064/MSM8960 phones such as the Nexus 4).
+diff --git a/drivers/power/supply/qcom_pm8921_charger.c b/drivers/power/supply/qcom_pm8921_charger.c
+index fc9144826..d32af7f46 100644
+--- a/drivers/power/supply/qcom_pm8921_charger.c
++++ b/drivers/power/supply/qcom_pm8921_charger.c
+@@ -17,11 +17,16 @@
+  * 1100 mA, the stock Nexus 4 limit for wall chargers) once it knows that
+  * no USB host is at the other end of the cable.
+  *
++ * The USB input is also reported through extcon. The USB controller powers
++ * its PHY down when the cable goes away, and a powered down PHY cannot see
++ * the cable come back, so the controller has to learn about it from here.
++ *
+  * Register layout and encodings follow the vendor pm8921-charger driver.
+  */
+ 
+ #include <linux/bitfield.h>
+ #include <linux/devm-helpers.h>
++#include <linux/extcon-provider.h>
+ #include <linux/iio/consumer.h>
+ #include <linux/interrupt.h>
+ #include <linux/kernel.h>
+@@ -149,11 +154,17 @@ static const char * const pm8921_chg_irq_names[IRQ_COUNT] = {
+ 	[IRQ_BATTTEMP_COLD]	= "batttemp-cold",
+ };
+ 
++static const unsigned int pm8921_chg_extcon_cable[] = {
++	EXTCON_USB,
++	EXTCON_NONE,
++};
++
+ struct pm8921_chg {
+ 	struct device *dev;
+ 	struct regmap *regmap;
+ 	struct power_supply *usb_psy;
+ 	struct power_supply *bat_psy;
++	struct extcon_dev *edev;
+ 	struct power_supply_battery_info *info;
+ 	struct iio_channel *vbat;
+ 	struct iio_channel *batt_therm;
+@@ -532,12 +543,16 @@ static irqreturn_t pm8921_chg_irq(int irq, void *data)
+ {
+ 	struct pm8921_chg *chg = data;
+ 
+-	/*
+-	 * A cable came or went: a limit chosen for the previous one must not
+-	 * apply to the next, which may be a computer.
+-	 */
+-	if (irq == chg->irq[IRQ_USBIN_VALID] && chg->enabled)
+-		pm8921_chg_iusb_set(chg, CHG_IUSB_DEFAULT_MA);
++	if (irq == chg->irq[IRQ_USBIN_VALID]) {
++		/*
++		 * A cable came or went: a limit chosen for the previous one
++		 * must not apply to the next, which may be a computer.
++		 */
++		if (chg->enabled)
++			pm8921_chg_iusb_set(chg, CHG_IUSB_DEFAULT_MA);
++		extcon_set_state_sync(chg->edev, EXTCON_USB,
++				      pm8921_chg_irq_state(chg, IRQ_USBIN_VALID));
++	}
+ 	mod_delayed_work(system_wq, &chg->poll, 0);
+ 	return IRQ_HANDLED;
+ }
+@@ -833,6 +848,14 @@ static int pm8921_chg_probe(struct platform_device *pdev)
+ 	chg->fsm_state = -1;
+ 	chg->usb_present = pm8921_chg_irq_state(chg, IRQ_USBIN_VALID);
+ 
++	/* Before the interrupts, whose handler updates it */
++	chg->edev = devm_extcon_dev_allocate(dev, pm8921_chg_extcon_cable);
++	if (IS_ERR(chg->edev))
++		return dev_err_probe(dev, PTR_ERR(chg->edev), "extcon allocation\n");
++	ret = devm_extcon_dev_register(dev, chg->edev);
++	if (ret)
++		return dev_err_probe(dev, ret, "extcon registration\n");
++
+ 	for (i = 0; i < IRQ_COUNT; i++) {
+ 		if (chg->irq[i] <= 0)
+ 			continue;
+@@ -843,6 +866,9 @@ static int pm8921_chg_probe(struct platform_device *pdev)
+ 			return dev_err_probe(dev, ret, "irq %s\n",
+ 					     pm8921_chg_irq_names[i]);
+ 	}
++	/* Read again: a cable may have come or gone since usb_present */
++	extcon_set_state_sync(chg->edev, EXTCON_USB,
++			      pm8921_chg_irq_state(chg, IRQ_USBIN_VALID));
+ 
+ 	schedule_delayed_work(&chg->poll, msecs_to_jiffies(CHG_POLL_MS));
+ 
+-- 
+2.56.1
+
