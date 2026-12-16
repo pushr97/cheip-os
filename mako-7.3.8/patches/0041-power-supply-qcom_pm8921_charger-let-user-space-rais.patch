@@ -1,0 +1,228 @@
+From 35622644ca628de7023f5e5d63240dc86389561d Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Wed, 16 Dec 2026 02:09:53 +0100
+Subject: [PATCH] power: supply: qcom_pm8921_charger: let user space raise the
+ USB input limit
+
+The PMIC cannot tell a wall charger from a computer, so the driver
+programs the 500 mA any USB port gives. On the Nexus 4 the system draws
+about as much at rest: with the input at 500 mA the battery does not
+charge, even on a wall charger.
+
+Report the limit programmed in PBL_ACCESS2 and accept writes of
+input_current_limit, rounded down to the PM8921 steps and capped at
+1100 mA, the stock limit for wall chargers. Every USB cable connection
+or removal sets 500 mA again, so a limit chosen for a wall charger
+never carries over to a computer. Also log the input voltage
+regulation point the boot loader left.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/power/supply/qcom_pm8921_charger.c | 112 +++++++++++++++++++--
+ 1 file changed, 104 insertions(+), 8 deletions(-)
+
+diff --git a/drivers/power/supply/qcom_pm8921_charger.c b/drivers/power/supply/qcom_pm8921_charger.c
+index 5d0dfdbe9..fc9144826 100644
+--- a/drivers/power/supply/qcom_pm8921_charger.c
++++ b/drivers/power/supply/qcom_pm8921_charger.c
+@@ -11,6 +11,12 @@
+  * reports the state read from the PMIC interrupt status lines. The end of
+  * charge is left to the charger's own state machine.
+  *
++ * The USB input starts at 500 mA, which any USB port gives, and goes back
++ * to it on every cable connection or removal. The PMIC cannot tell a wall
++ * charger from a computer, so user space may raise the limit (up to
++ * 1100 mA, the stock Nexus 4 limit for wall chargers) once it knows that
++ * no USB host is at the other end of the cable.
++ *
+  * Register layout and encodings follow the vendor pm8921-charger driver.
+  */
+ 
+@@ -47,6 +53,8 @@
+ #define  CHG_EN			BIT(7)
+ #define  CHG_ATC_FAILED_CLEAR	BIT(1)
+ #define  CHG_FAILED_CLEAR	BIT(0)
++#define CHG_VIN_MIN		0x217
++#define  CHG_VIN_MIN_MASK	GENMASK(4, 0)
+ #define CHG_TWDOG		0x218
+ #define  CHG_TWDOG_MASK		GENMASK(4, 0)
+ #define CHG_TTRKL_MAX		0x219
+@@ -91,9 +99,21 @@
+ #define CHG_VTRKL_STEP_MV	50
+ #define CHG_VWEAK_MIN_MV	2100
+ #define CHG_VWEAK_STEP_MV	100
+-/* USB input limit field: vendor usb_ma_table value >> 1; 500 mA is 0x2 >> 1 */
+-#define CHG_IUSB_500MA		1
+-#define CHG_IUSB_MA		500
++/*
++ * USB input limit, PBL_ACCESS2 bits 4:2: the vendor usb_ma_table value
++ * shifted right by one. Without the fine resolution bit of the PM8917 the
++ * field selects one of these.
++ */
++static const u16 pm8921_chg_iusb_ma[] = {
++	100, 500, 700, 850, 900, 1100, 1300, 1500,
++};
++
++#define CHG_IUSB_DEFAULT_MA	500
++/* Stock Nexus 4: 1100 mA at thermal mitigation level 0, on wall chargers */
++#define CHG_IUSB_LIMIT_MA	1100
++/* Input voltage regulation point: 3800 mV + 100 mV steps */
++#define CHG_VIN_MIN_MIN_MV	3800
++#define CHG_VIN_MIN_STEP_MV	100
+ 
+ /* Charging resumes below the full voltage minus this (vendor: 50 mV) */
+ #define CHG_RESUME_DELTA_MV	60
+@@ -212,6 +232,42 @@ static int pm8921_chg_set_dis(struct pm8921_chg *chg, bool disable)
+ 				  disable ? CHG_CHARGE_DIS : 0);
+ }
+ 
++static int pm8921_chg_iusb_get(struct pm8921_chg *chg, int *ma)
++{
++	unsigned int val;
++	int ret;
++
++	ret = regmap_read(chg->regmap, PBL_ACCESS2, &val);
++	if (ret)
++		return ret;
++	*ma = pm8921_chg_iusb_ma[FIELD_GET(PBL_IUSB_MASK, val)];
++	return 0;
++}
++
++/* The largest USB input limit not above @ma (at least the smallest one) */
++static int pm8921_chg_iusb_set(struct pm8921_chg *chg, int ma)
++{
++	unsigned int i = 0;
++	int old, ret;
++
++	ma = min(ma, CHG_IUSB_LIMIT_MA);
++	while (i + 1 < ARRAY_SIZE(pm8921_chg_iusb_ma) &&
++	       pm8921_chg_iusb_ma[i + 1] <= ma)
++		i++;
++
++	ret = pm8921_chg_iusb_get(chg, &old);
++	if (ret)
++		return ret;
++	ret = regmap_update_bits(chg->regmap, PBL_ACCESS2, PBL_IUSB_MASK,
++				 FIELD_PREP(PBL_IUSB_MASK, i));
++	if (ret)
++		return ret;
++	if (old != pm8921_chg_iusb_ma[i])
++		dev_info(chg->dev, "USB input limit %d -> %d mA\n", old,
++			 pm8921_chg_iusb_ma[i]);
++	return 0;
++}
++
+ /* Charge state machine state (0-31), captured like the vendor driver does */
+ static int pm8921_chg_fsm_state(struct pm8921_chg *chg)
+ {
+@@ -305,6 +361,7 @@ static int pm8921_chg_hw_init(struct pm8921_chg *chg)
+ {
+ 	int ibat_reg = (chg->ibat_max_ma - CHG_I_MIN_MA) / CHG_I_STEP_MA;
+ 	int vbat_det_mv = chg->vdd_max_mv - CHG_RESUME_DELTA_MV;
++	unsigned int vin_min;
+ 	int ret;
+ 
+ 	ret = regmap_update_bits(chg->regmap, CHG_VDD_SAFE, CHG_V_MASK | CHG_V_10MV,
+@@ -336,8 +393,11 @@ static int pm8921_chg_hw_init(struct pm8921_chg *chg)
+ 	if (ret)
+ 		return ret;
+ 	/* Any USB port can give 500 mA; faster chargers need detection first */
+-	ret = regmap_update_bits(chg->regmap, PBL_ACCESS2, PBL_IUSB_MASK,
+-				 FIELD_PREP(PBL_IUSB_MASK, CHG_IUSB_500MA));
++	ret = pm8921_chg_iusb_set(chg, CHG_IUSB_DEFAULT_MA);
++	if (ret)
++		return ret;
++	/* Left as the boot loader set it, like the vendor driver on this board */
++	ret = regmap_read(chg->regmap, CHG_VIN_MIN, &vin_min);
+ 	if (ret)
+ 		return ret;
+ 	/*
+@@ -362,10 +422,12 @@ static int pm8921_chg_hw_init(struct pm8921_chg *chg)
+ 		return ret;
+ 
+ 	dev_info(chg->dev,
+-		 "charging enabled: %d mV (resume below %d mV), %d mA (%d mA steps), end at %d mA, USB input %d mA\n",
++		 "charging enabled: %d mV (resume below %d mV), %d mA (%d mA steps), end at %d mA, USB input %d mA, VIN_MIN %d mV\n",
+ 		 chg->vdd_max_mv, vbat_det_mv,
+ 		 ibat_reg * CHG_I_STEP_MA + CHG_I_MIN_MA, CHG_I_STEP_MA,
+-		 chg->iterm_ma, CHG_IUSB_MA);
++		 chg->iterm_ma, CHG_IUSB_DEFAULT_MA,
++		 (int)FIELD_GET(CHG_VIN_MIN_MASK, vin_min) * CHG_VIN_MIN_STEP_MV +
++		 CHG_VIN_MIN_MIN_MV);
+ 	return 0;
+ }
+ 
+@@ -470,6 +532,12 @@ static irqreturn_t pm8921_chg_irq(int irq, void *data)
+ {
+ 	struct pm8921_chg *chg = data;
+ 
++	/*
++	 * A cable came or went: a limit chosen for the previous one must not
++	 * apply to the next, which may be a computer.
++	 */
++	if (irq == chg->irq[IRQ_USBIN_VALID] && chg->enabled)
++		pm8921_chg_iusb_set(chg, CHG_IUSB_DEFAULT_MA);
+ 	mod_delayed_work(system_wq, &chg->poll, 0);
+ 	return IRQ_HANDLED;
+ }
+@@ -505,6 +573,7 @@ static int pm8921_chg_usb_get(struct power_supply *psy,
+ 			      union power_supply_propval *val)
+ {
+ 	struct pm8921_chg *chg = power_supply_get_drvdata(psy);
++	int ma, ret;
+ 
+ 	switch (psp) {
+ 	case POWER_SUPPLY_PROP_ONLINE:
+@@ -524,7 +593,10 @@ static int pm8921_chg_usb_get(struct power_supply *psy,
+ 	case POWER_SUPPLY_PROP_VOLTAGE_NOW:
+ 		return iio_read_channel_processed(chg->usb_vbus, &val->intval);
+ 	case POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT:
+-		val->intval = CHG_IUSB_MA * 1000;
++		ret = pm8921_chg_iusb_get(chg, &ma);
++		if (ret)
++			return ret;
++		val->intval = ma * 1000;
+ 		return 0;
+ 	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT_MAX:
+ 		val->intval = chg->ibat_max_ma * 1000;
+@@ -537,6 +609,28 @@ static int pm8921_chg_usb_get(struct power_supply *psy,
+ 	}
+ }
+ 
++static int pm8921_chg_usb_set(struct power_supply *psy,
++			      enum power_supply_property psp,
++			      const union power_supply_propval *val)
++{
++	struct pm8921_chg *chg = power_supply_get_drvdata(psy);
++
++	if (psp != POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT)
++		return -EINVAL;
++	/* Without the battery limits the charger stays as the boot loader set it */
++	if (!chg->enabled)
++		return -EPERM;
++	if (val->intval < 0)
++		return -EINVAL;
++	return pm8921_chg_iusb_set(chg, val->intval / 1000);
++}
++
++static int pm8921_chg_usb_writeable(struct power_supply *psy,
++				    enum power_supply_property psp)
++{
++	return psp == POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT;
++}
++
+ static int pm8921_chg_bat_get(struct power_supply *psy,
+ 			      enum power_supply_property psp,
+ 			      union power_supply_propval *val)
+@@ -616,6 +710,8 @@ static const struct power_supply_desc pm8921_chg_usb_desc = {
+ 	.properties	= pm8921_chg_usb_props,
+ 	.num_properties	= ARRAY_SIZE(pm8921_chg_usb_props),
+ 	.get_property	= pm8921_chg_usb_get,
++	.set_property	= pm8921_chg_usb_set,
++	.property_is_writeable = pm8921_chg_usb_writeable,
+ };
+ 
+ static const struct power_supply_desc pm8921_chg_bat_desc = {
+-- 
+2.56.1
+

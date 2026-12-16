@@ -87,3 +87,10 @@ K17 più `0039`: il watchdog KPSS può partire già all'avvio del kernel (parame
 ## K19
 
 K18 più `0040`: pre-carica del PM8921 al massimo. Sotto la soglia della carica veloce il PMIC carica a corrente ridotta (lineare a ITRKL, poi a commutazione a IWEAK) per al più TTRKL minuti, poi dichiara fallito il ciclo. Il bootloader lascia i valori di accensione (timer di 15 minuti secondo il fornitore): partendo da batteria vuota, il sistema acceso consuma più della corrente di pre-carica, il timer scade e il telefono si scarica anche collegato al caricatore. Il driver ora registra i valori trovati e imposta ITRKL 200 mA (il massimo, circa C/10), IWEAK 525 mA e il timer più lungo; soglie di tensione invariate. Il nome dell'artefatto ora viene da `REV` in `build.sh` (fino a K18 restava `mako-K17`).
+
+Correzione (15/12 sera): al primo avvio K19 ha letto `trickle at probe: 200 mA below 2800 mV, 525 mA below 3200 mV, 15 min (8f fb 0e)`: le correnti di pre-carica erano già al massimo, è cambiato solo il timer (da 15 a 32 minuti). La causa della mancata ricarica è un'altra (vedi K20).
+
+## K20
+
+K19 più `0041`: il limite di corrente in ingresso dalla USB diventa leggibile e scrivibile (`/sys/class/power_supply/pm8921-usb/input_current_limit`). Con K19 in carica veloce a 500 mA, a schermo spento e shell ferma, la batteria restava piatta a 3,54 V e il telefono saliva a 32 °C: a riposo il sistema consuma più o meno quello che entra (circa 2 W), e alla batteria non resta niente. Il PMIC non distingue un caricatore da muro da un computer, quindi il driver parte sempre da 500 mA e torna a 500 mA a ogni collegamento o distacco del cavo; lo spazio utente può alzare il limite fino a 1100 mA (il massimo di Android originale sui caricatori da muro) quando sa che dall'altra parte del cavo non c'è un computer. Valori possibili del PM8921: 100, 500, 700, 850, 900, 1100 mA (il valore scritto si arrotonda per difetto). Ogni cambio finisce nel log del kernel (`USB input limit A -> B mA`), e all'avvio il driver registra anche VIN_MIN lasciato dal bootloader.
+
