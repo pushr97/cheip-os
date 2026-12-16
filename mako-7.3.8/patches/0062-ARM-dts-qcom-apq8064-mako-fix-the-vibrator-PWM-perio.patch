@@ -1,0 +1,39 @@
+From e6df8983798c8f756a8f3cecac09d00633a309c1 Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Wed, 16 Dec 2026 19:14:51 +0100
+Subject: [PATCH] ARM: dts: qcom: apq8064-mako: fix the vibrator PWM period
+
+clk-pwm requests DIV_ROUND_UP(10^9, period) Hz from its clock: with the
+exact 34584 ns that is 28916 Hz, above the 28915 Hz entry of the GP
+clock table, so the lookup picked the next entry (9.6 MHz, without an
+M/N counter) and setting the duty cycle failed. Use 34585 ns, which
+requests exactly 28915 Hz.
+
+Fixes: 8c06a10d2 ("ARM: dts: qcom: apq8064-mako: add the vibrator")
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ arch/arm/boot/dts/qcom/qcom-apq8064-lg-nexus4-mako.dts | 8 +++++++-
+ 1 file changed, 7 insertions(+), 1 deletion(-)
+
+diff --git a/arch/arm/boot/dts/qcom/qcom-apq8064-lg-nexus4-mako.dts b/arch/arm/boot/dts/qcom/qcom-apq8064-lg-nexus4-mako.dts
+index 26287ed78..dafb860ba 100644
+--- a/arch/arm/boot/dts/qcom/qcom-apq8064-lg-nexus4-mako.dts
++++ b/arch/arm/boot/dts/qcom/qcom-apq8064-lg-nexus4-mako.dts
+@@ -33,7 +33,13 @@ vibrator_pwm: pwm {
+ 
+ 	vibrator {
+ 		compatible = "pwm-vibrator";
+-		pwms = <&vibrator_pwm 0 34584>;
++		/*
++		 * 34585 ns, not the exact 34583.6: clk-pwm asks the clock for
++		 * DIV_ROUND_UP(10^9, period) Hz, which must not exceed the
++		 * 28915 Hz the GP clock table lists, or the table lookup
++		 * moves on to its next (MHz) entry.
++		 */
++		pwms = <&vibrator_pwm 0 34585>;
+ 		pwm-names = "enable";
+ 		vcc-supply = <&pm8921_l16>;
+ 		enable-gpios = <&pm8921_gpio 33 GPIO_ACTIVE_HIGH>;
+-- 
+2.56.1
+

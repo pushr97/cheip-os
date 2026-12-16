@@ -151,3 +151,7 @@ Il driver è un modulo (`krait-cc`) e all'avvio **non si carica**, quindi nulla 
 K29 più `0060`–`0061`: alimentazione del LED di notifica. I driver dei LED del PM8921 prendono l'alimentazione da una sorgente scelta nel blocco del caricatore (`CHG_CNTRL_3`, bit 5:4). Il valore di reset è "massa": i LED restano spenti qualunque cosa contengano i loro registri, ed è per questo che K22/K23 non accendevano niente. Su R95 il registro valeva 0x88, cioè bit 5:4 a 00. Android sceglie la sorgente a 5 V (`LED_SRC_5V`) all'avvio del caricatore; ora lo fa anche il nostro driver, con la proprietà opzionale `qcom,led-source = <2>` nel DT del mako.
 
 È una nuova scrittura in un registro del caricatore: si avvia solo con l'OK dell'autore.
+
+## K31
+
+K30 più `0062`: periodo del PWM della vibrazione corretto. `clk-pwm` chiede al clock `DIV_ROUND_UP(10^9, periodo)` Hz: con 34584 ns sono 28916 Hz, più dei 28915 Hz della voce nella tabella dei clock GP, quindi la ricerca passava alla voce seguente (9,6 MHz, senza contatore M/N) e l'impostazione del duty cycle falliva. Con 34585 ns chiede esattamente 28915 Hz. K28–K30 avevano quindi una vibrazione che non poteva partire.
