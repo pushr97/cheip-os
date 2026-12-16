@@ -1,0 +1,48 @@
+From a6ebce14fbfdf0687586006d3f663974ce00dae6 Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Wed, 16 Dec 2026 18:18:23 +0100
+Subject: [PATCH 57/58] clk: qcom: gcc-msm8960: general purpose clock 0 as the
+ Nexus 4 vibrator PWM
+
+Add the vendor kernel's vibrator PWM rate to the general purpose clock
+table (CXO 19.2 MHz / 4, M/N 1/166: 28.9 kHz), mark gp0_src's output
+inversion bit and let gp0_clk forward duty cycle requests to it.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/clk/qcom/gcc-msm8960.c | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/clk/qcom/gcc-msm8960.c b/drivers/clk/qcom/gcc-msm8960.c
+index c2e4fa5d6..412bb5063 100644
+--- a/drivers/clk/qcom/gcc-msm8960.c
++++ b/drivers/clk/qcom/gcc-msm8960.c
+@@ -1583,6 +1583,8 @@ static struct clk_branch gsbi12_qup_clk = {
+ };
+ 
+ static const struct freq_tbl clk_tbl_gp[] = {
++	/* the Nexus 4 vibrator's PWM: 19.2 MHz / 4 / 166, as the vendor kernel */
++	{ 28915, P_CXO,  4, 1, 166 },
+ 	{ 9600000, P_CXO,  2, 0, 0 },
+ 	{ 13500000, P_PXO,  2, 0, 0 },
+ 	{ 19200000, P_CXO,  1, 0, 0 },
+@@ -1606,6 +1608,7 @@ static struct clk_rcg gp0_src = {
+ 		.m_val_shift = 16,
+ 		.width = 8,
+ 	},
++	.clk_inv_bit = 10,
+ 	.p = {
+ 		.pre_div_shift = 3,
+ 		.pre_div_width = 2,
+@@ -1641,7 +1644,7 @@ static struct clk_branch gp0_clk = {
+ 			},
+ 			.num_parents = 1,
+ 			.ops = &clk_branch_ops,
+-			.flags = CLK_SET_RATE_PARENT,
++			.flags = CLK_SET_RATE_PARENT | CLK_DUTY_CYCLE_PARENT,
+ 		},
+ 	},
+ };
+-- 
+2.56.1
+

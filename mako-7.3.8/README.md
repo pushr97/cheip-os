@@ -130,3 +130,12 @@ Con la resistenza interna della cella nel device tree (182 mΩ della cella più 
 ## K27
 
 K26 più `0055`: il driver del watchdog Qualcomm, se compilato nel kernel, si registra a `subsys_initcall` invece che a `device_initcall`. Con `start_at_boot` il watchdog parte così nel primo secondo dell'avvio e non a circa 4,6 s, e anche un blocco nei primi secondi del kernel finisce in un riavvio. Il 16/12 alle 17:54 un avvio dalla RAM (R105 normale) si è fermato prima che partisse il watchdog e il telefono è rimasto irraggiungibile.
+
+## K28
+
+K27 più `0056`–`0058`: la vibrazione. Il motore riceve un PWM dal clock di uso generale 0 sul GPIO 3, a 28,9 kHz (19,2 MHz / 4 / 166); il 50 % significa fermo. L'abilitazione viene dal GPIO 33 del PM8921, l'alimentazione da L16 a 2,8 V, come in Android.
+- `0056`: duty cycle del contatore M/N:D nel driver dei clock MSM8960/APQ8064, con l'inversione dell'uscita sopra il 50 % come fa Android.
+- `0057`: la frequenza del PWM nella tabella dei clock GP e l'inoltro del duty cycle da `gp0_clk`.
+- `0058`: device tree con `clk-pwm` e `pwm-vibrator` (moduli `pwm-clk` e `pwm-vibra`).
+
+Da provare con l'autore presente: L16 alimenta anche l'autofocus delle fotocamere.

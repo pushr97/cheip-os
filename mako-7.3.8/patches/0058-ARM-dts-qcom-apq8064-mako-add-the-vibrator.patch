@@ -1,0 +1,95 @@
+From 8c06a10d2515c12825e9f048925ac05f4f64a717 Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Wed, 16 Dec 2026 18:18:24 +0100
+Subject: [PATCH 58/58] ARM: dts: qcom: apq8064-mako: add the vibrator
+
+The motor driver takes a PWM from general purpose clock 0 on GPIO 3 (50 %
+duty means still), its enable from PM8921 GPIO 33 and its supply from L16
+at 2.8 V, as in the vendor kernel: a clk-pwm and a pwm-vibrator.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../dts/qcom/qcom-apq8064-lg-nexus4-mako.dts  | 52 +++++++++++++++++++
+ 1 file changed, 52 insertions(+)
+
+diff --git a/arch/arm/boot/dts/qcom/qcom-apq8064-lg-nexus4-mako.dts b/arch/arm/boot/dts/qcom/qcom-apq8064-lg-nexus4-mako.dts
+index 8d93318af..845e79fe5 100644
+--- a/arch/arm/boot/dts/qcom/qcom-apq8064-lg-nexus4-mako.dts
++++ b/arch/arm/boot/dts/qcom/qcom-apq8064-lg-nexus4-mako.dts
+@@ -15,6 +15,32 @@ / {
+ 	compatible = "lg,nexus4-mako", "qcom,apq8064";
+ 	chassis-type = "handset";
+ 
++	/*
++	 * Vibrator: a motor driver fed a PWM from general purpose clock 0 on
++	 * GPIO 3 (19.2 MHz / 4 / 166 = 28.9 kHz, 50 % duty = still), enabled by
++	 * PM8921 GPIO 33 (HAPTIC_EN) and supplied by L16, as in the vendor
++	 * kernel. Above 50 % the motor turns one way, below the other.
++	 */
++	vibrator_pwm: pwm {
++		compatible = "clk-pwm";
++		clocks = <&gcc GP0_CLK>;
++		assigned-clocks = <&gcc GP0_CLK>;
++		assigned-clock-rates = <28915>;
++		#pwm-cells = <2>;
++		pinctrl-0 = <&vibrator_pwm_default>;
++		pinctrl-names = "default";
++	};
++
++	vibrator {
++		compatible = "pwm-vibrator";
++		pwms = <&vibrator_pwm 0 34584>;
++		pwm-names = "enable";
++		vcc-supply = <&pm8921_l16>;
++		enable-gpios = <&pm8921_gpio 33 GPIO_ACTIVE_HIGH>;
++		pinctrl-0 = <&haptic_en_default>;
++		pinctrl-names = "default";
++	};
++
+ 	aliases {
+ 		serial0 = &gsbi7_serial;
+ 		serial1 = &gsbi6_serial;
+@@ -276,6 +302,13 @@ pm8921_l15: l15 {
+ 			bias-pull-down;
+ 		};
+ 
++		/* vibrator (and the cameras' autofocus): 2.8 V as in the vendor kernel */
++		pm8921_l16: l16 {
++			regulator-min-microvolt = <2800000>;
++			regulator-max-microvolt = <2800000>;
++			bias-pull-down;
++		};
++
+ 		/* slimport_dvdd */
+ 		pm8921_l18: l18 {
+ 			regulator-min-microvolt = <1100000>;
+@@ -529,7 +562,26 @@ touchscreen@20 {
+ 	};
+ };
+ 
++&tlmm_pinmux {
++	/* the vibrator's PWM: general purpose clock 0, 2 mA, as the vendor gpiomux */
++	vibrator_pwm_default: vibrator-pwm-state {
++		pins = "gpio3";
++		function = "gp_clk_0a";
++		drive-strength = <2>;
++		bias-disable;
++	};
++};
++
+ &pm8921_gpio {
++	/* HAPTIC_EN of the vibrator's motor driver */
++	haptic_en_default: haptic-en-state {
++		pins = "gpio33";
++		function = "normal";
++		power-source = <PM8921_GPIO_S4>;
++		qcom,drive-strength = <PMIC_GPIO_STRENGTH_HIGH>;
++		bias-disable;
++	};
++
+ 	/* WCD_RESET_N of the audio codec, on the 1.8 V (S4) rail like the codec */
+ 	wcd9310_reset_default: wcd9310-reset-state {
+ 		pins = "gpio34";
+-- 
+2.56.1
+

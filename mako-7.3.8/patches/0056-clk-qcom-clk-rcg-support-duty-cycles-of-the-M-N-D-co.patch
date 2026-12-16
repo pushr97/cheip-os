@@ -1,0 +1,115 @@
+From ce5783e7a924815f9bcdde61a80d9616aba52812 Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Wed, 16 Dec 2026 18:18:22 +0100
+Subject: [PATCH 56/58] clk: qcom: clk-rcg: support duty cycles of the M/N:D
+ counter
+
+In dual-edge mode the D field holds the one's complement of twice the
+high time and can describe up to half the period. Implement get/set
+duty cycle on that, and above half the period invert the output where the
+RCG has a bit for it (new clk_inv_bit, the general purpose clocks' NS bit
+10), with D holding the low time, as the vendor kernel drives the Nexus 4
+vibrator. clk-pwm can then use a general purpose clock as a PWM.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/clk/qcom/clk-rcg.c | 63 ++++++++++++++++++++++++++++++++++++++
+ drivers/clk/qcom/clk-rcg.h |  1 +
+ 2 files changed, 64 insertions(+)
+
+diff --git a/drivers/clk/qcom/clk-rcg.c b/drivers/clk/qcom/clk-rcg.c
+index 4556d6aad..88ef99deb 100644
+--- a/drivers/clk/qcom/clk-rcg.c
++++ b/drivers/clk/qcom/clk-rcg.c
+@@ -829,6 +829,67 @@ static int clk_dyn_rcg_set_rate_and_parent(struct clk_hw *hw,
+ 	return __clk_dyn_rcg_set_rate(hw, rate);
+ }
+ 
++/*
++ * Duty cycle of an M/N:D counter in dual-edge mode: the D field holds the
++ * one's complement of twice the high time, in input clock cycles, and can
++ * only describe up to half the period. Above that the output is inverted,
++ * where the RCG has a bit for it (the general purpose clocks), and D holds
++ * the low time instead, as the vendor kernel drives the Nexus 4 vibrator.
++ */
++static int clk_rcg_get_duty_cycle(struct clk_hw *hw, struct clk_duty *duty)
++{
++	struct clk_rcg *rcg = to_clk_rcg(hw);
++	u32 ns, md, m, n, d, mask = BIT(rcg->mn.width) - 1;
++
++	regmap_read(rcg->clkr.regmap, rcg->ns_reg, &ns);
++	regmap_read(rcg->clkr.regmap, rcg->md_reg, &md);
++	m = md_to_m(&rcg->mn, md);
++	n = rcg->mn.width ? ns_m_to_n(&rcg->mn, ns, m) : 0;
++	if (!n) {
++		duty->num = 1;
++		duty->den = 2;
++		return 0;
++	}
++	d = (~md & mask) / 2;
++	if (rcg->clk_inv_bit && (ns & BIT(rcg->clk_inv_bit)))
++		d = n - d;
++	duty->num = d;
++	duty->den = n;
++	return 0;
++}
++
++static int clk_rcg_set_duty_cycle(struct clk_hw *hw, struct clk_duty *duty)
++{
++	struct clk_rcg *rcg = to_clk_rcg(hw);
++	u32 ns, md, m, n, d, mask = BIT(rcg->mn.width) - 1;
++	bool inv = false;
++	int ret;
++
++	if (!rcg->mn.width)
++		return -EINVAL;
++	regmap_read(rcg->clkr.regmap, rcg->ns_reg, &ns);
++	regmap_read(rcg->clkr.regmap, rcg->md_reg, &md);
++	m = md_to_m(&rcg->mn, md);
++	n = ns_m_to_n(&rcg->mn, ns, m);
++	if (!n)
++		return -EINVAL;
++
++	d = DIV_ROUND_CLOSEST(n * duty->num, duty->den);
++	if (d > n / 2) {
++		if (!rcg->clk_inv_bit)
++			return -EINVAL;
++		inv = true;
++		d = n - d;
++	}
++	d = max(d, 1U);
++
++	ret = regmap_update_bits(rcg->clkr.regmap, rcg->md_reg, mask, ~(2 * d) & mask);
++	if (ret || !rcg->clk_inv_bit)
++		return ret;
++	return regmap_update_bits(rcg->clkr.regmap, rcg->ns_reg, BIT(rcg->clk_inv_bit),
++				  inv ? BIT(rcg->clk_inv_bit) : 0);
++}
++
+ const struct clk_ops clk_rcg_ops = {
+ 	.enable = clk_enable_regmap,
+ 	.disable = clk_disable_regmap,
+@@ -837,6 +898,8 @@ const struct clk_ops clk_rcg_ops = {
+ 	.recalc_rate = clk_rcg_recalc_rate,
+ 	.determine_rate = clk_rcg_determine_rate,
+ 	.set_rate = clk_rcg_set_rate,
++	.get_duty_cycle = clk_rcg_get_duty_cycle,
++	.set_duty_cycle = clk_rcg_set_duty_cycle,
+ };
+ EXPORT_SYMBOL_GPL(clk_rcg_ops);
+ 
+diff --git a/drivers/clk/qcom/clk-rcg.h b/drivers/clk/qcom/clk-rcg.h
+index 4fbdf4880..508101436 100644
+--- a/drivers/clk/qcom/clk-rcg.h
++++ b/drivers/clk/qcom/clk-rcg.h
+@@ -96,6 +96,7 @@ struct clk_rcg {
+ 	struct mn	mn;
+ 	struct pre_div	p;
+ 	struct src_sel	s;
++	u8		clk_inv_bit;	/* NS bit inverting the output, 0 if none */
+ 
+ 	const struct freq_tbl	*freq_tbl;
+ 
+-- 
+2.56.1
+
