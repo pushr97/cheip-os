@@ -1,0 +1,69 @@
+From 84c07d406002c3e67d193ea7623c8cb0e1579c8e Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Wed, 16 Dec 2026 18:53:01 +0100
+Subject: [PATCH 60/61] power: supply: qcom_pm8921_charger: set the LED
+ drivers' supply source
+
+The PMIC's LED drivers take their supply from a source chosen in the
+charger block (CHG_CNTRL_3 bits 5:4): ground, the reset value, which
+leaves them dark whatever their own registers say, VPH_PWR, the 5 V
+source or the lower of the two. Program it from the optional
+"qcom,led-source" property, as the vendor kernel does at charger init.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/power/supply/qcom_pm8921_charger.c | 24 ++++++++++++++++++++++
+ 1 file changed, 24 insertions(+)
+
+diff --git a/drivers/power/supply/qcom_pm8921_charger.c b/drivers/power/supply/qcom_pm8921_charger.c
+index 58536b3af..3fbc17b76 100644
+--- a/drivers/power/supply/qcom_pm8921_charger.c
++++ b/drivers/power/supply/qcom_pm8921_charger.c
+@@ -67,6 +67,7 @@
+ #define CHG_ITERM		0x215
+ #define CHG_CNTRL_3		0x216
+ #define  CHG_EN			BIT(7)
++#define  CHG_LED_SRC_MASK	GENMASK(5, 4)
+ #define  CHG_ATC_FAILED_CLEAR	BIT(1)
+ #define  CHG_FAILED_CLEAR	BIT(0)
+ #define CHG_VIN_MIN		0x217
+@@ -943,6 +944,25 @@ static int pm8921_chg_parse_battery(struct pm8921_chg *chg)
+ 	return 0;
+ }
+ 
++/*
++ * The supply of the PMIC's LED drivers is selected in the charger block:
++ * 0 ground (LEDs dark, the reset value), 1 VPH_PWR, 2 the 5 V source,
++ * 3 the lower of the two. Boards with LEDs on those drivers say which in
++ * "qcom,led-source"; the vendor kernel sets it at charger init too.
++ */
++static int pm8921_chg_led_source(struct pm8921_chg *chg)
++{
++	u32 src;
++
++	if (device_property_read_u32(chg->dev, "qcom,led-source", &src))
++		return 0;
++	if (src > 3)
++		return dev_err_probe(chg->dev, -EINVAL, "invalid qcom,led-source %u\n", src);
++	dev_info(chg->dev, "LED supply source %u\n", src);
++	return regmap_update_bits(chg->regmap, CHG_CNTRL_3, CHG_LED_SRC_MASK,
++				  FIELD_PREP(CHG_LED_SRC_MASK, src));
++}
++
+ static int pm8921_chg_probe(struct platform_device *pdev)
+ {
+ 	struct device *dev = &pdev->dev;
+@@ -978,6 +998,10 @@ static int pm8921_chg_probe(struct platform_device *pdev)
+ 	if (chg->irq[IRQ_USBIN_VALID] <= 0)
+ 		return dev_err_probe(dev, -EINVAL, "usbin-valid interrupt missing\n");
+ 
++	ret = pm8921_chg_led_source(chg);
++	if (ret)
++		return dev_err_probe(dev, ret, "LED supply source\n");
++
+ 	cfg.drv_data = chg;
+ 	cfg.fwnode = dev_fwnode(dev);
+ 	chg->usb_psy = devm_power_supply_register(dev, &pm8921_chg_usb_desc, &cfg);
+-- 
+2.56.1
+

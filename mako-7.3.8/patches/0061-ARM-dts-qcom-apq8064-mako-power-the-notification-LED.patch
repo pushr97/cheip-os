@@ -1,0 +1,30 @@
+From 9113e0544f9ab9b12dd75282d32b26447970045f Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Wed, 16 Dec 2026 18:53:01 +0100
+Subject: [PATCH 61/61] ARM: dts: qcom: apq8064-mako: power the notification
+ LED
+
+Android powers the LED drivers from the 5 V source (LED_SRC_5V); with
+the reset value, ground, the notification LED stays dark.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ arch/arm/boot/dts/qcom/qcom-apq8064-lg-nexus4-mako.dts | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/arch/arm/boot/dts/qcom/qcom-apq8064-lg-nexus4-mako.dts b/arch/arm/boot/dts/qcom/qcom-apq8064-lg-nexus4-mako.dts
+index 845e79fe5..26287ed78 100644
+--- a/arch/arm/boot/dts/qcom/qcom-apq8064-lg-nexus4-mako.dts
++++ b/arch/arm/boot/dts/qcom/qcom-apq8064-lg-nexus4-mako.dts
+@@ -619,6 +619,8 @@ audio-codec@1,0 {
+ 
+ &pm8921_charger {
+ 	monitored-battery = <&battery_cell>;
++	/* the notification LED is powered from the 5 V source, as in Android */
++	qcom,led-source = <2>;
+ 	status = "okay";
+ };
+ 
+-- 
+2.56.1
+

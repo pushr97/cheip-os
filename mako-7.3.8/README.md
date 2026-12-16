@@ -145,3 +145,9 @@ Da provare con l'autore presente: L16 alimenta anche l'autofocus delle fotocamer
 K28 più `0059`, il primo passo verso il CPUFreq: il nodo `krait-cc` nel device tree di APQ8064. Gli HFPLL (PLL9, PLL10, PLL16, PLL17 e PLL12 del GCC) e i mux ausiliari erano già descritti; mancava il controllore che costruisce sopra di loro i clock dei core e della L2.
 
 Il driver è un modulo (`krait-cc`) e all'avvio **non si carica**, quindi nulla cambia. Caricato a mano, stampa la frequenza di ogni core e della L2 e riprogramma gli HFPLL alla stessa frequenza. Non va scaricato. Nessuna tabella OPP e nessuna tensione. Analisi completa in `CPUFREQ-ANALISI-20261216.md` del progetto.
+
+## K30
+
+K29 più `0060`–`0061`: alimentazione del LED di notifica. I driver dei LED del PM8921 prendono l'alimentazione da una sorgente scelta nel blocco del caricatore (`CHG_CNTRL_3`, bit 5:4). Il valore di reset è "massa": i LED restano spenti qualunque cosa contengano i loro registri, ed è per questo che K22/K23 non accendevano niente. Su R95 il registro valeva 0x88, cioè bit 5:4 a 00. Android sceglie la sorgente a 5 V (`LED_SRC_5V`) all'avvio del caricatore; ora lo fa anche il nostro driver, con la proprietà opzionale `qcom,led-source = <2>` nel DT del mako.
+
+È una nuova scrittura in un registro del caricatore: si avvia solo con l'OK dell'autore.
