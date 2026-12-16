@@ -1,0 +1,86 @@
+From f8a03f30c5cdeb5a4f71a0af220f770a35e90494 Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Wed, 16 Dec 2026 16:56:16 +0100
+Subject: [PATCH 52/52] cpuidle: qcom-spm: use the Krait WFI quirk for the WFI
+ state
+
+The WFI state calls cpu_do_idle() directly, so on early Krait cores it
+spins like the plain idle loop did: the menu governor then sees only very
+short idle periods and never picks power collapse. Clear bit 17 of the
+power control register around WFI on those cores, as the vendor kernel
+and arch/arm/mach-qcom/krait-idle.c do.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/cpuidle/cpuidle-qcom-spm.c | 33 ++++++++++++++++++++++++++++++
+ 1 file changed, 33 insertions(+)
+
+diff --git a/drivers/cpuidle/cpuidle-qcom-spm.c b/drivers/cpuidle/cpuidle-qcom-spm.c
+index 494813ffc..39e086577 100644
+--- a/drivers/cpuidle/cpuidle-qcom-spm.c
++++ b/drivers/cpuidle/cpuidle-qcom-spm.c
+@@ -20,6 +20,9 @@
+ #include <linux/firmware/qcom/qcom_scm.h>
+ #include <soc/qcom/spm.h>
+ 
++#include <asm/barrier.h>
++#include <asm/cputype.h>
++#include <asm/irqflags.h>
+ #include <asm/proc-fns.h>
+ #include <asm/suspend.h>
+ 
+@@ -58,12 +61,39 @@ static int qcom_cpu_spc(struct spm_driver_data *drv)
+ 	return ret;
+ }
+ 
++/*
++ * WFI on early Krait cores (MIDR 0x511f04xx, 0x510f06xx) returns at once
++ * unless bit 17 of the power control register (CP15 op1 7, c15, c0, 5) is
++ * clear: do as the vendor kernel and arch/arm/mach-qcom/krait-idle.c, clear
++ * it around WFI with fast interrupts masked.
++ */
++static bool spm_krait_wfi_quirk;
++
++static __cpuidle void spm_krait_wfi(void)
++{
++	u32 pmr;
++
++	local_fiq_disable();
++	asm volatile("mrc p15, 7, %0, c15, c0, 5" : "=r" (pmr));
++	asm volatile("mcr p15, 7, %0, c15, c0, 5" : : "r" (pmr & ~BIT(17)));
++	isb();
++	dsb();
++	wfi();
++	asm volatile("mcr p15, 7, %0, c15, c0, 5" : : "r" (pmr));
++	isb();
++	local_fiq_enable();
++}
++
+ static __cpuidle int spm_enter_idle_state(struct cpuidle_device *dev,
+ 					  struct cpuidle_driver *drv, int idx)
+ {
+ 	struct cpuidle_qcom_spm_data *data = container_of(drv, struct cpuidle_qcom_spm_data,
+ 							  cpuidle_driver);
+ 
++	if (!idx && spm_krait_wfi_quirk) {
++		spm_krait_wfi();
++		return idx;
++	}
+ 	return CPU_PM_CPU_IDLE_ENTER_PARAM(qcom_cpu_spc, idx, data->spm);
+ }
+ 
+@@ -177,8 +207,11 @@ static bool __init qcom_spm_find_any_cpu(void)
+ static int __init qcom_spm_cpuidle_init(void)
+ {
+ 	struct platform_device *pdev;
++	u32 midr = read_cpuid_id() & 0xffffff00;
+ 	int ret;
+ 
++	spm_krait_wfi_quirk = midr == 0x511f0400 || midr == 0x510f0600;
++
+ 	ret = platform_driver_register(&spm_cpuidle_driver);
+ 	if (ret)
+ 		return ret;
+-- 
+2.56.1
+

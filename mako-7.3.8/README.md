@@ -114,3 +114,9 @@ K23 più `0047`–`0050`: lo spegnimento dei core inattivi (power collapse) come
 - `0048`: il driver SPM, appena caricato, programmava 1,3 V su ogni core anche senza regolatore descritto. Ora non tocca la tensione se il nodo non ha un figlio `regulator`. Esporta anche `spm_set_low_power_mode()`.
 - `0049` permette di compilare il driver cpuidle come modulo.
 - `0050` toglie dal device tree del mako i regolatori SAW: senza cpufreq la tensione resta quella del bootloader.
+
+## K25
+
+K24 più `0051` e `0052`: il WFI dei Krait. Sul Nexus 4 un core inattivo esce dal WFI dopo circa 8 µs, senza nessuna interruzione da gestire (tracciato con ftrace), centinaia di migliaia di volte al secondo. Con il solo power collapse il telefono consuma circa 1,4 W in meno: la prova A/B sulla tensione della batteria ha dato 3,913, 3,838 e 3,912 V. Il kernel Android (`msm_arch_idle`) sui Krait con MIDR 0x511f04xx e 0x510f06xx (il nostro è 0x510f06f2) azzera il bit 17 del registro di controllo dell'energia (CP15 op1 7, c15, c0, 5) prima del WFI e lo rimette dopo, con IRQ e FIQ mascherati.
+- `0051` lo fa nel ciclo di riposo del kernel (`arm_pm_idle`, file nuovo `arch/arm/mach-qcom/krait-idle.c`).
+- `0052` lo fa nello stato WFI del driver cpuidle SPM.
