@@ -102,3 +102,7 @@ K20 più `0042` e `0043`. Dopo il primo distacco del cavo la porta USB non ripar
 ## K22
 
 K21 più `0044` e `0045`: il LED di notifica. Nel PM8921 i tre LED a bassa corrente non si accendono in modo manuale: con la corrente impostata e il modo a 0 restano spenti, provato su R99. Android li fa passare sempre dal generatore di impulsi (LPG), con il rosso sul canale 6, il verde sul 5 e il blu sul 4, cioè i modi PWM3, PWM2 e PWM1. Con `0044` il driver `leds-pm8058` legge la nuova proprietà facoltativa `qcom,lpg-channel`: imposta una volta il canale a uscita costante (511/512 su clock a 32 kHz, senza tabella) e mette il LED nel modo PWM corrispondente. La luminosità resta nei bit della corrente. Con `0045` il device tree del mako descrive i tre LED, limitati a 4 mA come in Android (`max-brightness = <2>`, gradini da 2 mA).
+
+## K23
+
+K22 più `0046`. Con K22 il LED restava spento, anche se i registri del LED e del generatore LPG contenevano i valori previsti. La prova è stata fatta su R100, con luce fissa e lampeggio a schermo spento. Con Android originale il LED funziona: l'ha confermato l'autore. Android accende una luce fissa con una tabella di valori (LUT) che gira in loop al 100 %, sul clock a 19,2 MHz diviso per 5 e per 2^3 (circa 1 ms di periodo), e ogni LED ha la sua zona di tabella (16, 32, 48). Con `0046` il driver fa lo stesso invece di saltare la tabella sul clock a 32 kHz.

@@ -1,0 +1,80 @@
+From 8b680a841265816d85abc4da5fae5596cc22fc63 Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Wed, 16 Dec 2026 15:21:18 +0100
+Subject: [PATCH] leds: pm8058: run the PM8921 LED channels from a look-up
+ table
+
+With the look-up table bypassed and the 32 kHz clock, the Nexus 4 LED
+stayed dark although the LED and LPG registers held the intended values.
+The stock kernel lights a steady LED with a looping look-up table at full
+duty on the 19.2 MHz clock (divided by 5 and 2^3, about 1 ms per period),
+each LED in its own table area. Do the same.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/leds/leds-pm8058.c | 38 +++++++++++++++++++++++++++-----------
+ 1 file changed, 27 insertions(+), 11 deletions(-)
+
+diff --git a/drivers/leds/leds-pm8058.c b/drivers/leds/leds-pm8058.c
+index a5cc4b279..9f4aa5020 100644
+--- a/drivers/leds/leds-pm8058.c
++++ b/drivers/leds/leds-pm8058.c
+@@ -22,13 +22,16 @@
+ /*
+  * On the PM8921 the low current LEDs light only through one of the light
+  * pulse generator (LPG) channels 4 to 6, which feed the LED modes PWM1 to
+- * PWM3. The channel is set once to a constant output (look-up table
+- * bypassed, 511 of 512 on a 32 kHz clock) and the brightness stays in the
+- * current bits, as for the other LEDs.
++ * PWM3. The channel is set up once as the stock kernel does for a steady
++ * LED: a looping look-up table at full duty on the 19.2 MHz clock (with the
++ * table bypassed, or on the 32 kHz clock, the LED stays dark). The
++ * brightness stays in the current bits, as for the other LEDs.
+  */
+ #define PM8921_LPG_CTL(n)		(0x13c + (n))
+ #define PM8921_LPG_BANK_SEL		0x143
+ #define PM8921_LPG_BANK_EN		0x144
++#define PM8921_LPG_LUT_CFG0		0x145
++#define PM8921_LPG_LUT_CFG1		0x146
+ #define PM8921_LPG_FIRST_LED_CHANNEL	4
+ #define PM8921_LPG_LAST_LED_CHANNEL	6
+ 
+@@ -101,14 +104,27 @@ static enum led_brightness pm8058_led_get(struct led_classdev *cled)
+ 
+ static int pm8921_led_lpg_init(struct regmap *map, u32 reg, u32 ch)
+ {
+-	/*
+-	 * CTL0: output and PWM on; CTL1: no look-up table; CTL3/4: value 511;
+-	 * CTL4: 32 kHz clock divided by 2; CTL5: 9-bit size
+-	 */
+-	static const u8 ctl[] = { 0x0c, 0x40, 0x00, 0xff, 0xc0, 0x01, 0x00 };
+-	int i, ret;
+-
+-	ret = regmap_write(map, PM8921_LPG_BANK_SEL, ch);
++	/* Table area of the stock kernel: 16 for channel 6, 32 for 5, 48 for 4 */
++	unsigned int lo = 16 * (PM8921_LPG_LAST_LED_CHANNEL + 1 - ch);
++	const u8 ctl[] = {
++		0x0f,		/* output, PWM, ramp generator, start */
++		lo + 1,		/* last table entry */
++		0xc0 | lo,	/* loop, ramp up, first table entry */
++		0x00,
++		0x73,		/* 19.2 MHz, divided by 5 and by 2^3: ~1 ms */
++		0x01,		/* 9-bit values */
++		0x00,
++	};
++	int i, ret = 0;
++
++	/* Two table entries at full duty: 511, bit 8 in bit 7 of CFG1 */
++	for (i = 0; !ret && i < 2; i++) {
++		ret = regmap_write(map, PM8921_LPG_LUT_CFG0, 0xff);
++		if (!ret)
++			ret = regmap_write(map, PM8921_LPG_LUT_CFG1, 0x80 | (lo + i));
++	}
++	if (!ret)
++		ret = regmap_write(map, PM8921_LPG_BANK_SEL, ch);
+ 	for (i = 1; !ret && i < ARRAY_SIZE(ctl); i++)
+ 		ret = regmap_write(map, PM8921_LPG_CTL(i), ctl[i]);
+ 	if (!ret)
+-- 
+2.56.1
+
