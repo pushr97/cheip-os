@@ -139,3 +139,9 @@ K27 più `0056`–`0058`: la vibrazione. Il motore riceve un PWM dal clock di us
 - `0058`: device tree con `clk-pwm` e `pwm-vibrator` (moduli `pwm-clk` e `pwm-vibra`).
 
 Da provare con l'autore presente: L16 alimenta anche l'autofocus delle fotocamere.
+
+## K29
+
+K28 più `0059`, il primo passo verso il CPUFreq: il nodo `krait-cc` nel device tree di APQ8064. Gli HFPLL (PLL9, PLL10, PLL16, PLL17 e PLL12 del GCC) e i mux ausiliari erano già descritti; mancava il controllore che costruisce sopra di loro i clock dei core e della L2.
+
+Il driver è un modulo (`krait-cc`) e all'avvio **non si carica**, quindi nulla cambia. Caricato a mano, stampa la frequenza di ogni core e della L2 e riprogramma gli HFPLL alla stessa frequenza. Non va scaricato. Nessuna tabella OPP e nessuna tensione. Analisi completa in `CPUFREQ-ANALISI-20261216.md` del progetto.

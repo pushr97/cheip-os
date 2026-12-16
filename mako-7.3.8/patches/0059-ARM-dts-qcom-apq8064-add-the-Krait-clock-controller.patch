@@ -1,0 +1,46 @@
+From f086ddbc299ff83d961488071cf7f6762fe70a7c Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Wed, 16 Dec 2026 18:48:48 +0100
+Subject: [PATCH] ARM: dts: qcom: apq8064: add the Krait clock controller
+
+The HFPLLs (GCC PLL9, PLL10, PLL16, PLL17 and PLL12 for the L2) and the
+auxiliary muxes (KPSS ACC and GCC) are already described; add the
+krait-cc node that builds the CPU and L2 clocks on top of them, the
+first step towards CPU frequency scaling. Nothing consumes it yet.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ arch/arm/boot/dts/qcom/qcom-apq8064.dtsi | 17 +++++++++++++++++
+ 1 file changed, 17 insertions(+)
+
+diff --git a/arch/arm/boot/dts/qcom/qcom-apq8064.dtsi b/arch/arm/boot/dts/qcom/qcom-apq8064.dtsi
+index e3a733d34..ed6533c72 100644
+--- a/arch/arm/boot/dts/qcom/qcom-apq8064.dtsi
++++ b/arch/arm/boot/dts/qcom/qcom-apq8064.dtsi
+@@ -193,6 +193,23 @@ cpu-pmu {
+ 		interrupts = <GIC_PPI 10 (GIC_CPU_MASK_SIMPLE(2) | IRQ_TYPE_LEVEL_HIGH)>;
+ 	};
+ 
++	/*
++	 * Krait clock controller: each CPU and the L2 run from their HFPLL
++	 * (GCC PLL9, PLL10, PLL16, PLL17 and PLL12), directly or divided by two,
++	 * or from their auxiliary mux (PLL8 or PXO, in the KPSS ACC and GCC).
++	 * Clock indices: 0-3 the CPUs, 4 the L2.
++	 */
++	kraitcc: clock-controller {
++		compatible = "qcom,krait-cc-v1";
++		clocks = <&gcc PLL9>, <&gcc PLL10>, <&gcc PLL16>, <&gcc PLL17>,
++			 <&gcc PLL12>,
++			 <&acc0>, <&acc1>, <&acc2>, <&acc3>, <&l2cc>;
++		clock-names = "hfpll0", "hfpll1", "hfpll2", "hfpll3", "hfpll_l2",
++			      "acpu0_aux", "acpu1_aux", "acpu2_aux", "acpu3_aux",
++			      "acpu_l2_aux";
++		#clock-cells = <1>;
++	};
++
+ 	clocks {
+ 		cxo_board: cxo_board {
+ 			compatible = "fixed-clock";
+-- 
+2.56.1
+
