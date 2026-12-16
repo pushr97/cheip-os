@@ -120,3 +120,9 @@ K23 più `0047`–`0050`: lo spegnimento dei core inattivi (power collapse) come
 K24 più `0051` e `0052`: il WFI dei Krait. Sul Nexus 4 un core inattivo esce dal WFI dopo circa 8 µs, senza nessuna interruzione da gestire (tracciato con ftrace), centinaia di migliaia di volte al secondo. Con il solo power collapse il telefono consuma circa 1,4 W in meno: la prova A/B sulla tensione della batteria ha dato 3,913, 3,838 e 3,912 V. Il kernel Android (`msm_arch_idle`) sui Krait con MIDR 0x511f04xx e 0x510f06xx (il nostro è 0x510f06f2) azzera il bit 17 del registro di controllo dell'energia (CP15 op1 7, c15, c0, 5) prima del WFI e lo rimette dopo, con IRQ e FIQ mascherati.
 - `0051` lo fa nel ciclo di riposo del kernel (`arm_pm_idle`, file nuovo `arch/arm/mach-qcom/krait-idle.c`).
 - `0052` lo fa nello stato WFI del driver cpuidle SPM.
+
+## K26
+
+K25 più `0053` e `0054`: la corrente della batteria. Il driver di carica misura la tensione sulla resistenza da 10 mΩ con il CCADC, attraverso il canale secondario dell'arbitro ADC, come `pm8xxx-ccadc` di Android. Lo zero e il guadagno si misurano sui riferimenti interni (massa e 25 mV) all'avvio e ogni 10 minuti, senza scrivere i registri di taratura. La corrente compare in `current_now` di `pm8921-battery`, positiva in carica.
+
+Con la resistenza interna della cella nel device tree (182 mΩ della cella più 37 mΩ dei contatti, dati di Android), la percentuale toglie la caduta di tensione dovuta alla corrente prima di leggere la tabella OCV: in carica non risulta più gonfiata.

@@ -1,0 +1,30 @@
+From f170e471ae679f6668f3683559b4e79ea62eceec Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Wed, 16 Dec 2026 17:27:29 +0100
+Subject: [PATCH 54/54] ARM: dts: qcom: apq8064-mako: battery internal
+ resistance
+
+The vendor fuel gauge data for the LG 2100 mAh cell: default_rbatt_mohm
+182 plus rconn_mohm 37.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ arch/arm/boot/dts/qcom/qcom-apq8064-lg-nexus4-mako.dts | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/arch/arm/boot/dts/qcom/qcom-apq8064-lg-nexus4-mako.dts b/arch/arm/boot/dts/qcom/qcom-apq8064-lg-nexus4-mako.dts
+index f99b56964..8d93318af 100644
+--- a/arch/arm/boot/dts/qcom/qcom-apq8064-lg-nexus4-mako.dts
++++ b/arch/arm/boot/dts/qcom/qcom-apq8064-lg-nexus4-mako.dts
+@@ -32,6 +32,8 @@ battery_cell: battery-cell {
+ 		charge-full-design-microamp-hours = <2100000>;
+ 		constant-charge-current-max-microamp = <900000>;
+ 		charge-term-current-microamp = <100000>;
++		/* vendor default_rbatt_mohm 182 plus rconn_mohm 37 */
++		factory-internal-resistance-micro-ohms = <219000>;
+ 		operating-range-celsius = <0 45>;
+ 		ocv-capacity-celsius = <0 25 40>;
+ 		ocv-capacity-table-0 = <4325000 100>, <4252000 95>, <4190000 90>, <4132000 85>,
+-- 
+2.56.1
+

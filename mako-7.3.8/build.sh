@@ -11,7 +11,7 @@ STAGE=$ROOT/.k1-work/stage
 ART=$ROOT/k1-artifacts
 TAG=v7.3.8
 COMMIT=5c986616994475d0e5f56f22dfddd2fadcd2c07b
-REV=K25
+REV=K26
 mkdir -p "$ART" "$OUT" "$STAGE" "$ROOT/.ccache-k1"
 exec > >(tee "$ART/build.log") 2>&1
 
@@ -100,6 +100,7 @@ grep -F 'USB input limit %d -> %d mA' "$ROOT/.k1-work/vmlinux-strings.txt"
 grep -F 'extcon allocation' "$ROOT/.k1-work/vmlinux-strings.txt"
 grep -F 'lit through LPG channel %u' "$ROOT/.k1-work/vmlinux-strings.txt"
 grep -F 'Krait: WFI with bit 17 of the power control register cleared' "$ROOT/.k1-work/vmlinux-strings.txt"
+grep -F 'CCADC: offset %d counts, 25 mV reference read as %d uV' "$ROOT/.k1-work/vmlinux-strings.txt"
 "$OUT/scripts/dtc/dtc" -I dtb -O dts -q "$OUT/arch/arm/boot/dts/qcom/qcom-apq8064-lg-nexus4-mako.dtb" > "$ROOT/.k1-work/mako-dtb.dts"
 grep -F 'extcon = <' "$ROOT/.k1-work/mako-dtb.dts"
 grep -F 'qcom,lpg-channel' "$ROOT/.k1-work/mako-dtb.dts"

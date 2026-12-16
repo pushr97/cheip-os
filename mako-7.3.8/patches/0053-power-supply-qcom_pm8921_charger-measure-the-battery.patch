@@ -1,0 +1,288 @@
+From f4a0f62a1f7582c67bf3925b62a8f2980c2239d9 Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Wed, 16 Dec 2026 17:27:28 +0100
+Subject: [PATCH 53/54] power: supply: qcom_pm8921_charger: measure the battery
+ current (CCADC)
+
+Read the voltage across the battery's 10 mOhm sense resistor with the
+coulomb counter ADC, through the secondary channel of the ADC arbiter, as
+the vendor pm8xxx-ccadc driver does. Offset and gain are measured against
+the CCADC's internal ground and 25 mV references at probe and every ten
+minutes, and kept in the driver: the vendor's trim registers are left
+alone. Report the result as CURRENT_NOW (positive while charging).
+
+With the current known and the cell's internal resistance given in
+"monitored-battery", the capacity estimate takes the IR drop out of the
+voltage before reading the open circuit voltage table: until now a
+charging phone read some 50 % too high a minute after plugging in.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/power/supply/qcom_pm8921_charger.c | 179 ++++++++++++++++++++-
+ 1 file changed, 178 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/power/supply/qcom_pm8921_charger.c b/drivers/power/supply/qcom_pm8921_charger.c
+index d32af7f46..58536b3af 100644
+--- a/drivers/power/supply/qcom_pm8921_charger.c
++++ b/drivers/power/supply/qcom_pm8921_charger.c
+@@ -17,6 +17,14 @@
+  * 1100 mA, the stock Nexus 4 limit for wall chargers) once it knows that
+  * no USB host is at the other end of the cable.
+  *
++ * The battery current is measured with the coulomb counter ADC (CCADC)
++ * across the 10 mOhm sense resistor, through the ADC arbiter's secondary
++ * channel, as the vendor pm8xxx-ccadc driver does but without touching its
++ * trim registers: offset and gain are measured against the internal ground
++ * and 25 mV references and kept in the driver. With the cell's internal
++ * resistance from "monitored-battery", the capacity estimate then reads the
++ * open circuit voltage table at the voltage less the IR drop.
++ *
+  * The USB input is also reported through extcon. The USB controller powers
+  * its PHY down when the cable goes away, and a powered down PHY cannot see
+  * the cable come back, so the controller has to learn about it from here.
+@@ -25,12 +33,15 @@
+  */
+ 
+ #include <linux/bitfield.h>
++#include <linux/delay.h>
+ #include <linux/devm-helpers.h>
+ #include <linux/extcon-provider.h>
+ #include <linux/iio/consumer.h>
+ #include <linux/interrupt.h>
+ #include <linux/kernel.h>
++#include <linux/math64.h>
+ #include <linux/module.h>
++#include <linux/mutex.h>
+ #include <linux/mod_devicetable.h>
+ #include <linux/platform_device.h>
+ #include <linux/power_supply.h>
+@@ -154,6 +165,33 @@ static const char * const pm8921_chg_irq_names[IRQ_COUNT] = {
+ 	[IRQ_BATTTEMP_COLD]	= "batttemp-cold",
+ };
+ 
++/* ADC arbiter, secondary channel, routed to the CCADC (vendor pm8xxx-ccadc) */
++#define ADC_ARB_SECP_CNTRL	0x190
++#define ADC_ARB_SECP_ANA_PARAM	0x192
++#define ADC_ARB_SECP_DIG_PARAM	0x193
++#define ADC_ARB_SECP_RSV	0x194
++#define ADC_ARB_SECP_DATA1	0x195
++#define ADC_ARB_SECP_DATA0	0x196
++#define SECP_START_CONV		BIT(7)
++#define SECP_EOC		BIT(6)
++#define SECP_SEL_CCADC		BIT(1)
++#define SECP_EN_ARB		BIT(0)
++#define CCADC_CALIB_DIG		0xe3	/* decimation 4k */
++#define CCADC_CALIB_RSV_GND	0x40
++#define CCADC_CALIB_RSV_25MV	0x80
++#define CCADC_CALIB_ANA		0x1b
++#define CCADC_IBAT_DIG		0xa3
++#define CCADC_IBAT_RSV		0x10	/* the sense resistor */
++#define CCADC_IBAT_ANA		0x1a
++#define CCADC_SAMPLES		16
++#define CCADC_UV_PER_LSB_N	542535	/* 5.42535 uV per count */
++#define CCADC_UV_PER_LSB_D	100000
++#define CCADC_GAIN_REF_UV	25000
++#define CCADC_GAIN_MIN_UV	20000
++#define CCADC_GAIN_MAX_UV	30000
++#define CCADC_RSENSE_MOHM	10	/* Nexus 4 and other APQ8064 boards */
++#define CCADC_CALIB_MS		(10 * 60 * 1000)
++
+ static const unsigned int pm8921_chg_extcon_cable[] = {
+ 	EXTCON_USB,
+ 	EXTCON_NONE,
+@@ -181,6 +219,11 @@ struct pm8921_chg {
+ 	int fsm_state;		/* last state logged, -1 before the first */
+ 	int fail_clears;	/* failed cycles restarted on this connection */
+ 	struct delayed_work poll;
++	struct delayed_work ccadc_calib;
++	struct mutex ccadc_lock;	/* the arbiter channel and the values */
++	int ccadc_offset;		/* counts at 0 V */
++	int ccadc_gain_uv;		/* the 25 mV reference as read */
++	bool ccadc_ok;
+ };
+ 
+ static bool pm8921_chg_irq_state(struct pm8921_chg *chg, enum pm8921_chg_irq i)
+@@ -646,17 +689,137 @@ static int pm8921_chg_usb_writeable(struct power_supply *psy,
+ 	return psp == POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT;
+ }
+ 
++/* One conversion on the arbiter's secondary channel, with ccadc_lock held */
++static int pm8921_ccadc_conv(struct pm8921_chg *chg, u8 dig, u8 rsv, u8 ana, int *raw)
++{
++	unsigned int cntrl, lsb, msb;
++	int i, ret;
++
++	/* the arbiter to the CCADC, enabled: the vendor driver writes it twice */
++	for (i = 0; i < 2; i++) {
++		ret = regmap_update_bits(chg->regmap, ADC_ARB_SECP_CNTRL,
++					 SECP_SEL_CCADC | SECP_EN_ARB,
++					 SECP_SEL_CCADC | SECP_EN_ARB);
++		if (ret)
++			return ret;
++	}
++	ret = regmap_write(chg->regmap, ADC_ARB_SECP_DIG_PARAM, dig);
++	if (!ret)
++		ret = regmap_write(chg->regmap, ADC_ARB_SECP_RSV, rsv);
++	if (!ret)
++		ret = regmap_write(chg->regmap, ADC_ARB_SECP_ANA_PARAM, ana);
++	if (!ret)
++		ret = regmap_update_bits(chg->regmap, ADC_ARB_SECP_CNTRL,
++					 SECP_START_CONV, SECP_START_CONV);
++	if (ret)
++		return ret;
++	for (i = 0; i < 10; i++) {
++		ret = regmap_read(chg->regmap, ADC_ARB_SECP_CNTRL, &cntrl);
++		if (ret)
++			return ret;
++		if ((cntrl & (SECP_START_CONV | SECP_EOC)) == SECP_EOC)
++			break;
++		msleep(20);
++	}
++	if (i == 10)
++		return -ETIMEDOUT;
++	ret = regmap_read(chg->regmap, ADC_ARB_SECP_DATA0, &lsb);
++	if (!ret)
++		ret = regmap_read(chg->regmap, ADC_ARB_SECP_DATA1, &msb);
++	if (ret)
++		return ret;
++	*raw = (msb & 0xff) << 8 | (lsb & 0xff);
++	return 0;
++}
++
++static int pm8921_ccadc_average(struct pm8921_chg *chg, u8 rsv, int *avg)
++{
++	int i, raw, sum = 0, ret;
++
++	for (i = 0; i < CCADC_SAMPLES; i++) {
++		ret = pm8921_ccadc_conv(chg, CCADC_CALIB_DIG, rsv, CCADC_CALIB_ANA, &raw);
++		if (ret)
++			return ret;
++		sum += raw;
++	}
++	*avg = sum / CCADC_SAMPLES;
++	return 0;
++}
++
++static void pm8921_ccadc_calibrate(struct work_struct *work)
++{
++	struct pm8921_chg *chg = container_of(work, struct pm8921_chg, ccadc_calib.work);
++	unsigned int cntrl;
++	int offset, ref, gain_uv, ret;
++
++	mutex_lock(&chg->ccadc_lock);
++	ret = regmap_read(chg->regmap, ADC_ARB_SECP_CNTRL, &cntrl);
++	if (ret)
++		goto out;
++	ret = pm8921_ccadc_average(chg, CCADC_CALIB_RSV_GND, &offset);
++	if (!ret)
++		ret = pm8921_ccadc_average(chg, CCADC_CALIB_RSV_25MV, &ref);
++	regmap_write(chg->regmap, ADC_ARB_SECP_CNTRL, cntrl);
++	if (ret)
++		goto out;
++	gain_uv = div_s64((s64)(ref - offset) * CCADC_UV_PER_LSB_N, CCADC_UV_PER_LSB_D);
++	if (gain_uv < CCADC_GAIN_MIN_UV || gain_uv > CCADC_GAIN_MAX_UV) {
++		ret = -ERANGE;
++		goto out;
++	}
++	if (!chg->ccadc_ok)
++		dev_info(chg->dev, "CCADC: offset %d counts, 25 mV reference read as %d uV\n",
++			 offset, gain_uv);
++	chg->ccadc_offset = offset;
++	chg->ccadc_gain_uv = gain_uv;
++	chg->ccadc_ok = true;
++out:
++	mutex_unlock(&chg->ccadc_lock);
++	if (ret)
++		dev_warn(chg->dev, "CCADC calibration failed: %d\n", ret);
++	schedule_delayed_work(&chg->ccadc_calib, msecs_to_jiffies(CCADC_CALIB_MS));
++}
++
++/* Battery current in uA, positive while charging */
++static int pm8921_chg_read_ibat(struct pm8921_chg *chg, int *ua)
++{
++	unsigned int cntrl;
++	int raw, ret;
++	s64 uv;
++
++	mutex_lock(&chg->ccadc_lock);
++	if (!chg->ccadc_ok) {
++		ret = -ENODATA;
++		goto out;
++	}
++	ret = regmap_read(chg->regmap, ADC_ARB_SECP_CNTRL, &cntrl);
++	if (ret)
++		goto out;
++	ret = pm8921_ccadc_conv(chg, CCADC_IBAT_DIG, CCADC_IBAT_RSV, CCADC_IBAT_ANA, &raw);
++	regmap_write(chg->regmap, ADC_ARB_SECP_CNTRL, cntrl);
++	if (ret)
++		goto out;
++	uv = div_s64((s64)(raw - chg->ccadc_offset) * CCADC_UV_PER_LSB_N, CCADC_UV_PER_LSB_D);
++	uv = div_s64(uv * CCADC_GAIN_REF_UV, chg->ccadc_gain_uv);
++	*ua = div_s64(uv * 1000, CCADC_RSENSE_MOHM);
++out:
++	mutex_unlock(&chg->ccadc_lock);
++	return ret;
++}
++
+ static int pm8921_chg_bat_get(struct power_supply *psy,
+ 			      enum power_supply_property psp,
+ 			      union power_supply_propval *val)
+ {
+ 	struct pm8921_chg *chg = power_supply_get_drvdata(psy);
+-	int uv, mc, ret;
++	int uv, mc, ua, ret;
+ 
+ 	switch (psp) {
+ 	case POWER_SUPPLY_PROP_STATUS:
+ 		val->intval = pm8921_chg_status(chg);
+ 		return 0;
++	case POWER_SUPPLY_PROP_CURRENT_NOW:
++		return pm8921_chg_read_ibat(chg, &val->intval);
+ 	case POWER_SUPPLY_PROP_HEALTH:
+ 		val->intval = pm8921_chg_health(chg);
+ 		return 0;
+@@ -685,6 +848,11 @@ static int pm8921_chg_bat_get(struct power_supply *psy,
+ 		ret = iio_read_channel_processed(chg->vbat, &uv);
+ 		if (ret)
+ 			return ret;
++		/* the IR drop out, when the current and the resistance are known */
++		if (chg->info->factory_internal_resistance_uohm > 0 &&
++		    !pm8921_chg_read_ibat(chg, &ua))
++			uv -= div_s64((s64)ua * chg->info->factory_internal_resistance_uohm,
++				      1000000);
+ 		if (pm8921_chg_read_temp(chg, &mc))
+ 			mc = 25000;
+ 		val->intval = clamp(power_supply_batinfo_ocv2cap(chg->info, uv,
+@@ -709,6 +877,7 @@ static const enum power_supply_property pm8921_chg_usb_props[] = {
+ };
+ 
+ static const enum power_supply_property pm8921_chg_bat_props[] = {
++	POWER_SUPPLY_PROP_CURRENT_NOW,
+ 	POWER_SUPPLY_PROP_STATUS,
+ 	POWER_SUPPLY_PROP_HEALTH,
+ 	POWER_SUPPLY_PROP_PRESENT,
+@@ -820,6 +989,12 @@ static int pm8921_chg_probe(struct platform_device *pdev)
+ 
+ 	/* Before the interrupts, whose handlers queue it */
+ 	ret = devm_delayed_work_autocancel(dev, &chg->poll, pm8921_chg_poll);
++	if (ret)
++		return ret;
++	ret = devm_mutex_init(dev, &chg->ccadc_lock);
++	if (ret)
++		return ret;
++	ret = devm_delayed_work_autocancel(dev, &chg->ccadc_calib, pm8921_ccadc_calibrate);
+ 	if (ret)
+ 		return ret;
+ 
+@@ -871,6 +1046,8 @@ static int pm8921_chg_probe(struct platform_device *pdev)
+ 			      pm8921_chg_irq_state(chg, IRQ_USBIN_VALID));
+ 
+ 	schedule_delayed_work(&chg->poll, msecs_to_jiffies(CHG_POLL_MS));
++	/* Away from the boot rush: 32 conversions, up to a second */
++	schedule_delayed_work(&chg->ccadc_calib, msecs_to_jiffies(5000));
+ 
+ 	return 0;
+ }
+-- 
+2.56.1
+
