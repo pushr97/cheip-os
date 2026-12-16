@@ -98,3 +98,7 @@ K19 più `0041`: il limite di corrente in ingresso dalla USB diventa leggibile e
 ## K21
 
 K20 più `0042` e `0043`. Dopo il primo distacco del cavo la porta USB non ripartiva più: il gadget restava "not attached" fino al riavvio, qualunque cosa si collegasse. Il motivo: quando manca VBUS, il controller ChipIdea fa spegnere il PHY alla sua parte MSM, e un PHY spento non può accorgersi del cavo che torna. Con `0042` il driver di carica pubblica lo stato della linea USBIN_VALID come extcon (EXTCON_USB), come fa il caricatore smbb delle schede msm8974. Con `0043` il device tree del mako collega il controller USB a quell'extcon. Così il controller prende lo stato del cavo dal PMIC invece che dal PHY. La build controlla anche che il DTB compilato contenga `extcon`.
+
+## K22
+
+K21 più `0044` e `0045`: il LED di notifica. Nel PM8921 i tre LED a bassa corrente non si accendono in modo manuale: con la corrente impostata e il modo a 0 restano spenti, provato su R99. Android li fa passare sempre dal generatore di impulsi (LPG), con il rosso sul canale 6, il verde sul 5 e il blu sul 4, cioè i modi PWM3, PWM2 e PWM1. Con `0044` il driver `leds-pm8058` legge la nuova proprietà facoltativa `qcom,lpg-channel`: imposta una volta il canale a uscita costante (511/512 su clock a 32 kHz, senza tabella) e mette il LED nel modo PWM corrispondente. La luminosità resta nei bit della corrente. Con `0045` il device tree del mako descrive i tre LED, limitati a 4 mA come in Android (`max-brightness = <2>`, gradini da 2 mA).
