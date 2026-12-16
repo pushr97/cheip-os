@@ -1,0 +1,132 @@
+From e0b2e1e642814648c33fa79b7b8a2b9c14f3e8e0 Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Wed, 16 Dec 2026 21:47:46 +0100
+Subject: [PATCH] clk: qcom: add a read-only Krait clock mux dump module
+
+krait-cc and the vendor kernel disagree on which secondary mux input is
+the auxiliary clock and which is QSB: since commit 8e456411abcb ("clk:
+qcom: krait-cc: fix wrong parent order for secondary mux") krait-cc maps
+QSB to input 2, while the vendor APQ8064 code programs the auxiliary mux
+to PLL8 and then selects input 2 to run the CPUs at 384 MHz. Before
+reprogramming anything, print the L2 and CPU mux registers as the boot
+loader left them, each CPU's read on that CPU.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/clk/qcom/Kconfig          |  9 ++++
+ drivers/clk/qcom/Makefile         |  1 +
+ drivers/clk/qcom/krait-mux-dump.c | 73 +++++++++++++++++++++++++++++++
+ 3 files changed, 83 insertions(+)
+ create mode 100644 drivers/clk/qcom/krait-mux-dump.c
+
+diff --git a/drivers/clk/qcom/Kconfig b/drivers/clk/qcom/Kconfig
+index 283cca5ac..cd6c6ac37 100644
+--- a/drivers/clk/qcom/Kconfig
++++ b/drivers/clk/qcom/Kconfig
+@@ -2024,6 +2024,15 @@ config KPSS_XCC
+ 	  if you want to support CPU frequency scaling on devices such
+ 	  as MSM8960, APQ8064, etc.
+ 
++config QCOM_KRAIT_MUX_DUMP
++	tristate "Krait clock mux register dump (debug)"
++	depends on ARM
++	select KRAIT_L2_ACCESSORS
++	help
++	  Debug module that prints, once when loaded, the Krait L2 and
++	  per-CPU clock mux registers as the boot loader left them. It
++	  only reads them. Say M only for bring-up of a new board.
++
+ config KRAITCC
+ 	tristate "Krait Clock Controller"
+ 	depends on ARM
+diff --git a/drivers/clk/qcom/Makefile b/drivers/clk/qcom/Makefile
+index daf25d583..6425514d0 100644
+--- a/drivers/clk/qcom/Makefile
++++ b/drivers/clk/qcom/Makefile
+@@ -221,3 +221,4 @@ obj-$(CONFIG_SPMI_PMIC_CLKDIV) += clk-spmi-pmic-div.o
+ obj-$(CONFIG_KPSS_XCC) += kpss-xcc.o
+ obj-$(CONFIG_QCOM_HFPLL) += hfpll.o
+ obj-$(CONFIG_KRAITCC) += krait-cc.o
++obj-$(CONFIG_QCOM_KRAIT_MUX_DUMP) += krait-mux-dump.o
+diff --git a/drivers/clk/qcom/krait-mux-dump.c b/drivers/clk/qcom/krait-mux-dump.c
+new file mode 100644
+index 000000000..04a624dcc
+--- /dev/null
++++ b/drivers/clk/qcom/krait-mux-dump.c
+@@ -0,0 +1,73 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Prints, once when loaded, the Krait clock mux registers as the boot loader
++ * left them: the L2's (L2CPMR, 0x500) and each CPU's (CPMR, 0x4501 + 0x1000 *
++ * cpu), read through the L2 indirect interface, each CPU's on that CPU. The
++ * fields: primary mux (bits 1:0; 0 secondary mux, 1 HFPLL, 2 HFPLL/2),
++ * secondary mux (bits 3:2), SECCLKAGD (bit 4), HFPLL/2 divider (bits 7:6) and
++ * the low power copies of the two muxes (bits 9:8 and 11:10). Read-only: for
++ * working out which source feeds the L2 and the CPUs before anything is
++ * reprogrammed (krait-cc and the vendor kernel disagree on what the secondary
++ * mux inputs are).
++ */
++#include <linux/cpu.h>
++#include <linux/module.h>
++#include <linux/printk.h>
++#include <linux/smp.h>
++#include <asm/krait-l2-accessors.h>
++
++struct krait_mux_read {
++	u32 addr;
++	u32 val;
++};
++
++static void krait_mux_read_local(void *data)
++{
++	struct krait_mux_read *r = data;
++
++	r->val = krait_get_l2_indirect_reg(r->addr);
++}
++
++static void krait_mux_print(const char *name, int cpu, const struct krait_mux_read *r)
++{
++	u32 v = r->val;
++
++	pr_info("krait-mux: %s read on cpu%d [0x%04x] = 0x%08x: pri %u sec %u secclkagd %u div2 %u lpl pri %u sec %u\n",
++		name, cpu, r->addr, v, v & 3, (v >> 2) & 3, (v >> 4) & 1,
++		(v >> 6) & 3, (v >> 8) & 3, (v >> 10) & 3);
++}
++
++static int __init krait_mux_dump_init(void)
++{
++	struct krait_mux_read r;
++	char name[8];
++	int cpu, ret;
++
++	cpus_read_lock();
++	for_each_online_cpu(cpu) {
++		r.addr = 0x4501 + 0x1000 * cpu;
++		ret = smp_call_function_single(cpu, krait_mux_read_local, &r, 1);
++		if (ret) {
++			pr_err("krait-mux: cpu%d unreachable: %d\n", cpu, ret);
++			continue;
++		}
++		snprintf(name, sizeof(name), "cpu%d", cpu);
++		krait_mux_print(name, cpu, &r);
++	}
++	r.addr = 0x0500;
++	cpu = get_cpu();
++	krait_mux_read_local(&r);
++	put_cpu();
++	cpus_read_unlock();
++	krait_mux_print("l2", cpu, &r);
++	return 0;
++}
++module_init(krait_mux_dump_init);
++
++static void __exit krait_mux_dump_exit(void)
++{
++}
++module_exit(krait_mux_dump_exit);
++
++MODULE_DESCRIPTION("Read-only dump of the Krait clock mux registers");
++MODULE_LICENSE("GPL");
+-- 
+2.56.1
+

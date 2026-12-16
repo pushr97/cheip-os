@@ -155,3 +155,7 @@ K29 più `0060`–`0061`: alimentazione del LED di notifica. I driver dei LED de
 ## K31
 
 K30 più `0062`: periodo del PWM della vibrazione corretto. `clk-pwm` chiede al clock `DIV_ROUND_UP(10^9, periodo)` Hz: con 34584 ns sono 28916 Hz, più dei 28915 Hz della voce nella tabella dei clock GP, quindi la ricerca passava alla voce seguente (9,6 MHz, senza contatore M/N) e l'impostazione del duty cycle falliva. Con 34585 ns chiede esattamente 28915 Hz. K28–K30 avevano quindi una vibrazione che non poteva partire.
+
+## K32
+
+K31 più `0063`: `krait-mux-dump`, un modulo di sola lettura che stampa i registri dei mux dei clock della L2 e dei quattro core, ognuno letto sul proprio core, così come li lascia il bootloader. Serve a capire da quale sorgente girano davvero L2 e core prima di riprogrammare qualcosa. `krait-cc` mainline (dalla correzione 8e456411abcb del 2022) e il codice Android di APQ8064 non sono d'accordo su quale ingresso del mux secondario sia l'AUX (PLL8) e quale il bus QSB. Il 13/12 il DTB con `krait-cc` (R58) si era bloccato all'avvio.

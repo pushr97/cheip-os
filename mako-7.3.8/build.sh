@@ -11,7 +11,7 @@ STAGE=$ROOT/.k1-work/stage
 ART=$ROOT/k1-artifacts
 TAG=v7.3.8
 COMMIT=5c986616994475d0e5f56f22dfddd2fadcd2c07b
-REV=K31
+REV=K32
 mkdir -p "$ART" "$OUT" "$STAGE" "$ROOT/.ccache-k1"
 exec > >(tee "$ART/build.log") 2>&1
 
@@ -57,7 +57,7 @@ cp "$HERE/R23-original.config" "$OUT/.config"
     --enable WATCHDOG_SYSFS \
     --module QCOM_SPM --module ARM_QCOM_SPM_CPUIDLE \
     --module PWM_CLK --module INPUT_PWM_VIBRA \
-    --module KRAITCC
+    --module KRAITCC --module QCOM_KRAIT_MUX_DUMP
 make -C "$SRC" O="$OUT" CC="ccache clang" olddefconfig
 cp "$OUT/.config" "$ART/resolved.config"
 python3 "$SRC/scripts/diffconfig" "$HERE/R23-original.config" "$OUT/.config" | tee "$ART/config-diff.txt"
@@ -114,7 +114,7 @@ grep -F 'qcom,krait-cc-v1' "$ROOT/.k1-work/mako-dtb.dts"
 grep -F 'qcom,led-source' "$ROOT/.k1-work/mako-dtb.dts"
 make -C "$SRC" O="$OUT" CC="ccache clang" INSTALL_MOD_PATH="$STAGE" INSTALL_MOD_STRIP=1 modules_install
 find "$STAGE/lib/modules" -maxdepth 2 -type l \( -name build -o -name source \) -delete
-for mod in libcomposite usb_f_acm u_serial panel-mako mako-backlight evdev overlay spm cpuidle-qcom-spm pwm-clk pwm-vibra krait-cc; do
+for mod in libcomposite usb_f_acm u_serial panel-mako mako-backlight evdev overlay spm cpuidle-qcom-spm pwm-clk pwm-vibra krait-cc krait-mux-dump; do
     find "$STAGE" -type f \( -name "$mod.ko" -o -name "$mod.ko.zst" -o -name "$mod.ko.xz" -o -name "$mod.ko.gz" \) | tee "$ART/$mod-path.txt"
     test -s "$ART/$mod-path.txt"
 done
