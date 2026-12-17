@@ -166,3 +166,7 @@ K32 più `0064`–`0066`, preparazione del CPUFreq:
 - `0064`: `clk_rcg_get_duty_cycle()` non legge più un registro MD che non esiste (RCG senza contatore M/N): correzione di K28.
 - `0065`: `krait-cc`, l'ingresso 0 del mux secondario è il QSB e il 2 l'AUX, come in Android. Misurato sul Nexus 4 con `krait_mux_dump`: CPU1–3 sull'ingresso 0, con l'AUX su PXO a 27 MHz, girano a 532 MHz. La mappa mainline (dalla 8e456411abcb del 2022) era al contrario.
 - `0066`: i regolatori SAW di APQ8064 partono da 1,15 V (la tensione dei core secondari all'avvio e dopo il power collapse), non da 1,3 V.
+
+## K34
+
+K33 più `0067`: la GPU sale fino a 320 MHz, prima si fermava a 200. I 450 MHz del DT di APQ8064 vengono da PLL15, che qui non gira, e sono comunque il livello dell'APQ8064AB. Android sul Nexus 4 usa 400, 320, 200, 128 e 27 MHz. Sopra i 325 MHz il codice dei clock di Android chiede vdd_dig "high" (1,15 V), che qui nessuno vota: per ora il massimo è 320 MHz.

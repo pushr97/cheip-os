@@ -11,7 +11,7 @@ STAGE=$ROOT/.k1-work/stage
 ART=$ROOT/k1-artifacts
 TAG=v7.3.8
 COMMIT=5c986616994475d0e5f56f22dfddd2fadcd2c07b
-REV=K33
+REV=K34
 mkdir -p "$ART" "$OUT" "$STAGE" "$ROOT/.ccache-k1"
 exec > >(tee "$ART/build.log") 2>&1
 
@@ -112,6 +112,7 @@ grep -F 'pwm-vibrator' "$ROOT/.k1-work/mako-dtb.dts"
 grep -F 'pwms = <0x' "$ROOT/.k1-work/mako-dtb.dts" | grep -F ' 0x00 0x8719>'  # K31: periodo 34585 ns
 grep -F 'qcom,krait-cc-v1' "$ROOT/.k1-work/mako-dtb.dts"
 grep -F 'qcom,led-source' "$ROOT/.k1-work/mako-dtb.dts"
+grep -F 'opp-320000000' "$ROOT/.k1-work/mako-dtb.dts"
 make -C "$SRC" O="$OUT" CC="ccache clang" INSTALL_MOD_PATH="$STAGE" INSTALL_MOD_STRIP=1 modules_install
 find "$STAGE/lib/modules" -maxdepth 2 -type l \( -name build -o -name source \) -delete
 for mod in libcomposite usb_f_acm u_serial panel-mako mako-backlight evdev overlay spm cpuidle-qcom-spm pwm-clk pwm-vibra krait-cc krait-mux-dump; do

@@ -1,0 +1,52 @@
+From 1d76df4b90e205c97f54beaf4cfae5ee98b3d747 Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Thu, 17 Dec 2026 02:11:49 +0100
+Subject: [PATCH] ARM: dts: qcom: apq8064-mako: GPU levels up to 320 MHz
+
+The GPU ran at 200 MHz at most: 450 MHz comes from PLL15, which is not
+running here, and is the APQ8064AB level anyway. The stock Nexus 4 kernel
+runs this APQ8064 at 400, 320, 200, 128 and 27 MHz, all from PLL2, PLL8
+and PXO. Its clock code wants vdd_dig HIGH above 325 MHz and nothing
+votes vdd_dig here, so add 320 and 128 MHz and stop there.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../dts/qcom/qcom-apq8064-lg-nexus4-mako.dts     | 16 +++++++++++++++-
+ 1 file changed, 15 insertions(+), 1 deletion(-)
+
+diff --git a/arch/arm/boot/dts/qcom/qcom-apq8064-lg-nexus4-mako.dts b/arch/arm/boot/dts/qcom/qcom-apq8064-lg-nexus4-mako.dts
+index dafb860ba..645e871fc 100644
+--- a/arch/arm/boot/dts/qcom/qcom-apq8064-lg-nexus4-mako.dts
++++ b/arch/arm/boot/dts/qcom/qcom-apq8064-lg-nexus4-mako.dts
+@@ -534,13 +534,27 @@ &gpu {
+ 	compatible = "qcom,adreno-320.1", "qcom,adreno";
+ };
+ 
+-/* GPU: a 450 MHz (PLL15) gfx3d resta "stuck at off"; 200 MHz (PLL2) funziona (R38) */
++/*
++ * GPU levels. 450 MHz comes from PLL15, which stays "stuck at off" here (R38),
++ * and is the APQ8064AB level anyway: the Nexus 4 stock kernel
++ * (board-mako-gpu.c) runs this APQ8064 at 400, 320, 200, 128 and 27 MHz. The
++ * vendor clock code wants vdd_dig HIGH (1.15 V) above 325 MHz and nothing
++ * votes vdd_dig here, so stop at 320 MHz (vdd_dig NOMINAL, PLL2 * 2/5).
++ */
+ &gpu_opp_table {
+ 	/delete-node/ opp-450000000;
+ 
++	opp-320000000 {
++		opp-hz = /bits/ 64 <320000000>;
++	};
++
+ 	opp-200000000 {
+ 		opp-hz = /bits/ 64 <200000000>;
+ 	};
++
++	opp-128000000 {
++		opp-hz = /bits/ 64 <128000000>;
++	};
+ };
+ 
+ /* Touchscreen Synaptics PLG137 (RMI4 F11) su GSBI3 */
+-- 
+2.56.1
+
