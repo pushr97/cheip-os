@@ -1,0 +1,66 @@
+From 3a2e5723ea49614732306b06f98788acb1bdd8dc Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Thu, 17 Dec 2026 02:43:21 +0100
+Subject: [PATCH 68/69] clk: qcom: krait-mux-dump: also print PMR, AVSCSR and
+ AVSDSCR
+
+On a Nexus 4, CPU0 runs at about 69% of its HFPLL rate once standalone
+power collapse is in use, while CPUs 1-3 do not slow down and CPU0 is at
+full speed without SPC. The vendor kernel saves the Krait AVS control
+and delay synthesizer registers, clears AVSCSR before each standalone
+power collapse and restores both afterwards; mainline does not. Print
+them, read on each CPU, with the power control register.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/clk/qcom/krait-mux-dump.c | 13 ++++++++++---
+ 1 file changed, 10 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/clk/qcom/krait-mux-dump.c b/drivers/clk/qcom/krait-mux-dump.c
+index 04a624dcc..2f6335c35 100644
+--- a/drivers/clk/qcom/krait-mux-dump.c
++++ b/drivers/clk/qcom/krait-mux-dump.c
+@@ -8,7 +8,10 @@
+  * the low power copies of the two muxes (bits 9:8 and 11:10). Read-only: for
+  * working out which source feeds the L2 and the CPUs before anything is
+  * reprogrammed (krait-cc and the vendor kernel disagree on what the secondary
+- * mux inputs are).
++ * mux inputs are). Also prints, read on each CPU, the Krait power control
++ * register (PMR) and the AVS control and delay synthesizer registers
++ * (AVSCSR, AVSDSCR), which the vendor kernel saves, clears and restores
++ * around every standalone power collapse.
+  */
+ #include <linux/cpu.h>
+ #include <linux/module.h>
+@@ -19,6 +22,7 @@
+ struct krait_mux_read {
+ 	u32 addr;
+ 	u32 val;
++	u32 pmr, avscsr, avsdscr;
+ };
+ 
+ static void krait_mux_read_local(void *data)
+@@ -26,15 +30,18 @@ static void krait_mux_read_local(void *data)
+ 	struct krait_mux_read *r = data;
+ 
+ 	r->val = krait_get_l2_indirect_reg(r->addr);
++	asm volatile("mrc p15, 7, %0, c15, c0, 5" : "=r" (r->pmr));
++	asm volatile("mrc p15, 7, %0, c15, c1, 7" : "=r" (r->avscsr));
++	asm volatile("mrc p15, 7, %0, c15, c0, 6" : "=r" (r->avsdscr));
+ }
+ 
+ static void krait_mux_print(const char *name, int cpu, const struct krait_mux_read *r)
+ {
+ 	u32 v = r->val;
+ 
+-	pr_info("krait-mux: %s read on cpu%d [0x%04x] = 0x%08x: pri %u sec %u secclkagd %u div2 %u lpl pri %u sec %u\n",
++	pr_info("krait-mux: %s read on cpu%d [0x%04x] = 0x%08x: pri %u sec %u secclkagd %u div2 %u lpl pri %u sec %u; pmr 0x%08x avscsr 0x%08x avsdscr 0x%08x\n",
+ 		name, cpu, r->addr, v, v & 3, (v >> 2) & 3, (v >> 4) & 1,
+-		(v >> 6) & 3, (v >> 8) & 3, (v >> 10) & 3);
++		(v >> 6) & 3, (v >> 8) & 3, (v >> 10) & 3, r->pmr, r->avscsr, r->avsdscr);
+ }
+ 
+ static int __init krait_mux_dump_init(void)
+-- 
+2.56.1
+

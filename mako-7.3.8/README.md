@@ -170,3 +170,9 @@ K32 più `0064`–`0066`, preparazione del CPUFreq:
 ## K34
 
 K33 più `0067`: la GPU sale fino a 320 MHz, prima si fermava a 200. I 450 MHz del DT di APQ8064 vengono da PLL15, che qui non gira, e sono comunque il livello dell'APQ8064AB. Android sul Nexus 4 usa 400, 320, 200, 128 e 27 MHz. Sopra i 325 MHz il codice dei clock di Android chiede vdd_dig "high" (1,15 V), che qui nessuno vota: per ora il massimo è 320 MHz.
+
+## K35
+
+K34 più `0068`–`0069`:
+- `0068`: `krait-mux-dump` legge su ogni core anche PMR, AVSCSR e AVSDSCR.
+- `0069`: `cpuidle-qcom-spm` salva i registri AVS del Krait prima di ogni power collapse, azzera AVSCSR e li ripristina dopo, come Android (`msm_pm_power_collapse_standalone`). Senza, sul Nexus 4 CPU0 gira al 69 % circa della frequenza del suo HFPLL appena entra in power collapse (918 MHz misurati 631, 1512 misurati 1051). Senza power collapse va a piena velocità, e CPU1–3 non rallentano mai. Il parametro `krait_avs=0` lo spegne a caldo, per confronto.

@@ -1,0 +1,82 @@
+From 7388b926f5807194b3e56618e0d6d6253d457f43 Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Thu, 17 Dec 2026 02:44:06 +0100
+Subject: [PATCH 69/69] cpuidle: qcom-spm: save, clear and restore the Krait
+ AVS registers around SPC
+
+On a Nexus 4 (APQ8064), CPU0 runs at about 69% of its HFPLL rate (918 MHz
+measures 631 MHz, 1512 MHz measures 1051 MHz) once standalone power
+collapse is in use. Without SPC it runs at full speed, and CPUs 1-3 are
+never slowed. The vendor kernel saves the Krait AVS control and delay
+synthesizer registers before each standalone power collapse, clears the
+control register and restores both afterwards. Do the same on the Krait
+cores that need the WFI quirk, which is the same family. krait_avs=0 at
+run time turns it off for comparison.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/cpuidle/cpuidle-qcom-spm.c | 30 +++++++++++++++++++++++++++++-
+ 1 file changed, 29 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/cpuidle/cpuidle-qcom-spm.c b/drivers/cpuidle/cpuidle-qcom-spm.c
+index 39e086577..2582b0c88 100644
+--- a/drivers/cpuidle/cpuidle-qcom-spm.c
++++ b/drivers/cpuidle/cpuidle-qcom-spm.c
+@@ -44,10 +44,33 @@ static int qcom_pm_collapse(unsigned long int unused)
+ 	return -1;
+ }
+ 
++/* Set at init for the Krait cores that need the WFI quirk below */
++static bool spm_krait_wfi_quirk;
++
++/*
++ * Krait AVS around standalone power collapse, as the vendor kernel does in
++ * msm_pm_power_collapse_standalone(): save the AVS control and delay
++ * synthesizer registers (AVSCSR: CP15 op1 7, c15, c1, 7; AVSDSCR: op1 7, c15,
++ * c0, 6), clear AVSCSR before the collapse and restore both after it. Without
++ * this, a Nexus 4's CPU0 runs at about 69% of its HFPLL rate once it has been
++ * through a power collapse. krait_avs=0 turns it off (for comparison).
++ */
++static bool krait_avs = true;
++module_param(krait_avs, bool, 0644);
++MODULE_PARM_DESC(krait_avs, "Save, clear and restore the Krait AVS registers around power collapse");
++
+ static int qcom_cpu_spc(struct spm_driver_data *drv)
+ {
++	u32 avscsr = 0, avsdscr = 0;
++	bool avs = spm_krait_wfi_quirk && READ_ONCE(krait_avs);
+ 	int ret;
+ 
++	if (avs) {
++		asm volatile("mrc p15, 7, %0, c15, c1, 7" : "=r" (avscsr));
++		asm volatile("mrc p15, 7, %0, c15, c0, 6" : "=r" (avsdscr));
++		asm volatile("mcr p15, 7, %0, c15, c1, 7" : : "r" (0));
++		isb();
++	}
+ 	spm_set_low_power_mode(drv, PM_SLEEP_MODE_SPC);
+ 	ret = cpu_suspend(0, qcom_pm_collapse);
+ 	/*
+@@ -57,6 +80,12 @@ static int qcom_cpu_spc(struct spm_driver_data *drv)
+ 	 * Ensure the state is set to standby before returning.
+ 	 */
+ 	spm_set_low_power_mode(drv, PM_SLEEP_MODE_STBY);
++	if (avs) {
++		asm volatile("mcr p15, 7, %0, c15, c0, 6" : : "r" (avsdscr));
++		isb();
++		asm volatile("mcr p15, 7, %0, c15, c1, 7" : : "r" (avscsr));
++		isb();
++	}
+ 
+ 	return ret;
+ }
+@@ -67,7 +96,6 @@ static int qcom_cpu_spc(struct spm_driver_data *drv)
+  * clear: do as the vendor kernel and arch/arm/mach-qcom/krait-idle.c, clear
+  * it around WFI with fast interrupts masked.
+  */
+-static bool spm_krait_wfi_quirk;
+ 
+ static __cpuidle void spm_krait_wfi(void)
+ {
+-- 
+2.56.1
+
