@@ -186,3 +186,7 @@ K35 più `0070`: la GPU torna a 200 MHz al massimo, con 128 MHz come livello int
 K36 più `0071`–`0072`:
 - `0071`: `krait-mux-dump` legge anche CP15 `c15/c0/2`.
 - `0072`: dopo ogni power collapse `cpuidle-qcom-spm` azzera il bit 10 di quel registro, come fa Android su tutti i Krait (`msm_pm_collapse` in `idle-v7.S`). Il motivo: con K35 (AVS) e con il SAW a 1,15 V, CPU0 restava comunque al 69 %. Il parametro `krait_pc_fixup=0` lo spegne a caldo.
+
+## K38
+
+K37 più `0073`: **la vera correzione del rallentamento di CPU0.** Il bootloader lascia il registro di controllo dell'alimentazione di CPU0 (KPSS ACC `APCS_CPU_PWR_CTL`) a 0x80, senza PLL_CLAMP. `platsmp`, come Android, lascia invece i core secondari a 0x180. Senza quel bit, dopo il primo power collapse CPU0 resta al 69 % della frequenza del suo HFPLL fino al riavvio. Impostato a mano il 17/12 alle 03:30: 916,9 MHz su 918, stabile per oltre mille power collapse. Ora `cpuidle-qcom-spm` lo imposta su ogni core Krait prima di abilitare il power collapse. Le modifiche di K35 (AVS) e K37 (`c15/c0/2`) restano: non erano la causa, ma ricalcano quello che fa Android.

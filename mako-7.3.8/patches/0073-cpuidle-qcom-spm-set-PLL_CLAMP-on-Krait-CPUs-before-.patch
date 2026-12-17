@@ -1,0 +1,95 @@
+From b8eb7c2b0cd20e85a1065236d43afd267b8c3e2d Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Thu, 17 Dec 2026 03:31:54 +0100
+Subject: [PATCH] cpuidle: qcom-spm: set PLL_CLAMP on Krait CPUs before power
+ collapse
+
+On a Nexus 4 (APQ8064) the boot loader leaves CPU0's power control
+register (KPSS ACC APCS_CPU_PWR_CTL) at 0x80, without PLL_CLAMP, while
+platsmp, like the vendor kernel, leaves the secondary CPUs at 0x180. Once
+CPU0 has been through a standalone power collapse it runs at about 69% of
+its HFPLL rate until reboot (918 MHz measures 631 MHz, 1512 MHz 1051 MHz).
+On the auxiliary clock it is not affected, without power collapse it runs
+at full speed, and the secondary CPUs never slow down. Setting PLL_CLAMP
+makes CPU0 measure 917 MHz at 918 MHz through more than a thousand power
+collapses.
+
+Set it on every Krait CPU before registering its idle states.
+krait_pll_clamp=0 at load time keeps the old behaviour.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/cpuidle/cpuidle-qcom-spm.c | 43 ++++++++++++++++++++++++++++++
+ 1 file changed, 43 insertions(+)
+
+diff --git a/drivers/cpuidle/cpuidle-qcom-spm.c b/drivers/cpuidle/cpuidle-qcom-spm.c
+index 957b7fa8e..ee89eb4e9 100644
+--- a/drivers/cpuidle/cpuidle-qcom-spm.c
++++ b/drivers/cpuidle/cpuidle-qcom-spm.c
+@@ -12,6 +12,7 @@
+ #include <linux/io.h>
+ #include <linux/slab.h>
+ #include <linux/of.h>
++#include <linux/of_address.h>
+ #include <linux/of_platform.h>
+ #include <linux/err.h>
+ #include <linux/platform_device.h>
+@@ -160,6 +161,45 @@ static const struct of_device_id qcom_idle_state_match[] = {
+ 	{ },
+ };
+ 
++/*
++ * The boot loader leaves the boot CPU's power control register (KPSS ACC
++ * APCS_CPU_PWR_CTL) without PLL_CLAMP, which platsmp and the vendor kernel
++ * set on every secondary CPU they bring up (0x180 at the end of the Krait
++ * bring-up sequence). Without it, standalone power collapse leaves a Nexus
++ * 4's CPU0 running at about 69% of its HFPLL rate until reboot. Set it on
++ * every Krait CPU before allowing power collapse.
++ */
++#define KRAIT_ACC_CPU_PWR_CTL	0x04
++#define KRAIT_ACC_PLL_CLAMP	BIT(8)
++
++static bool krait_pll_clamp = true;
++module_param(krait_pll_clamp, bool, 0444);
++MODULE_PARM_DESC(krait_pll_clamp, "Set PLL_CLAMP in each Krait CPU's power control before power collapse");
++
++static void spm_krait_set_pll_clamp(struct device_node *cpu_node, int cpu)
++{
++	struct device_node *acc_node;
++	void __iomem *acc;
++	u32 val;
++
++	acc_node = of_parse_phandle(cpu_node, "qcom,acc", 0);
++	if (!acc_node)
++		return;
++	acc = of_iomap(acc_node, 0);
++	of_node_put(acc_node);
++	if (!acc)
++		return;
++	val = readl_relaxed(acc + KRAIT_ACC_CPU_PWR_CTL);
++	if (!(val & KRAIT_ACC_PLL_CLAMP)) {
++		writel_relaxed(val | KRAIT_ACC_PLL_CLAMP, acc + KRAIT_ACC_CPU_PWR_CTL);
++		/* in place before the CPU can enter power collapse */
++		mb();
++		pr_info("cpuidle-qcom-spm: cpu%d: PLL_CLAMP set (power control was 0x%x)\n",
++			cpu, val);
++	}
++	iounmap(acc);
++}
++
+ static int spm_cpuidle_register(struct device *cpuidle_dev, int cpu)
+ {
+ 	struct platform_device *pdev;
+@@ -171,6 +211,9 @@ static int spm_cpuidle_register(struct device *cpuidle_dev, int cpu)
+ 	if (!cpu_node)
+ 		return -ENODEV;
+ 
++	if (spm_is_krait && krait_pll_clamp)
++		spm_krait_set_pll_clamp(cpu_node, cpu);
++
+ 	saw_node = of_parse_phandle(cpu_node, "qcom,saw", 0);
+ 	of_node_put(cpu_node);
+ 	if (!saw_node)
+-- 
+2.56.1
+
