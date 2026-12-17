@@ -1,0 +1,43 @@
+From d17d254446554de92dc38ca955bc05d3277addde Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Thu, 17 Dec 2026 02:46:50 +0100
+Subject: [PATCH] ARM: dts: qcom: apq8064-mako: back to 200 MHz at most for the
+ GPU
+
+320 MHz hangs the GPU under a heavy fragment shader load (hangcheck
+recovery after 16 frames, 1.7 fps), while 200 MHz runs the same load at
+36.6 fps without errors. Keep 128 MHz as an intermediate level and stop
+at 200 MHz until vdd_dig is voted or 320 MHz is understood.
+
+Fixes: 1d76df4b9 ("ARM: dts: qcom: apq8064-mako: GPU levels up to 320 MHz")
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ arch/arm/boot/dts/qcom/qcom-apq8064-lg-nexus4-mako.dts | 8 +++-----
+ 1 file changed, 3 insertions(+), 5 deletions(-)
+
+diff --git a/arch/arm/boot/dts/qcom/qcom-apq8064-lg-nexus4-mako.dts b/arch/arm/boot/dts/qcom/qcom-apq8064-lg-nexus4-mako.dts
+index 645e871fc..4481bcbf7 100644
+--- a/arch/arm/boot/dts/qcom/qcom-apq8064-lg-nexus4-mako.dts
++++ b/arch/arm/boot/dts/qcom/qcom-apq8064-lg-nexus4-mako.dts
+@@ -539,15 +539,13 @@ &gpu {
+  * and is the APQ8064AB level anyway: the Nexus 4 stock kernel
+  * (board-mako-gpu.c) runs this APQ8064 at 400, 320, 200, 128 and 27 MHz. The
+  * vendor clock code wants vdd_dig HIGH (1.15 V) above 325 MHz and nothing
+- * votes vdd_dig here, so stop at 320 MHz (vdd_dig NOMINAL, PLL2 * 2/5).
++ * votes vdd_dig here. 320 MHz (PLL2 * 2/5) hangs the GPU under a heavy
++ * shader load (hangcheck recovery, 17/12/2026), 200 MHz runs it cleanly:
++ * stop at 200 MHz until vdd_dig is voted, with 128 MHz in between.
+  */
+ &gpu_opp_table {
+ 	/delete-node/ opp-450000000;
+ 
+-	opp-320000000 {
+-		opp-hz = /bits/ 64 <320000000>;
+-	};
+-
+ 	opp-200000000 {
+ 		opp-hz = /bits/ 64 <200000000>;
+ 	};
+-- 
+2.56.1
+

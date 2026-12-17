@@ -176,3 +176,7 @@ K33 più `0067`: la GPU sale fino a 320 MHz, prima si fermava a 200. I 450 MHz d
 K34 più `0068`–`0069`:
 - `0068`: `krait-mux-dump` legge su ogni core anche PMR, AVSCSR e AVSDSCR.
 - `0069`: `cpuidle-qcom-spm` salva i registri AVS del Krait prima di ogni power collapse, azzera AVSCSR e li ripristina dopo, come Android (`msm_pm_power_collapse_standalone`). Senza, sul Nexus 4 CPU0 gira al 69 % circa della frequenza del suo HFPLL appena entra in power collapse (918 MHz misurati 631, 1512 misurati 1051). Senza power collapse va a piena velocità, e CPU1–3 non rallentano mai. Il parametro `krait_avs=0` lo spegne a caldo, per confronto.
+
+## K36
+
+K35 più `0070`: la GPU torna a 200 MHz al massimo, con 128 MHz come livello intermedio. A 320 MHz uno shader pesante blocca la GPU (`gpuload`: 16 frame in 9,6 s, poi un ripristino per hangcheck), mentre a 200 MHz lo stesso carico va a 36,6 fps senza errori. Si potrà riprovare quando qualcuno voterà vdd_dig, oppure quando sarà chiaro il problema dei 320 MHz.
