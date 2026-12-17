@@ -159,3 +159,10 @@ K30 più `0062`: periodo del PWM della vibrazione corretto. `clk-pwm` chiede al 
 ## K32
 
 K31 più `0063`: `krait-mux-dump`, un modulo di sola lettura che stampa i registri dei mux dei clock della L2 e dei quattro core, ognuno letto sul proprio core, così come li lascia il bootloader. Serve a capire da quale sorgente girano davvero L2 e core prima di riprogrammare qualcosa. `krait-cc` mainline (dalla correzione 8e456411abcb del 2022) e il codice Android di APQ8064 non sono d'accordo su quale ingresso del mux secondario sia l'AUX (PLL8) e quale il bus QSB. Il 13/12 il DTB con `krait-cc` (R58) si era bloccato all'avvio.
+
+## K33
+
+K32 più `0064`–`0066`, preparazione del CPUFreq:
+- `0064`: `clk_rcg_get_duty_cycle()` non legge più un registro MD che non esiste (RCG senza contatore M/N): correzione di K28.
+- `0065`: `krait-cc`, l'ingresso 0 del mux secondario è il QSB e il 2 l'AUX, come in Android. Misurato sul Nexus 4 con `krait_mux_dump`: CPU1–3 sull'ingresso 0, con l'AUX su PXO a 27 MHz, girano a 532 MHz. La mappa mainline (dalla 8e456411abcb del 2022) era al contrario.
+- `0066`: i regolatori SAW di APQ8064 partono da 1,15 V (la tensione dei core secondari all'avvio e dopo il power collapse), non da 1,3 V.

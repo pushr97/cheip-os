@@ -1,0 +1,42 @@
+From 96e7c99cc8e1b0737d098f4b89b817842f53d034 Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Thu, 17 Dec 2026 02:07:12 +0100
+Subject: [PATCH 64/66] clk: qcom: clk-rcg: do not read an MD register that
+ does not exist
+
+clk_rcg_get_duty_cycle() read the MD register before checking for an
+M/N counter: RCGs without one have no md_reg, so it read offset 0 of the
+clock controller, at registration and from every debugfs clk_summary.
+Return 50% for them without touching the hardware.
+
+Fixes: ce5783e7a ("clk: qcom: clk-rcg: support duty cycles of the M/N:D counter")
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/clk/qcom/clk-rcg.c | 8 +++++++-
+ 1 file changed, 7 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/clk/qcom/clk-rcg.c b/drivers/clk/qcom/clk-rcg.c
+index 88ef99deb..9fb3d7f8b 100644
+--- a/drivers/clk/qcom/clk-rcg.c
++++ b/drivers/clk/qcom/clk-rcg.c
+@@ -841,10 +841,16 @@ static int clk_rcg_get_duty_cycle(struct clk_hw *hw, struct clk_duty *duty)
+ 	struct clk_rcg *rcg = to_clk_rcg(hw);
+ 	u32 ns, md, m, n, d, mask = BIT(rcg->mn.width) - 1;
+ 
++	/* Without an M/N counter there is no MD register (md_reg is 0) */
++	if (!rcg->mn.width) {
++		duty->num = 1;
++		duty->den = 2;
++		return 0;
++	}
+ 	regmap_read(rcg->clkr.regmap, rcg->ns_reg, &ns);
+ 	regmap_read(rcg->clkr.regmap, rcg->md_reg, &md);
+ 	m = md_to_m(&rcg->mn, md);
+-	n = rcg->mn.width ? ns_m_to_n(&rcg->mn, ns, m) : 0;
++	n = ns_m_to_n(&rcg->mn, ns, m);
+ 	if (!n) {
+ 		duty->num = 1;
+ 		duty->den = 2;
+-- 
+2.56.1
+

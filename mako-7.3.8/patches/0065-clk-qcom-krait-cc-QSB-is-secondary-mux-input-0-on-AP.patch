@@ -1,0 +1,47 @@
+From 847b6df1d9bb4f0f0086c4ac18475fefa72ca348 Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Thu, 17 Dec 2026 02:07:13 +0100
+Subject: [PATCH 65/66] clk: qcom: krait-cc: QSB is secondary mux input 0 on
+ APQ8064
+
+Since commit 8e456411abcb ("clk: qcom: krait-cc: fix wrong parent order
+for secondary mux") the parents are listed as QSB, auxiliary mux, with the
+map {2, 0}: QSB on input 2 and the auxiliary mux on input 0. On APQ8064 it
+is the other way round. The vendor kernel programs the auxiliary mux to
+PLL8 and selects secondary input 2 to run the CPUs at 384 MHz, and on a
+Nexus 4 the boot loader leaves CPUs 1-3 on input 0 with their auxiliary
+muxes on PXO (27 MHz) while they measurably run at 532 MHz (PMU cycles over
+time): input 0 is QSB. Map QSB to 0 and the auxiliary mux to 2, which
+keeps QSB as the safe parent.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/clk/qcom/krait-cc.c | 10 +++++++++-
+ 1 file changed, 9 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/clk/qcom/krait-cc.c b/drivers/clk/qcom/krait-cc.c
+index f29d6dd1f..1706ef32d 100644
+--- a/drivers/clk/qcom/krait-cc.c
++++ b/drivers/clk/qcom/krait-cc.c
+@@ -24,9 +24,17 @@ enum {
+ 	clks_max,
+ };
+ 
++/*
++ * Secondary mux inputs, in the order of sec_mux_list: QSB is input 0 and the
++ * auxiliary mux (PLL8 or PXO) input 2, as in the vendor APQ8064 kernel, which
++ * programs the auxiliary mux to PLL8 and then selects input 2 for 384 MHz.
++ * Measured on a Nexus 4: CPUs 1-3 left by the boot loader on input 0, with
++ * their auxiliary muxes on PXO (27 MHz), run at 532 MHz, so input 0 is not
++ * the auxiliary mux.
++ */
+ static unsigned int sec_mux_map[] = {
+-	2,
+ 	0,
++	2,
+ };
+ 
+ static unsigned int pri_mux_map[] = {
+-- 
+2.56.1
+
