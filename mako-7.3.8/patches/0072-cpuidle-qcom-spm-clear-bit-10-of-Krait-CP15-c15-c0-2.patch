@@ -1,0 +1,65 @@
+From c586f56b8f8b3d36b82a14299c5ed589a0cbdca9 Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Thu, 17 Dec 2026 03:12:29 +0100
+Subject: [PATCH 72/72] cpuidle: qcom-spm: clear bit 10 of Krait CP15 c15/c0/2
+ after power collapse
+
+On a Nexus 4, CPU0 runs at about 69% of its HFPLL rate after it has been
+through standalone power collapse, even with the AVS registers saved and
+restored and with its SAW at 1.15 V; on the auxiliary clock (PLL8) it runs
+at full speed. The vendor kernel, on resuming from any power collapse on
+a Krait core (MIDR & 0xff00fc00 == 0x51000400), clears bit 10 of the
+implementation defined register CP15 op1 7, c15, c0, 2 (msm_pm_collapse in
+idle-v7.S). Do the same; krait_pc_fixup=0 turns it off for comparison.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/cpuidle/cpuidle-qcom-spm.c | 18 ++++++++++++++++++
+ 1 file changed, 18 insertions(+)
+
+diff --git a/drivers/cpuidle/cpuidle-qcom-spm.c b/drivers/cpuidle/cpuidle-qcom-spm.c
+index 2582b0c88..957b7fa8e 100644
+--- a/drivers/cpuidle/cpuidle-qcom-spm.c
++++ b/drivers/cpuidle/cpuidle-qcom-spm.c
+@@ -59,6 +59,16 @@ static bool krait_avs = true;
+ module_param(krait_avs, bool, 0644);
+ MODULE_PARM_DESC(krait_avs, "Save, clear and restore the Krait AVS registers around power collapse");
+ 
++/*
++ * After every power collapse the vendor kernel clears bit 10 of the Krait
++ * register CP15 op1 7, c15, c0, 2 (msm_pm_collapse in idle-v7.S), on any Krait
++ * (MIDR & 0xff00fc00 == 0x51000400). krait_pc_fixup=0 turns it off.
++ */
++static bool spm_is_krait;
++static bool krait_pc_fixup = true;
++module_param(krait_pc_fixup, bool, 0644);
++MODULE_PARM_DESC(krait_pc_fixup, "Clear bit 10 of Krait CP15 c15/c0/2 after power collapse, as the vendor kernel");
++
+ static int qcom_cpu_spc(struct spm_driver_data *drv)
+ {
+ 	u32 avscsr = 0, avsdscr = 0;
+@@ -80,6 +90,13 @@ static int qcom_cpu_spc(struct spm_driver_data *drv)
+ 	 * Ensure the state is set to standby before returning.
+ 	 */
+ 	spm_set_low_power_mode(drv, PM_SLEEP_MODE_STBY);
++	if (spm_is_krait && READ_ONCE(krait_pc_fixup)) {
++		u32 v;
++
++		asm volatile("mrc p15, 7, %0, c15, c0, 2" : "=r" (v));
++		asm volatile("mcr p15, 7, %0, c15, c0, 2" : : "r" (v & ~BIT(10)));
++		isb();
++	}
+ 	if (avs) {
+ 		asm volatile("mcr p15, 7, %0, c15, c0, 6" : : "r" (avsdscr));
+ 		isb();
+@@ -239,6 +256,7 @@ static int __init qcom_spm_cpuidle_init(void)
+ 	int ret;
+ 
+ 	spm_krait_wfi_quirk = midr == 0x511f0400 || midr == 0x510f0600;
++	spm_is_krait = (read_cpuid_id() & 0xff00fc00) == 0x51000400;
+ 
+ 	ret = platform_driver_register(&spm_cpuidle_driver);
+ 	if (ret)
+-- 
+2.56.1
+

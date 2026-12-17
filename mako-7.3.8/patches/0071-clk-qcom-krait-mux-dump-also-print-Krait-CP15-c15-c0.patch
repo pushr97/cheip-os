@@ -1,0 +1,47 @@
+From c5beebf824f9813529e57607bbeee2026e0f59df Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Thu, 17 Dec 2026 03:12:29 +0100
+Subject: [PATCH 71/72] clk: qcom: krait-mux-dump: also print Krait CP15
+ c15/c0/2
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/clk/qcom/krait-mux-dump.c | 8 +++++---
+ 1 file changed, 5 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/clk/qcom/krait-mux-dump.c b/drivers/clk/qcom/krait-mux-dump.c
+index 2f6335c35..f7afda987 100644
+--- a/drivers/clk/qcom/krait-mux-dump.c
++++ b/drivers/clk/qcom/krait-mux-dump.c
+@@ -22,7 +22,7 @@
+ struct krait_mux_read {
+ 	u32 addr;
+ 	u32 val;
+-	u32 pmr, avscsr, avsdscr;
++	u32 pmr, avscsr, avsdscr, c15c0_2;
+ };
+ 
+ static void krait_mux_read_local(void *data)
+@@ -33,15 +33,17 @@ static void krait_mux_read_local(void *data)
+ 	asm volatile("mrc p15, 7, %0, c15, c0, 5" : "=r" (r->pmr));
+ 	asm volatile("mrc p15, 7, %0, c15, c1, 7" : "=r" (r->avscsr));
+ 	asm volatile("mrc p15, 7, %0, c15, c0, 6" : "=r" (r->avsdscr));
++	asm volatile("mrc p15, 7, %0, c15, c0, 2" : "=r" (r->c15c0_2));
+ }
+ 
+ static void krait_mux_print(const char *name, int cpu, const struct krait_mux_read *r)
+ {
+ 	u32 v = r->val;
+ 
+-	pr_info("krait-mux: %s read on cpu%d [0x%04x] = 0x%08x: pri %u sec %u secclkagd %u div2 %u lpl pri %u sec %u; pmr 0x%08x avscsr 0x%08x avsdscr 0x%08x\n",
++	pr_info("krait-mux: %s read on cpu%d [0x%04x] = 0x%08x: pri %u sec %u secclkagd %u div2 %u lpl pri %u sec %u; pmr 0x%08x avscsr 0x%08x avsdscr 0x%08x c15c0_2 0x%08x\n",
+ 		name, cpu, r->addr, v, v & 3, (v >> 2) & 3, (v >> 4) & 1,
+-		(v >> 6) & 3, (v >> 8) & 3, (v >> 10) & 3, r->pmr, r->avscsr, r->avsdscr);
++		(v >> 6) & 3, (v >> 8) & 3, (v >> 10) & 3, r->pmr, r->avscsr, r->avsdscr,
++		r->c15c0_2);
+ }
+ 
+ static int __init krait_mux_dump_init(void)
+-- 
+2.56.1
+

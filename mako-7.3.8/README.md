@@ -180,3 +180,9 @@ K34 più `0068`–`0069`:
 ## K36
 
 K35 più `0070`: la GPU torna a 200 MHz al massimo, con 128 MHz come livello intermedio. A 320 MHz uno shader pesante blocca la GPU (`gpuload`: 16 frame in 9,6 s, poi un ripristino per hangcheck), mentre a 200 MHz lo stesso carico va a 36,6 fps senza errori. Si potrà riprovare quando qualcuno voterà vdd_dig, oppure quando sarà chiaro il problema dei 320 MHz.
+
+## K37
+
+K36 più `0071`–`0072`:
+- `0071`: `krait-mux-dump` legge anche CP15 `c15/c0/2`.
+- `0072`: dopo ogni power collapse `cpuidle-qcom-spm` azzera il bit 10 di quel registro, come fa Android su tutti i Krait (`msm_pm_collapse` in `idle-v7.S`). Il motivo: con K35 (AVS) e con il SAW a 1,15 V, CPU0 restava comunque al 69 %. Il parametro `krait_pc_fixup=0` lo spegne a caldo.
