@@ -11,7 +11,7 @@ STAGE=$ROOT/.k1-work/stage
 ART=$ROOT/k1-artifacts
 TAG=v7.3.8
 COMMIT=5c986616994475d0e5f56f22dfddd2fadcd2c07b
-REV=K41
+REV=K42
 mkdir -p "$ART" "$OUT" "$STAGE" "$ROOT/.ccache-k1"
 exec > >(tee "$ART/build.log") 2>&1
 
@@ -109,7 +109,6 @@ grep -F 'LED supply source %u' "$ROOT/.k1-work/vmlinux-strings.txt"
 grep -F 'extcon = <' "$ROOT/.k1-work/mako-dtb.dts"
 grep -F 'qcom,lpg-channel' "$ROOT/.k1-work/mako-dtb.dts"
 grep -F 'pwm-vibrator' "$ROOT/.k1-work/mako-dtb.dts"
-grep -F 'opp-320000000' "$ROOT/.k1-work/mako-dtb.dts"
 grep -F 'pwms = <0x' "$ROOT/.k1-work/mako-dtb.dts" | grep -F ' 0x00 0x8719>'  # K31: periodo 34585 ns
 grep -F 'qcom,krait-cc-v1' "$ROOT/.k1-work/mako-dtb.dts"
 grep -F 'qcom,led-source' "$ROOT/.k1-work/mako-dtb.dts"

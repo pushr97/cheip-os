@@ -204,3 +204,11 @@ K39 più `0076`: i bit di reset dei contatori M/N di `gfx3d_src` passano da 25/2
 ## K41
 
 K40 più `0077`: in `configure_bank()` il reset del contatore M/N del banco riprogrammato si rilascia dopo aver scritto il suo divisore e la sua sorgente, non prima. È l'ordine di Android (`set_rate_mnd_banked()`). Con K40 la GPU a 266 MHz andava pulita in 8 corse su 8, a 320 MHz in 5 su 8: le altre si bloccavano per tutta la corsa.
+
+## K42
+
+K41 più `0078`: la GPU del mako torna a 200 MHz al massimo, ma le correzioni dei clock K39–K41 restano. Prove del 18/12 (`gpu-resist.sh`, corse da 30 s separate da una sospensione della GPU):
+- K40: 266 MHz 8 corse pulite su 8, 320 MHz 5 su 8, 400 MHz 1 su 3 (69,7 fps).
+- K41: 320 MHz 6 su 8, 400 MHz 0 su 8; con il DT a 320 MHz di massimo 5 su 8; 266 MHz con le prime 2 corse dopo l'avvio bloccate e le 8 seguenti pulite.
+
+Quando una corsa si guasta, si blocca dall'inizio alla fine; succede soprattutto subito dopo l'avvio o un cambio di frequenza. La causa è ancora da capire.

@@ -1,0 +1,45 @@
+From dff86f350123d0a41a6594242536ce924d3db082 Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Fri, 18 Dec 2026 10:54:18 +0100
+Subject: [PATCH] ARM: dts: qcom: apq8064-mako: GPU back to 200 MHz at most
+
+With the GPU memory periphery on and the gfx3d MN counter resets fixed,
+266 and 320 MHz run a heavy shader load cleanly in most runs, but some runs
+after boot or after a frequency change still hang throughout. Stop at
+200 MHz again until that is understood.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../boot/dts/qcom/qcom-apq8064-lg-nexus4-mako.dts    | 12 +++++-------
+ 1 file changed, 5 insertions(+), 7 deletions(-)
+
+diff --git a/arch/arm/boot/dts/qcom/qcom-apq8064-lg-nexus4-mako.dts b/arch/arm/boot/dts/qcom/qcom-apq8064-lg-nexus4-mako.dts
+index 1391fd858..a055fe3bb 100644
+--- a/arch/arm/boot/dts/qcom/qcom-apq8064-lg-nexus4-mako.dts
++++ b/arch/arm/boot/dts/qcom/qcom-apq8064-lg-nexus4-mako.dts
+@@ -538,17 +538,15 @@ &gpu {
+  * GPU levels. 450 MHz comes from PLL15, which stays "stuck at off" here (R38),
+  * and is the APQ8064AB level anyway: the Nexus 4 stock kernel
+  * (board-mako-gpu.c) runs this APQ8064 at 400, 320, 200, 128 and 27 MHz.
+- * With the MMCC keeping the GPU memory periphery on (gfx3d_clk CC bit 30),
+- * 320 MHz runs a heavy shader load cleanly (18/12/2026; without that bit the
+- * GPU hung from 266 MHz up). 400 MHz still hangs it: stop at 320 MHz.
++ * Above 228 MHz the GPU needs the MMCC to keep its memory periphery on
++ * (gfx3d_clk CC bit 30) and correct MN counter resets; with both, 266 and
++ * 320 MHz mostly run a heavy shader load cleanly, but some runs after boot or
++ * after a frequency change still hang throughout (18/12/2026), and 400 MHz
++ * hangs. Stop at 200 MHz, with 128 MHz in between.
+  */
+ &gpu_opp_table {
+ 	/delete-node/ opp-450000000;
+ 
+-	opp-320000000 {
+-		opp-hz = /bits/ 64 <320000000>;
+-	};
+-
+ 	opp-200000000 {
+ 		opp-hz = /bits/ 64 <200000000>;
+ 	};
+-- 
+2.56.1
+
