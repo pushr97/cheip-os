@@ -1,0 +1,60 @@
+From 424cbbf7303941d70eff7831cf075a48f9175f00 Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Fri, 18 Dec 2026 10:13:26 +0100
+Subject: [PATCH] clk: qcom: clk-rcg: select the new bank's source before
+ releasing its MN counter
+
+configure_bank() releases the MN counter reset of the bank it reprograms
+before it writes that bank's pre-divider and source, so the counter runs
+for a moment on the old source and then sees its input change. The vendor
+driver (set_rate_mnd_banked() in clock-local.c) writes the source while
+the counter is still in reset, and releases it only before the bank
+switch.
+
+Do the same. On the Nexus 4, with the gfx3d MN reset bits fixed, the GPU
+at 320 MHz still hung for a whole run after some runtime resumes (3 runs
+out of 8), while 266 MHz went clean in all 8.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/clk/qcom/clk-rcg.c | 17 ++++++++++++-----
+ 1 file changed, 12 insertions(+), 5 deletions(-)
+
+diff --git a/drivers/clk/qcom/clk-rcg.c b/drivers/clk/qcom/clk-rcg.c
+index 9fb3d7f8b..c34b47a9d 100644
+--- a/drivers/clk/qcom/clk-rcg.c
++++ b/drivers/clk/qcom/clk-rcg.c
+@@ -255,11 +255,6 @@ static int configure_bank(struct clk_dyn_rcg *rcg, const struct freq_tbl *f)
+ 			if (ret)
+ 				return ret;
+ 		}
+-
+-		ns &= ~BIT(mn->mnctr_reset_bit);
+-		ret = regmap_write(rcg->clkr.regmap, ns_reg, ns);
+-		if (ret)
+-			return ret;
+ 	}
+ 
+ 	if (banked_p) {
+@@ -276,6 +271,18 @@ static int configure_bank(struct clk_dyn_rcg *rcg, const struct freq_tbl *f)
+ 	if (ret)
+ 		return ret;
+ 
++	/*
++	 * Release the MN counter only now, as the vendor driver does: it then
++	 * starts from reset on its new source and divider, instead of seeing
++	 * them change under it.
++	 */
++	if (banked_mn) {
++		ns &= ~BIT(rcg->mn[new_bank].mnctr_reset_bit);
++		ret = regmap_write(rcg->clkr.regmap, ns_reg, ns);
++		if (ret)
++			return ret;
++	}
++
+ 	if (enabled) {
+ 		ret = regmap_read(rcg->clkr.regmap, rcg->bank_reg, &reg);
+ 		if (ret)
+-- 
+2.56.1
+

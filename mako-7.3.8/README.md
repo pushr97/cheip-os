@@ -200,3 +200,7 @@ K38 più `0074`–`0075`: **la GPU arriva a 320 MHz.**
 ## K40
 
 K39 più `0076`: i bit di reset dei contatori M/N di `gfx3d_src` passano da 25/24 (copiati da `gfx2d0_src`) a 23/22, quelli di Android (`bmnd_info_gfx3d`). Su tutti gli altri clock a doppio banco mainline e Android coincidono. Con K39 la GPU a 266 e 320 MHz andava, a ogni ripresa dalla sospensione, o perfettamente o con un blocco ogni 2 s fino alla ripresa successiva: è il comportamento di un contatore M/N che riparte da uno stato casuale.
+
+## K41
+
+K40 più `0077`: in `configure_bank()` il reset del contatore M/N del banco riprogrammato si rilascia dopo aver scritto il suo divisore e la sua sorgente, non prima. È l'ordine di Android (`set_rate_mnd_banked()`). Con K40 la GPU a 266 MHz andava pulita in 8 corse su 8, a 320 MHz in 5 su 8: le altre si bloccavano per tutta la corsa.
