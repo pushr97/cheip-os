@@ -1,0 +1,46 @@
+From 53b4a22eb4aaf0b8a82d83098d3c8d4d6bb7d930 Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Fri, 18 Dec 2026 09:08:49 +0100
+Subject: [PATCH 74/75] clk: qcom: mmcc-msm8960: keep the GPU memory periphery
+ on
+
+The vendor clock driver programs GFX3D_CC in reg_init() with
+rmwreg(0xC0FF0000, GFX3D_CC_REG, 0xE0FF0010): the graphics core memories
+stay powered, periphery included, while gfx3d_clk is gated, and the sleep
+and wake-up delays are the longest. On the Nexus 4 the bootloader leaves
+bit 30 (periphery) clear, and the Adreno 320 hangs under a heavy shader
+load from 266 MHz up, at the same vdd_dig as Android. With the bit set,
+266 and 320 MHz run cleanly (60 s each, no hangcheck); 400 MHz still
+hangs.
+
+Do the same at probe time.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/clk/qcom/mmcc-msm8960.c | 10 ++++++++++
+ 1 file changed, 10 insertions(+)
+
+diff --git a/drivers/clk/qcom/mmcc-msm8960.c b/drivers/clk/qcom/mmcc-msm8960.c
+index a67df8335..e7f45aa8e 100644
+--- a/drivers/clk/qcom/mmcc-msm8960.c
++++ b/drivers/clk/qcom/mmcc-msm8960.c
+@@ -3173,6 +3173,16 @@ static int mmcc_msm8960_probe(struct platform_device *pdev)
+ 	if (desc == &mmcc_apq8064_desc)
+ 		clk_pll_configure_sr(&pll15, regmap, &pll15_config, false);
+ 
++	/*
++	 * As the vendor clock driver does in reg_init(): keep the graphics core
++	 * memories powered, periphery included (bits 31 and 30), while
++	 * gfx3d_clk is gated, with the longest sleep and wake-up delays (bits
++	 * 23:16). The bootloader leaves the periphery bit clear, and then the
++	 * Adreno 320 of the APQ8064 hangs under load from 266 MHz up; with it
++	 * set, 320 MHz runs cleanly.
++	 */
++	regmap_update_bits(regmap, 0x0080, 0xe0ff0010, 0xc0ff0000);
++
+ 	return qcom_cc_really_probe(&pdev->dev, desc, regmap);
+ }
+ 
+-- 
+2.56.1
+

@@ -190,3 +190,9 @@ K36 più `0071`–`0072`:
 ## K38
 
 K37 più `0073`: **la vera correzione del rallentamento di CPU0.** Il bootloader lascia il registro di controllo dell'alimentazione di CPU0 (KPSS ACC `APCS_CPU_PWR_CTL`) a 0x80, senza PLL_CLAMP. `platsmp`, come Android, lascia invece i core secondari a 0x180. Senza quel bit, dopo il primo power collapse CPU0 resta al 69 % della frequenza del suo HFPLL fino al riavvio. Impostato a mano il 17/12 alle 03:30: 916,9 MHz su 918, stabile per oltre mille power collapse. Ora `cpuidle-qcom-spm` lo imposta su ogni core Krait prima di abilitare il power collapse. Le modifiche di K35 (AVS) e K37 (`c15/c0/2`) restano: non erano la causa, ma ricalcano quello che fa Android.
+
+## K39
+
+K38 più `0074`–`0075`: **la GPU arriva a 320 MHz.**
+- `0074`: al probe l'MMCC scrive `GFX3D_CC` come Android (`reg_init()`, `rmwreg(0xC0FF0000, GFX3D_CC_REG, 0xE0FF0010)`). Così le memorie del core grafico restano alimentate, periferia compresa, quando il clock è fermo, con i ritardi di sospensione e risveglio al massimo. Il bootloader lascia a 0 il bit 30 (periferia) e la GPU si bloccava da 266 MHz in su, con la stessa vdd_dig di Android. Il 18/12, con quel bit scritto a mano: 266 MHz a 48,7 fps e 320 MHz a 58,3 fps, nessun hangcheck in 60 s. 400 MHz si blocca ancora.
+- `0075`: livelli GPU del mako a 320, 200, 128 e 27 MHz (i livelli di Android, senza i 400).
