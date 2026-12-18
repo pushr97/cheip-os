@@ -212,3 +212,9 @@ K41 più `0078`: la GPU del mako torna a 200 MHz al massimo, ma le correzioni de
 - K41: 320 MHz 6 su 8, 400 MHz 0 su 8; con il DT a 320 MHz di massimo 5 su 8; 266 MHz con le prime 2 corse dopo l'avvio bloccate e le 8 seguenti pulite.
 
 Quando una corsa si guasta, si blocca dall'inizio alla fine; succede soprattutto subito dopo l'avvio o un cambio di frequenza. La causa è ancora da capire.
+
+## K43
+
+K42 più `0079`: `__flush_iotlb_range()` del driver `msm_iommu` faceva avanzare l'indirizzo dentro il ciclo dei contesti senza riportarlo all'inizio. Solo il primo contesto della prima IOMMU invalidava l'intervallo giusto; gli altri invalidavano quello subito dopo. La GPU dell'APQ8064 passa da due IOMMU (gfx3d e gfx3d1, una per porta AXI), quindi la seconda teneva traduzioni vecchie della prima pagina di ogni buffer liberato, e dopo una mappatura non invalidava nulla del nuovo intervallo. Un buffer nuovo allo stesso indirizzo poteva così finire, dalla seconda porta, sulla pagina fisica vecchia.
+
+Sintomo sul Nexus 4 (19/12, R119 a 320 MHz): blocchi che restano legati al processo. Ogni recupero si blocca allo stesso punto, con gli stessi contatori; il processo successivo può andare pulito. I registri dei clock sono identici nelle corse buone e in quelle guaste.
