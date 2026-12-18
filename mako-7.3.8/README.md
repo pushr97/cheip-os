@@ -196,3 +196,7 @@ K37 più `0073`: **la vera correzione del rallentamento di CPU0.** Il bootloader
 K38 più `0074`–`0075`: **la GPU arriva a 320 MHz.**
 - `0074`: al probe l'MMCC scrive `GFX3D_CC` come Android (`reg_init()`, `rmwreg(0xC0FF0000, GFX3D_CC_REG, 0xE0FF0010)`). Così le memorie del core grafico restano alimentate, periferia compresa, quando il clock è fermo, con i ritardi di sospensione e risveglio al massimo. Il bootloader lascia a 0 il bit 30 (periferia) e la GPU si bloccava da 266 MHz in su, con la stessa vdd_dig di Android. Il 18/12, con quel bit scritto a mano: 266 MHz a 48,7 fps e 320 MHz a 58,3 fps, nessun hangcheck in 60 s. 400 MHz si blocca ancora.
 - `0075`: livelli GPU del mako a 320, 200, 128 e 27 MHz (i livelli di Android, senza i 400).
+
+## K40
+
+K39 più `0076`: i bit di reset dei contatori M/N di `gfx3d_src` passano da 25/24 (copiati da `gfx2d0_src`) a 23/22, quelli di Android (`bmnd_info_gfx3d`). Su tutti gli altri clock a doppio banco mainline e Android coincidono. Con K39 la GPU a 266 e 320 MHz andava, a ogni ripresa dalla sospensione, o perfettamente o con un blocco ogni 2 s fino alla ripresa successiva: è il comportamento di un contatore M/N che riparte da uno stato casuale.

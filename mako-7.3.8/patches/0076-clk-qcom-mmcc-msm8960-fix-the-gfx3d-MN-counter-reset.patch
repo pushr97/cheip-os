@@ -1,0 +1,46 @@
+From 51e3bd8a4e7d707720e3a917ea3caf33fb7960a3 Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Fri, 18 Dec 2026 09:42:16 +0100
+Subject: [PATCH] clk: qcom: mmcc-msm8960: fix the gfx3d MN counter reset bits
+
+gfx3d_src took its MN counter reset bits, 25 and 24, from gfx2d0_src. In
+GFX3D_NS the resets are bits 23 (bank 0) and 22 (bank 1), right above the
+N values of the two banks (bits 21:18 and 17:14): the vendor driver uses
+those (bmnd_info_gfx3d in clock-8960.c), and agrees with this driver on
+every other banked clock (gfx2d0/1, vcap, mdp, vcodec). So the MN counter
+of the bank being reprogrammed was never held in reset.
+
+On the Nexus 4, with the GPU at 266 or 320 MHz, each run after a runtime
+resume either went cleanly or hung every two seconds until the next
+resume, which fits an MN counter restarting from a random state.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/clk/qcom/mmcc-msm8960.c | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/clk/qcom/mmcc-msm8960.c b/drivers/clk/qcom/mmcc-msm8960.c
+index e7f45aa8e..f08ced4c9 100644
+--- a/drivers/clk/qcom/mmcc-msm8960.c
++++ b/drivers/clk/qcom/mmcc-msm8960.c
+@@ -1009,7 +1009,7 @@ static struct clk_dyn_rcg gfx3d_src = {
+ 	.bank_reg = 0x0080,
+ 	.mn[0] = {
+ 		.mnctr_en_bit = 8,
+-		.mnctr_reset_bit = 25,
++		.mnctr_reset_bit = 23,
+ 		.mnctr_mode_shift = 9,
+ 		.n_val_shift = 18,
+ 		.m_val_shift = 4,
+@@ -1017,7 +1017,7 @@ static struct clk_dyn_rcg gfx3d_src = {
+ 	},
+ 	.mn[1] = {
+ 		.mnctr_en_bit = 5,
+-		.mnctr_reset_bit = 24,
++		.mnctr_reset_bit = 22,
+ 		.mnctr_mode_shift = 6,
+ 		.n_val_shift = 14,
+ 		.m_val_shift = 4,
+-- 
+2.56.1
+
