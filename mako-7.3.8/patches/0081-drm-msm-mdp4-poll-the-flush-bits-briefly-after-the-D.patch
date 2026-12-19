@@ -1,0 +1,104 @@
+From b2bde7bf2652c4d1caa6b35056f16c3ff08262d6 Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Sat, 19 Dec 2026 08:20:34 +0100
+Subject: [PATCH] drm/msm/mdp4: poll the flush bits briefly after the DMA done
+ interrupt
+
+mdp4_crtc_wait_for_flush_done() sleeps on the vblank queue until the
+overlay flush bits it set are clear. The vblank interrupt of an mdp4 crtc
+is its DMA done interrupt, and the hardware does not always clear the
+flush bits before it: on the Nexus 4 (DSI video mode, 768x1280 at 60 Hz),
+watching OVERLAY_FLUSH from user space next to ftrace, 145 of 907 commits
+had the bits clear a median 0.07 ms after the interrupt. The waiter woken
+by the interrupt saw them still set and slept until the next one, 17.5 ms
+later, while the flip event had already gone out. The next commit waits
+behind this one, so 16-22 % of the commits during animations cost a
+whole frame and about a third of the frames were shown for two vblanks.
+
+Wake on every interrupt instead, and while the bits are still set poll
+them for up to a millisecond before sleeping again. The 50 ms limit and
+the warning stay as they were.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/gpu/drm/msm/disp/mdp4/mdp4_crtc.c | 45 ++++++++++++++++++++---
+ 1 file changed, 39 insertions(+), 6 deletions(-)
+
+diff --git a/drivers/gpu/drm/msm/disp/mdp4/mdp4_crtc.c b/drivers/gpu/drm/msm/disp/mdp4/mdp4_crtc.c
+index b58ba1974..9e2e9b616 100644
+--- a/drivers/gpu/drm/msm/disp/mdp4/mdp4_crtc.c
++++ b/drivers/gpu/drm/msm/disp/mdp4/mdp4_crtc.c
+@@ -4,6 +4,8 @@
+  * Author: Rob Clark <robdclark@gmail.com>
+  */
+ 
++#include <linux/iopoll.h>
++
+ #include <drm/drm_crtc.h>
+ #include <drm/drm_flip_work.h>
+ #include <drm/drm_managed.h>
+@@ -525,24 +527,55 @@ static void mdp4_crtc_err_irq(struct mdp_irq *irq, uint32_t irqstatus)
+ 	crtc_flush(crtc);
+ }
+ 
++static bool mdp4_crtc_flushed(struct mdp4_crtc *mdp4_crtc,
++			      struct mdp4_kms *mdp4_kms)
++{
++	return !(mdp4_read(mdp4_kms, REG_MDP4_OVERLAY_FLUSH) &
++		 mdp4_crtc->flushed_mask);
++}
++
+ static void mdp4_crtc_wait_for_flush_done(struct drm_crtc *crtc)
+ {
+ 	struct drm_device *dev = crtc->dev;
+ 	struct mdp4_crtc *mdp4_crtc = to_mdp4_crtc(crtc);
+ 	struct mdp4_kms *mdp4_kms = get_kms(crtc);
+ 	wait_queue_head_t *queue = drm_crtc_vblank_waitqueue(crtc);
++	unsigned long deadline;
++	u32 val;
+ 	int ret;
+ 
+ 	ret = drm_crtc_vblank_get(crtc);
+ 	if (ret)
+ 		return;
+ 
+-	ret = wait_event_timeout(*queue,
+-		!(mdp4_read(mdp4_kms, REG_MDP4_OVERLAY_FLUSH) &
+-			mdp4_crtc->flushed_mask),
+-		msecs_to_jiffies(50));
+-	if (ret <= 0)
+-		dev_warn(dev->dev, "vblank time out, crtc=%s\n", mdp4_crtc->base.name);
++	/*
++	 * The "vblank" interrupt of an mdp4 crtc is its DMA done interrupt,
++	 * and on some frames the hardware clears the overlay flush bits a few
++	 * tens of microseconds after it.  Waiting on the vblank queue for the
++	 * bits alone then sees them still set, sleeps until the next interrupt
++	 * and holds the next commit back by a whole frame.  Wake on every
++	 * interrupt instead and, while the bits are still set, poll them for
++	 * up to a millisecond before sleeping again.
++	 */
++	deadline = jiffies + msecs_to_jiffies(50);
++	while (!mdp4_crtc_flushed(mdp4_crtc, mdp4_kms)) {
++		u64 count = drm_crtc_vblank_count(crtc);
++		long left = (long)(deadline - jiffies);
++
++		if (left <= 0 ||
++		    !wait_event_timeout(*queue,
++					mdp4_crtc_flushed(mdp4_crtc, mdp4_kms) ||
++					drm_crtc_vblank_count(crtc) != count,
++					left)) {
++			dev_warn(dev->dev, "vblank time out, crtc=%s\n",
++				 mdp4_crtc->base.name);
++			break;
++		}
++		if (!readl_poll_timeout(mdp4_kms->mmio + REG_MDP4_OVERLAY_FLUSH,
++					val, !(val & mdp4_crtc->flushed_mask),
++					20, 1000))
++			break;
++	}
+ 
+ 	mdp4_crtc->flushed_mask = 0;
+ 
+-- 
+2.56.1
+

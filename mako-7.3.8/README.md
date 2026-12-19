@@ -222,3 +222,9 @@ Sintomo sul Nexus 4 (19/12, R119 a 320 MHz): blocchi che restano legati al proce
 ## K44
 
 K43 più `0080`: `a3xx_submit()` chiude ogni invio con la scrittura fittizia `CP_SET_CONSTANT` su `HLSQ_CL_KERNEL_GROUP_X` "per forzare il passaggio di contesto" (context rollover), come fa kgsl. Mainline la teneva sotto `#if 0`. È una prova: la GPU del Nexus 4 si blocca con HLSQ, VFD, VPC e PC occupati, più spesso quando due processi inviano lavoro a turno e sopra i 200 MHz.
+
+## K45
+
+K42 più `0081`; `0079` e `0080` (le prove K43 e K44) passano in `patches-prove/` e non vengono applicate.
+
+`0081` corregge l'attesa del flush dell'mdp4. Il "vblank" del crtc mdp4 è l'interrupt di fine DMA. In circa un commit su sei i bit di `OVERLAY_FLUSH` si azzerano poco dopo, in mediana 0,07 ms. `mdp4_crtc_wait_for_flush_done()` si svegliava con l'interrupt, li trovava ancora alzati e dormiva fino all'interrupt successivo, 17,5 ms dopo. Il commit seguente aspettava dietro a questo e un fotogramma pronto restava a schermo un vblank in più (dal 16 al 22 % dei commit nelle animazioni). Ora, dopo ogni interrupt, se i bit sono ancora alzati li ricontrolla per al massimo 1 ms prima di tornare a dormire. Misura: `tools/flushwatch` (sola lettura del registro, accanto a ftrace) nel repository di Project Nexus.
