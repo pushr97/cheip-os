@@ -1,0 +1,51 @@
+From 4d14b1696e1930ab2bfccfe894b6e29a6496bb01 Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Sat, 19 Dec 2026 16:55:18 +0100
+Subject: [PATCH] wifi: wcn36xx: allow turning the scan offload off
+
+The WCN3660 firmware of the Nexus 4 advertises SCAN_OFFLOAD but never
+answers UPDATE_CHANNEL_LIST. wcn36xx_hw_scan() now falls back to software
+scanning after the first timeout, but that first timeout still holds the
+HAL for 10 s at every boot, delaying the first association.
+
+Add a scan_offload module parameter (default on, no change) that clears
+the capability after the feature exchange, so such boards can scan in
+software from the start.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/net/wireless/ath/wcn36xx/main.c | 11 +++++++++++
+ 1 file changed, 11 insertions(+)
+
+diff --git a/drivers/net/wireless/ath/wcn36xx/main.c b/drivers/net/wireless/ath/wcn36xx/main.c
+index aea0d7b02..9d631944c 100644
+--- a/drivers/net/wireless/ath/wcn36xx/main.c
++++ b/drivers/net/wireless/ath/wcn36xx/main.c
+@@ -33,6 +33,10 @@ unsigned int wcn36xx_dbg_mask;
+ module_param_named(debug_mask, wcn36xx_dbg_mask, uint, 0644);
+ MODULE_PARM_DESC(debug_mask, "Debugging mask");
+ 
++static bool wcn36xx_scan_offload = true;
++module_param_named(scan_offload, wcn36xx_scan_offload, bool, 0444);
++MODULE_PARM_DESC(scan_offload, "Use the firmware scan offload when advertised (default: 1)");
++
+ #define CHAN2G(_freq, _idx) { \
+ 	.band = NL80211_BAND_2GHZ, \
+ 	.center_freq = (_freq), \
+@@ -251,6 +255,13 @@ static int wcn36xx_start(struct ieee80211_hw *hw)
+ 			wcn36xx_feat_caps_info(wcn);
+ 	}
+ 
++	/* Some firmwares advertise the scan offload but never answer it (see
++	 * wcn36xx_hw_scan()); on those boards it can be turned off from the
++	 * start, so that mac80211 scans in software without a first timeout.
++	 */
++	if (!wcn36xx_scan_offload)
++		wcn36xx_firmware_clear_feat_caps(wcn->fw_feat_caps, SCAN_OFFLOAD);
++
+ 	/* DMA channel initialization */
+ 	ret = wcn36xx_dxe_init(wcn);
+ 	if (ret) {
+-- 
+2.56.1
+

@@ -249,3 +249,7 @@ K46 (con `0077`) più `0084`: il WCN3660 non scansiona più il canale 144, arriv
 ## K49
 
 K48 più `0085`: wcn36xx ricorda che lo scan offload del firmware non risponde. Il firmware del WCN3660 dichiara SCAN_OFFLOAD ma non risponde mai a UPDATE_CHANNEL_LIST (req 208). Il driver passava alla scansione software e toglieva la capacità, ma lo scambio delle capacità la rimette a ogni avvio dell'interfaccia. NetworkManager la riavvia dopo la prima scansione (MAC casuale), quindi una scansione successiva poteva aspettare altri 10 s con l'HAL bloccato: una o due attese per avvio, e la prima connessione arrivava ~10 s dopo. Ora il guasto resta in `struct wcn36xx` finché il driver è caricato; la prima richiesta va comunque in timeout una volta.
+
+## K50
+
+K49 più `0086`: parametro `scan_offload` di wcn36xx (predefinito 1, nessun cambiamento). Con `scan_offload=0` la capacità SCAN_OFFLOAD viene tolta subito dopo lo scambio delle capacità, quindi mac80211 scansiona in software dalla prima volta e non resta neanche il primo timeout di 10 s della req 208. L'init del Nexus 4 lo passa a `insmod`.
