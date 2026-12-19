@@ -235,3 +235,7 @@ K45 più `0082` e `0083`.
 
 - `0082`: ogni IOMMU dell'APQ8064 ha due interrupt di contesto, prima quello sicuro e poi quello non sicuro. Il driver ascoltava quello sicuro e ci mandava gli errori (`IRPTNDX` 0). Sul Nexus 4 quelle linee appartengono a TrustZone: Linux le abilita, ma `GICD_ISENABLER` le rilegge spente (SPI 61, 63, 69, 210). Quindi nessun errore di pagina arrivava a Linux, e il contesto, impostato per fermarsi sull'errore (`CFCFG` = 1), teneva fermo l'accesso della GPU o dell'MDP per sempre. Ora il driver usa l'interrupt non sicuro (`IRPTNDX` 1), come Android, e il gestore registra l'errore, cancella `FSR` e chiude l'accesso fermo con `RESUME`.
 - `0083`: il pannello LGIT mandava "display off" e "sleep in" da `.unprepare`, quando il flusso video è già fermo. Alla sospensione l'host DSI aspettava invano la fine di un fotogramma e il comando andava in timeout, saltando la sequenza di standby LG. Ora la sequenza è in `.disable`.
+
+## K47 (prova)
+
+K46 senza `0077`, spostata in `patches-prove/`. Serve a provare se i rari blocchi nei primi 5 s di avvio, visti solo con K42 e successivi (circa 3 avvii su 19, contro 0 su 8 con K38), vengono dal nuovo ordine del cambio di banco degli RCG. Quell'ordine vale anche per il clock del display, che all'avvio viene riprogrammato mentre mostra ancora lo splash del bootloader. Da non installare.
