@@ -244,4 +244,4 @@ Risultato (19/12): senza `0077` i blocchi della GPU sotto carico peggiorano (32 
 
 ## K48
 
-Uguale a K46 (con `0077`). Il numero serve solo a non riusare K47: va costruito solo insieme alla prossima modifica vera.
+K46 (con `0077`) più `0084`: il WCN3660 non scansiona più il canale 144, arrivato con l'802.11ac. Il firmware (API 1.4.1.2) rispondeva START_SCAN con MEM_FAIL, quindi a ogni scansione software, circa ogni 42 s, compariva nel log "hal_start_scan response failed err=5" e si perdeva un passaggio di ascolto. Il canale resta per il WCN3680.

@@ -1,0 +1,43 @@
+From 4a986a112ca446e1527a1a60cc71a6b5e2207139 Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Sat, 19 Dec 2026 12:18:41 +0100
+Subject: [PATCH] wifi: wcn36xx: keep channel 144 for the WCN3680 only
+
+Channel 144 came with 802.11ac. The WCN3660 firmware (API 1.4.1.2 on
+the Nexus 4) answers START_SCAN on it with MEM_FAIL, so every software
+scan logs "hal_start_scan response failed err=5" and loses a dwell.
+Disable the channel unless the RF chip is a WCN3680.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/net/wireless/ath/wcn36xx/main.c | 14 ++++++++++++++
+ 1 file changed, 14 insertions(+)
+
+diff --git a/drivers/net/wireless/ath/wcn36xx/main.c b/drivers/net/wireless/ath/wcn36xx/main.c
+index 1795e983c..34c4ee2ff 100644
+--- a/drivers/net/wireless/ath/wcn36xx/main.c
++++ b/drivers/net/wireless/ath/wcn36xx/main.c
+@@ -1455,6 +1455,20 @@ static int wcn36xx_init_ieee80211(struct wcn36xx *wcn)
+ 	if (wcn->rf_id != RF_IRIS_WCN3620)
+ 		wcn->hw->wiphy->bands[NL80211_BAND_5GHZ] = &wcn_band_5ghz;
+ 
++	/*
++	 * Channel 144 came with 802.11ac. The WCN3660 firmware answers
++	 * START_SCAN on it with MEM_FAIL (seen with API 1.4.1.2), so every
++	 * software scan logs an error and loses a dwell: keep it for the
++	 * WCN3680 only.
++	 */
++	if (wcn->rf_id != RF_IRIS_WCN3680) {
++		int i;
++
++		for (i = 0; i < ARRAY_SIZE(wcn_5ghz_channels); i++)
++			if (wcn_5ghz_channels[i].center_freq == 5720)
++				wcn_5ghz_channels[i].flags |= IEEE80211_CHAN_DISABLED;
++	}
++
+ 	if (wcn->rf_id == RF_IRIS_WCN3680)
+ 		wcn36xx_set_ieee80211_vht_caps(&wcn_band_5ghz.vht_cap);
+ 
+-- 
+2.56.1
+
