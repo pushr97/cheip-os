@@ -239,3 +239,9 @@ K45 più `0082` e `0083`.
 ## K47 (prova)
 
 K46 senza `0077`, spostata in `patches-prove/`. Serve a provare se i rari blocchi nei primi 5 s di avvio, visti solo con K42 e successivi (circa 3 avvii su 19, contro 0 su 8 con K38), vengono dal nuovo ordine del cambio di banco degli RCG. Quell'ordine vale anche per il clock del display, che all'avvio viene riprogrammato mentre mostra ancora lo splash del bootloader. Da non installare.
+
+Risultato (19/12): senza `0077` i blocchi della GPU sotto carico peggiorano (32 corse pulite su 96, contro 83 su 132 con K46). Nessun blocco nei primi secondi su 8 avvii, ma con il power collapse e il CPUFreq spenti in tutti quegli avvii (flag `cheip-cpuidle-off` lasciato da un blocco precedente), quindi il confronto sui blocchi all'avvio non vale. `0077` torna in `patches/`.
+
+## K48
+
+Uguale a K46 (con `0077`). Il numero serve solo a non riusare K47: va costruito solo insieme alla prossima modifica vera.
