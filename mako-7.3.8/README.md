@@ -245,3 +245,7 @@ Risultato (19/12): senza `0077` i blocchi della GPU sotto carico peggiorano (32 
 ## K48
 
 K46 (con `0077`) più `0084`: il WCN3660 non scansiona più il canale 144, arrivato con l'802.11ac. Il firmware (API 1.4.1.2) rispondeva START_SCAN con MEM_FAIL, quindi a ogni scansione software, circa ogni 42 s, compariva nel log "hal_start_scan response failed err=5" e si perdeva un passaggio di ascolto. Il canale resta per il WCN3680.
+
+## K49
+
+K48 più `0085`: wcn36xx ricorda che lo scan offload del firmware non risponde. Il firmware del WCN3660 dichiara SCAN_OFFLOAD ma non risponde mai a UPDATE_CHANNEL_LIST (req 208). Il driver passava alla scansione software e toglieva la capacità, ma lo scambio delle capacità la rimette a ogni avvio dell'interfaccia. NetworkManager la riavvia dopo la prima scansione (MAC casuale), quindi ogni avvio del telefono aveva due o tre attese di 10 s con l'HAL bloccato, e la prima connessione arrivava ~25 s dopo il necessario. Ora il guasto resta in `struct wcn36xx` finché il driver è caricato.

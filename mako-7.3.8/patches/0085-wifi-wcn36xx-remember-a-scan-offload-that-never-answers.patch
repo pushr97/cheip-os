@@ -1,0 +1,73 @@
+From fb69d0393ae4c524a160ba8ce49c28b7807228e8 Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Sat, 19 Dec 2026 15:21:26 +0100
+Subject: [PATCH] wifi: wcn36xx: remember a scan offload that never answers
+
+Some firmwares advertise SCAN_OFFLOAD but never answer
+UPDATE_CHANNEL_LIST (WCN3660 on APQ8064, firmware API 1.4.1.2). The
+driver then drops the capability and scans in software, but the
+capability bitmap is filled again by the feature exchange on every
+start. NetworkManager restarts the interface after its first scan
+(random MAC), so the next scan waits another 10 s for the same
+missing answer, holding the HAL mutex: the first connection after
+boot came ~25 s later than it could.
+
+Keep the failure in struct wcn36xx, which lives as long as the
+driver is bound, and go straight to software scan once it is set.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/net/wireless/ath/wcn36xx/main.c    | 10 +++++++---
+ drivers/net/wireless/ath/wcn36xx/wcn36xx.h |  4 ++++
+ 2 files changed, 11 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/net/wireless/ath/wcn36xx/main.c b/drivers/net/wireless/ath/wcn36xx/main.c
+index 34c4ee2ff..aea0d7b02 100644
+--- a/drivers/net/wireless/ath/wcn36xx/main.c
++++ b/drivers/net/wireless/ath/wcn36xx/main.c
+@@ -632,7 +632,8 @@ static int wcn36xx_hw_scan(struct ieee80211_hw *hw,
+ {
+ 	struct wcn36xx *wcn = hw->priv;
+ 
+-	if (!wcn36xx_firmware_get_feat_caps(wcn->fw_feat_caps, SCAN_OFFLOAD)) {
++	if (!wcn36xx_firmware_get_feat_caps(wcn->fw_feat_caps, SCAN_OFFLOAD) ||
++	    wcn->scan_offload_broken) {
+ 		/* fallback to mac80211 software scan */
+ 		return 1;
+ 	}
+@@ -660,12 +661,15 @@ static int wcn36xx_hw_scan(struct ieee80211_hw *hw,
+ 	/*
+ 	 * Some firmwares advertise SCAN_OFFLOAD but never answer the offload
+ 	 * requests (e.g. WCN3660 on APQ8064 with firmware API 1.4.1.2). Do
+-	 * not keep timing out on every scan: drop the capability and let
+-	 * mac80211 run this and all later scans in software.
++	 * not keep timing out on every scan: let mac80211 run this and all
++	 * later scans in software. The capability is exchanged again on every
++	 * start (interface up), so the flag outlives it: each timeout holds
++	 * the HAL for 10 s.
+ 	 */
+ 	if (wcn36xx_smd_update_channel_list(wcn, &hw_req->req) == -ETIME) {
+ 		wcn36xx_warn("no answer to scan offload, using software scan\n");
+ 		wcn36xx_firmware_clear_feat_caps(wcn->fw_feat_caps, SCAN_OFFLOAD);
++		wcn->scan_offload_broken = true;
+ 		mutex_lock(&wcn->scan_lock);
+ 		wcn->scan_req = NULL;
+ 		mutex_unlock(&wcn->scan_lock);
+diff --git a/drivers/net/wireless/ath/wcn36xx/wcn36xx.h b/drivers/net/wireless/ath/wcn36xx/wcn36xx.h
+index 8c43f67bd..14825988d 100644
+--- a/drivers/net/wireless/ath/wcn36xx/wcn36xx.h
++++ b/drivers/net/wireless/ath/wcn36xx/wcn36xx.h
+@@ -265,6 +265,10 @@ struct wcn36xx {
+ 	struct ieee80211_vif	*sw_scan_vif;
+ 	struct mutex		scan_lock;
+ 	bool			scan_aborted;
++	/* the firmware did not answer a scan offload request: the
++	 * capability comes back with every start, so remember it here
++	 */
++	bool			scan_offload_broken;
+ 
+ 	/* DXE channels */
+ 	struct wcn36xx_dxe_ch	dxe_tx_l_ch;	/* TX low */
+-- 
+2.56.1
+
