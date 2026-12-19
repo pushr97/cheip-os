@@ -1,4 +1,4 @@
-From fb69d0393ae4c524a160ba8ce49c28b7807228e8 Mon Sep 17 00:00:00 2001
+From ca9680980b693aed6bdb34a228cc3e39df03f048 Mon Sep 17 00:00:00 2001
 From: Project Nexus <nexus@localhost>
 Date: Sat, 19 Dec 2026 15:21:26 +0100
 Subject: [PATCH] wifi: wcn36xx: remember a scan offload that never answers
@@ -8,12 +8,13 @@ UPDATE_CHANNEL_LIST (WCN3660 on APQ8064, firmware API 1.4.1.2). The
 driver then drops the capability and scans in software, but the
 capability bitmap is filled again by the feature exchange on every
 start. NetworkManager restarts the interface after its first scan
-(random MAC), so the next scan waits another 10 s for the same
-missing answer, holding the HAL mutex: the first connection after
-boot came ~25 s later than it could.
+(random MAC), so a later scan can wait another 10 s for the same
+missing answer, holding the HAL mutex: on the Nexus 4 one or two
+such waits per boot, and the first connection came ~10 s late.
 
 Keep the failure in struct wcn36xx, which lives as long as the
 driver is bound, and go straight to software scan once it is set.
+The first offload request still times out once.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
