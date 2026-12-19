@@ -228,3 +228,10 @@ K43 più `0080`: `a3xx_submit()` chiude ogni invio con la scrittura fittizia `CP
 K42 più `0081`; `0079` e `0080` (le prove K43 e K44) passano in `patches-prove/` e non vengono applicate.
 
 `0081` corregge l'attesa del flush dell'mdp4. Il "vblank" del crtc mdp4 è l'interrupt di fine DMA. In circa un commit su sei i bit di `OVERLAY_FLUSH` si azzerano poco dopo, in mediana 0,07 ms. `mdp4_crtc_wait_for_flush_done()` si svegliava con l'interrupt, li trovava ancora alzati e dormiva fino all'interrupt successivo, 17,5 ms dopo. Il commit seguente aspettava dietro a questo e un fotogramma pronto restava a schermo un vblank in più (dal 16 al 22 % dei commit nelle animazioni). Ora, dopo ogni interrupt, se i bit sono ancora alzati li ricontrolla per al massimo 1 ms prima di tornare a dormire. Misura: `tools/flushwatch` (sola lettura del registro, accanto a ftrace) nel repository di Project Nexus.
+
+## K46
+
+K45 più `0082` e `0083`.
+
+- `0082`: ogni IOMMU dell'APQ8064 ha due interrupt di contesto, prima quello sicuro e poi quello non sicuro. Il driver ascoltava quello sicuro e ci mandava gli errori (`IRPTNDX` 0). Sul Nexus 4 quelle linee appartengono a TrustZone: Linux le abilita, ma `GICD_ISENABLER` le rilegge spente (SPI 61, 63, 69, 210). Quindi nessun errore di pagina arrivava a Linux, e il contesto, impostato per fermarsi sull'errore (`CFCFG` = 1), teneva fermo l'accesso della GPU o dell'MDP per sempre. Ora il driver usa l'interrupt non sicuro (`IRPTNDX` 1), come Android, e il gestore registra l'errore, cancella `FSR` e chiude l'accesso fermo con `RESUME`.
+- `0083`: il pannello LGIT mandava "display off" e "sleep in" da `.unprepare`, quando il flusso video è già fermo. Alla sospensione l'host DSI aspettava invano la fine di un fotogramma e il comando andava in timeout, saltando la sequenza di standby LG. Ora la sequenza è in `.disable`.

@@ -1,0 +1,68 @@
+From a29f37ff1201e68a55b06035296b1512abf2ddfd Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Sat, 19 Dec 2026 08:26:50 +0100
+Subject: [PATCH 83/83] drm/panel: mako: send the off sequence in .disable,
+ while video runs
+
+The LGIT panel driver sent DCS display off and enter sleep from
+.unprepare. The DSI host runs in video mode and sends a command in the
+blanking time of the video stream, but by .unprepare the encoder has
+stopped the stream: on suspend the host waited for a video done that
+never came, display off failed with -ETIMEDOUT after about 200 ms, and
+the LG standby commands that follow were skipped before the power was
+cut. Send the whole off sequence from .disable instead and keep only the
+power down in .unprepare.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/gpu/drm/panel/panel-mako.c | 18 +++++++++++++++---
+ 1 file changed, 15 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/gpu/drm/panel/panel-mako.c b/drivers/gpu/drm/panel/panel-mako.c
+index 7aa5839ea..575591bc0 100644
+--- a/drivers/gpu/drm/panel/panel-mako.c
++++ b/drivers/gpu/drm/panel/panel-mako.c
+@@ -72,7 +72,13 @@ static int mako_prepare(struct drm_panel *panel)
+ 	power_down(p);
+ 	return ret;
+ }
+-static int mako_unprepare(struct drm_panel *panel)
++/*
++ * In video mode the DSI host sends a command in the blanking time of the video
++ * stream, which has stopped by the time .unprepare runs (the DCS display off
++ * then timed out and the rest of the off sequence was skipped): send the off
++ * sequence here, while the stream still runs.
++ */
++static int mako_disable(struct drm_panel *panel)
+ {
+ 	struct mako_panel *p = container_of(panel, struct mako_panel, panel);
+ 	int ret = send_set(p, off_set_1, ARRAY_SIZE(off_set_1));
+@@ -80,9 +86,14 @@ static int mako_unprepare(struct drm_panel *panel)
+ 	msleep(20);
+ 	if (!ret)
+ 		ret = send_set(p, off_set_2, ARRAY_SIZE(off_set_2));
+-	power_down(p);
+ 	return ret;
+ }
++static int mako_unprepare(struct drm_panel *panel)
++{
++	struct mako_panel *p = container_of(panel, struct mako_panel, panel);
++	power_down(p);
++	return 0;
++}
+ static const struct drm_display_mode mode = {
+ 	.clock = 75571, .hdisplay = 768, .hsync_start = 776, .hsync_end = 780, .htotal = 960,
+ 	.vdisplay = 1280, .vsync_start = 1288, .vsync_end = 1290, .vtotal = 1312,
+@@ -93,7 +104,8 @@ static int get_modes(struct drm_panel *panel, struct drm_connector *connector)
+ 	return drm_connector_helper_get_modes_fixed(connector, &mode);
+ }
+ static const struct drm_panel_funcs funcs = {
+-	.prepare = mako_prepare, .unprepare = mako_unprepare, .get_modes = get_modes,
++	.prepare = mako_prepare, .disable = mako_disable, .unprepare = mako_unprepare,
++	.get_modes = get_modes,
+ };
+ static int mako_probe(struct mipi_dsi_device *dsi)
+ {
+-- 
+2.56.1
+

@@ -1,0 +1,152 @@
+From 3271e204b5f3c7bafc0f57196f66c0c3297f78a6 Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Sat, 19 Dec 2026 08:44:20 +0100
+Subject: [PATCH 82/83] iommu/msm: take context faults on the non-secure
+ interrupt, and resume
+
+Each APQ8064 IOMMU has a secure and a non-secure context interrupt, in
+this order in the DT. The driver requested the first one and routed the
+context faults to it (IRPTNDX 0). On the Nexus 4 the secure world owns
+those lines: Linux requests and enables them, but GICD_ISENABLER reads
+them back as disabled (SPI 61, 63, 69 and 210), so no context fault ever
+reached Linux. The contexts stall on a fault (CFCFG = 1), so a GPU or
+MDP transaction that faulted stayed stalled with nobody to resume it.
+The handler would not have helped either: it cleared FSR without
+resuming the transaction, and always returned IRQ_NONE.
+
+Listen to the non-secure interrupt when the IOMMU has one and route the
+faults to it (IRPTNDX 1), as the Android driver does. In the handler,
+log the fault (rate limited), clear FSR and terminate the stalled
+transaction with RESUME, and return IRQ_HANDLED when there was one.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/iommu/msm_iommu.c | 45 +++++++++++++++++++++++++++------------
+ drivers/iommu/msm_iommu.h |  1 +
+ 2 files changed, 32 insertions(+), 14 deletions(-)
+
+diff --git a/drivers/iommu/msm_iommu.c b/drivers/iommu/msm_iommu.c
+index 08e4ba093..1ca9b2250 100644
+--- a/drivers/iommu/msm_iommu.c
++++ b/drivers/iommu/msm_iommu.c
+@@ -254,7 +254,7 @@ static void __reset_context(void __iomem *base, int ctx)
+ 	SET_TLBLKCR(base, ctx, 0);
+ }
+ 
+-static void __program_context(void __iomem *base, int ctx,
++static void __program_context(void __iomem *base, int ctx, int irptndx,
+ 			      struct msm_priv *priv)
+ {
+ 	__reset_context(base, ctx);
+@@ -281,8 +281,8 @@ static void __program_context(void __iomem *base, int ctx,
+ 	/* Invalidate the TLB for this context */
+ 	SET_CTX_TLBIALL(base, ctx, 0);
+ 
+-	/* Set interrupt number to "secure" interrupt */
+-	SET_IRPTNDX(base, ctx, 0);
++	/* Route context faults to the interrupt the driver listens to */
++	SET_IRPTNDX(base, ctx, irptndx);
+ 
+ 	/* Enable context fault interrupt */
+ 	SET_CFEIE(base, ctx, 1);
+@@ -433,7 +433,7 @@ static int msm_iommu_attach_dev(struct iommu_domain *domain, struct device *dev,
+ 				}
+ 				config_mids(iommu, master);
+ 				__program_context(iommu->base, master->num,
+-						  priv);
++						  iommu->irptndx, priv);
+ 			}
+ 			__disable_clocks(iommu);
+ 			list_add(&iommu->dom_node, &priv->list_attached);
+@@ -663,6 +663,7 @@ static int qcom_iommu_of_xlate(struct device *dev,
+ irqreturn_t msm_iommu_fault_handler(int irq, void *dev_id)
+ {
+ 	struct msm_iommu_dev *iommu = dev_id;
++	irqreturn_t handled = IRQ_NONE;
+ 	unsigned int fsr;
+ 	int i, ret;
+ 
+@@ -673,26 +674,31 @@ irqreturn_t msm_iommu_fault_handler(int irq, void *dev_id)
+ 		goto fail;
+ 	}
+ 
+-	pr_err("Unexpected IOMMU page fault!\n");
+-	pr_err("base = %08x\n", (unsigned int)iommu->base);
+-
+ 	ret = __enable_clocks(iommu);
+ 	if (ret)
+ 		goto fail;
+ 
+ 	for (i = 0; i < iommu->ncb; i++) {
+ 		fsr = GET_FSR(iommu->base, i);
+-		if (fsr) {
+-			pr_err("Fault occurred in context %d.\n", i);
+-			pr_err("Interesting registers:\n");
++		if (!fsr)
++			continue;
++		if (printk_ratelimit()) {
++			pr_err("%s: unexpected page fault in context %d\n",
++			       dev_name(iommu->dev), i);
+ 			print_ctx_regs(iommu->base, i);
+-			SET_FSR(iommu->base, i, 0x4000000F);
+ 		}
++		SET_FSR(iommu->base, i, 0x4000000F);
++		/*
++		 * The context stalls on a fault (CFCFG): terminate the
++		 * stalled transaction, or the master waits for ever.
++		 */
++		SET_RESUME(iommu->base, i, 1);
++		handled = IRQ_HANDLED;
+ 	}
+ 	__disable_clocks(iommu);
+ fail:
+ 	spin_unlock(&msm_iommu_lock);
+-	return 0;
++	return handled;
+ }
+ 
+ static struct iommu_ops msm_iommu_ops = {
+@@ -750,7 +756,18 @@ static int msm_iommu_probe(struct platform_device *pdev)
+ 	}
+ 	ioaddr = r->start;
+ 
+-	iommu->irq = platform_get_irq(pdev, 0);
++	/*
++	 * Each IOMMU has a secure and a non-secure context interrupt, in this
++	 * order. The secure one can belong to the secure world, as on the
++	 * Nexus 4 where Linux never receives it: listen to the non-secure one
++	 * when there is one, and route the context faults to it.
++	 */
++	iommu->irq = platform_get_irq_optional(pdev, 1);
++	iommu->irptndx = 1;
++	if (iommu->irq < 0) {
++		iommu->irq = platform_get_irq(pdev, 0);
++		iommu->irptndx = 0;
++	}
+ 	if (iommu->irq < 0)
+ 		return -ENODEV;
+ 
+@@ -778,7 +795,7 @@ static int msm_iommu_probe(struct platform_device *pdev)
+ 	ret = devm_request_threaded_irq(iommu->dev, iommu->irq, NULL,
+ 					msm_iommu_fault_handler,
+ 					IRQF_ONESHOT | IRQF_SHARED,
+-					"msm_iommu_secure_irpt_handler",
++					"msm_iommu_irpt_handler",
+ 					iommu);
+ 	if (ret) {
+ 		pr_err("Request IRQ %d failed with ret=%d\n", iommu->irq, ret);
+diff --git a/drivers/iommu/msm_iommu.h b/drivers/iommu/msm_iommu.h
+index ddae37809..63ac801d8 100644
+--- a/drivers/iommu/msm_iommu.h
++++ b/drivers/iommu/msm_iommu.h
+@@ -50,6 +50,7 @@ struct msm_iommu_dev {
+ 	int ncb;
+ 	struct device *dev;
+ 	int irq;
++	int irptndx;
+ 	struct clk *clk;
+ 	struct clk *pclk;
+ 	struct list_head dev_node;
+-- 
+2.56.1
+
