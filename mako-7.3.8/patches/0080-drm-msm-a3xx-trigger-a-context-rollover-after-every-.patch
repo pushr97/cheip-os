@@ -1,0 +1,47 @@
+From bb09d1b0b9f8429a42990f96500077a143ee98e9 Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Sat, 19 Dec 2026 01:23:43 +0100
+Subject: [PATCH] drm/msm/a3xx: trigger a context rollover after every
+ submission
+
+The downstream kgsl driver ends every A3xx submission with a dummy
+CP_SET_CONSTANT to HLSQ_CL_KERNEL_GROUP_X "to trigger context rollover".
+a3xx_submit() carries the same packets under #if 0. Emit them.
+
+On the Nexus 4 (APQ8064, Adreno 320) the GPU hangs with HLSQ, VFD, VPC
+and PC busy and the SP idle, more often when two processes submit work
+in turn and above 200 MHz. This is a test of whether the missing
+rollover is part of it.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/gpu/drm/msm/adreno/a3xx_gpu.c | 11 +++++++----
+ 1 file changed, 7 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/gpu/drm/msm/adreno/a3xx_gpu.c b/drivers/gpu/drm/msm/adreno/a3xx_gpu.c
+index d257b1795..a104b6a26 100644
+--- a/drivers/gpu/drm/msm/adreno/a3xx_gpu.c
++++ b/drivers/gpu/drm/msm/adreno/a3xx_gpu.c
+@@ -74,12 +74,15 @@ static void a3xx_submit(struct msm_gpu *gpu, struct msm_gem_submit *submit)
+ 	OUT_RING(ring, rbmemptr(ring, fence));
+ 	OUT_RING(ring, submit->seqno);
+ 
+-#if 0
+-	/* Dummy set-constant to trigger context rollover */
++	/*
++	 * Dummy set-constant to trigger context rollover, as the downstream
++	 * kgsl driver does after every submission on A3xx. Register type
++	 * 0x4 << 16 selects the context registers, offset from 0x2000;
++	 * 0x2215 is HLSQ_CL_KERNEL_GROUP_X.
++	 */
+ 	OUT_PKT3(ring, CP_SET_CONSTANT, 2);
+-	OUT_RING(ring, CP_REG(REG_A3XX_HLSQ_CL_KERNEL_GROUP_X_REG));
++	OUT_RING(ring, (0x4 << 16) | (0x2215 - 0x2000));
+ 	OUT_RING(ring, 0x00000000);
+-#endif
+ 
+ 	adreno_flush(gpu, ring, REG_AXXX_CP_RB_WPTR);
+ }
+-- 
+2.56.1
+

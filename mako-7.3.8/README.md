@@ -218,3 +218,7 @@ Quando una corsa si guasta, si blocca dall'inizio alla fine; succede soprattutto
 K42 più `0079`: `__flush_iotlb_range()` del driver `msm_iommu` faceva avanzare l'indirizzo dentro il ciclo dei contesti senza riportarlo all'inizio. Solo il primo contesto della prima IOMMU invalidava l'intervallo giusto; gli altri invalidavano quello subito dopo. La GPU dell'APQ8064 passa da due IOMMU (gfx3d e gfx3d1, una per porta AXI), quindi la seconda teneva traduzioni vecchie della prima pagina di ogni buffer liberato, e dopo una mappatura non invalidava nulla del nuovo intervallo. Un buffer nuovo allo stesso indirizzo poteva così finire, dalla seconda porta, sulla pagina fisica vecchia.
 
 Sintomo sul Nexus 4 (19/12, R119 a 320 MHz): blocchi che restano legati al processo. Ogni recupero si blocca allo stesso punto, con gli stessi contatori; il processo successivo può andare pulito. I registri dei clock sono identici nelle corse buone e in quelle guaste.
+
+## K44
+
+K43 più `0080`: `a3xx_submit()` chiude ogni invio con la scrittura fittizia `CP_SET_CONSTANT` su `HLSQ_CL_KERNEL_GROUP_X` "per forzare il passaggio di contesto" (context rollover), come fa kgsl. Mainline la teneva sotto `#if 0`. È una prova: la GPU del Nexus 4 si blocca con HLSQ, VFD, VPC e PC occupati, più spesso quando due processi inviano lavoro a turno e sopra i 200 MHz.
