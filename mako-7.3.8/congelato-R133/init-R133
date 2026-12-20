@@ -1,0 +1,997 @@
+#!/bin/sh
+# Project Nexus: Mako R133 (19/12/2026) — kernel K50, GPU a 200 MHz. Cheip OS INSTALLATO.
+# R133 = R131 con bluealsad (bluez-alsa 5) avviato dopo bluetoothd, se installato:
+# l'audio verso le cuffie Bluetooth (la shell scrive /etc/asound.conf per bluealsa).
+# R131 = R130 con il DT della GPU a 200 MHz di massimo: a 266 MHz la shell da sola
+# va meglio, ma con due programmi sulla GPU (es. la shell e Cheip Web) i blocchi
+# aumentano (tests/20261219-r130-due).
+# R130 = R129 con il kernel K50 e wcn36xx caricato con scan_offload=0: il
+# firmware del WCN3660 dichiara lo scan offload ma non risponde, e la prima
+# scansione aspettava 10 s a ogni avvio.
+# R129 = R128 con il DT della GPU fino a 266,667 MHz (cpufreq-bozza/mako-gpu266.dtsi):
+# l'init non cambia, solo le etichette.
+# R128 = R127 con il kernel K49 (K48 + wcn36xx che ricorda lo scan offload a cui
+# il firmware non risponde: niente piu' attese di 10 s del Wi-Fi a ogni avvio).
+# R127 = R126 con il controllo del WCNSS (Wi-Fi e Bluetooth). Il 19/12 un avvio
+# di R120 ha avuto "failed to authenticate image and release reset": TrustZone
+# ha rifiutato il firmware, niente Wi-Fi ne' Bluetooth, e l'init aspettava 30 s
+# wlan0 e altri 30 s hci0 (shell a ~75 s). Ora l'init lo riconosce dal dmesg,
+# lo scrive nel registro, riprova una volta e non aspetta hci0 a vuoto.
+# R126 = R124 con il kernel K48 (K46 + wcn36xx senza il canale 144) e la prova
+# del power collapse e del CPUFreq legata alla revisione: il file di prova
+# contiene la revisione che l'ha aperta, e una prova interrotta spegne power
+# collapse e CPUFreq solo se e' della stessa revisione che sta partendo.
+# Prima un blocco di un'immagine di prova avviata dalla RAM li spegneva anche
+# all'immagine installata (19/12, dalle 09:35: CPU0 ferma a ~917 MHz, CPU1-3 a
+# ~532 MHz). Quando restano spenti, il registro lo dice con una riga "nota".
+# R124 = R123 con il kernel K46 (errori della IOMMU sull'interrupt non sicuro,
+# sequenza di spegnimento del pannello in .disable); init uguale.
+# R123 = R122 (K42 + init di R120) con il kernel K45 (attesa del flush mdp4) e la
+# shell su tutti e quattro i core: via il "taskset -c 0" di R49, messo quando
+# CPU1-3 erano ferme a 27 MHz (da R118 vanno tutte fino a 1512 MHz).
+# R122 = R120 con il kernel K42 (correzioni dei clock della GPU K39-K41).
+# R120 = R118 con il registro degli avvii e delle uscite
+# (/mnt/cache/cheip-spegnimenti.txt): ogni uscita voluta dell'init scrive il
+# motivo e chiude le prove del power collapse e del CPUFreq, ogni avvio scrive
+# perche' il PMIC si e' acceso (vedi evento(), uscita() e avvio_registra()).
+# R118 = R117 con la variante "-cpufreq" senza il livello GPU a 320 MHz.
+# R117 = R116 con il CPUFreq automatico nelle immagini "-cpufreq": se il DT ha
+# la tabella OPP dei core, l'init carica krait_cc dopo il power collapse e
+# mette schedutil; un blocco durante la prova fa saltare il CPUFreq agli avvii
+# seguenti (/mnt/cache/cheip-cpufreq-off).
+# R116 = R115 con kernel K38: PLL_CLAMP su ogni core Krait prima del power
+# collapse (CPU0 non rallenta più al 69 %).
+# R115 = R114 con kernel K37 (bit 10 di CP15 c15/c0/2 azzerato dopo ogni
+# power collapse, come Android).
+# R114 = R113 con kernel K36 (GPU di nuovo a 200 MHz al massimo): registri AVS del Krait salvati, azzerati e
+# ripristinati attorno al power collapse (CPU0 non rallenta più).
+# R113 = R112 con kernel K34 (GPU fino a 320 MHz; krait-cc con la mappa del mux secondario
+# corretta, di nuovo in /test-modules; variante "cpufreq" con il DTB di
+# cpufreq-bozza/). Init invariato a parte i nomi.
+# R112 = R111 con kernel K32: in /test-modules anche krait_mux_dump (sola
+# lettura dei mux dei clock di L2 e core). Init invariato a parte i nomi.
+# R111 = R110 con kernel K31 (periodo del PWM della vibrazione corretto; LED
+# alimentato solo nelle immagini "-led", dove il DTB tiene qcom,led-source).
+# Init: come R110, piu' il ritorno alla shell Cheip se ztMETRO si chiude 3 volte
+# in 5 minuti.
+# R110 = R108 con la sessione ztOS: con cheip.session=ztos nella riga di comando
+# (immagine mako-R110-ztos.img) l'init avvia ztMETRO (/opt/ztos/session.sh nella
+# chroot) al posto della shell Cheip, con lo stesso rilancio se esce. Senza
+# /opt/ztos/session.sh parte comunque la shell Cheip.
+# R108 = R107 con kernel K29: il controllore dei clock Krait (modulo di prova
+# krait_cc in /test-modules, da caricare a mano con l'autore presente; non va
+# scaricato). Init invariato a parte i nomi.
+# R107 = R106 con kernel K28: la vibrazione (moduli di prova pwm-clk e
+# pwm-vibra in /test-modules, da caricare a mano con l'autore presente:
+# L16 alimenta anche l'autofocus delle fotocamere). Init invariato a parte i
+# nomi.
+# R106 = R105 con kernel K27 (watchdog avviato nel primo secondo del kernel) e
+# un limite all'avvio: se dopo 180 s l'init non ha finito (niente "init idle",
+# ricarica da spento non partita, nessun errore gestito da fail), il ciclo
+# smette di accarezzare il watchdog e il telefono si riavvia in 30 s. Prima un
+# init bloccato teneva vivo il watchdog per sempre (R105 normale dalla RAM,
+# 16/12 17:54: telefono irraggiungibile).
+# R105 = R104 con kernel K26: corrente della batteria dal CCADC (current_now)
+# e percentuale senza la caduta di tensione dovuta alla corrente. Init
+# invariato a parte i nomi.
+# R104 = R103 con kernel K25: il WFI dei Krait non gira piu' a vuoto (bit 17
+# del registro di controllo dell'energia azzerato attorno al WFI, come in
+# Android), quindi il WFI resta attivo accanto al power collapse. Con il file
+# /mnt/cache/cheip-wfi-off il WFI si disattiva come in R103.
+# R103 = R102 con lo spegnimento dei core inattivi (power collapse) attivo
+# all'avvio, anche nella ricarica da spento: moduli spm e cpuidle-qcom-spm,
+# solo lo stato SPC (il WFI su questo SoC esce subito e lascia i core a girare
+# a vuoto: ~1,4 W in piu'). Protezione: se un avvio si ferma entro 60 s dal
+# caricamento, gli avvii seguenti saltano il power collapse finche' non si
+# cancella /mnt/cache/cheip-cpuidle-off.
+# R102 = R98 con kernel K24 (LED di notifica; spegnimento dei core inattivi
+# come moduli spm.ko e cpuidle-qcom-spm.ko, non caricati all'avvio) e una
+# modalita' "senza schermo" per le prove a distanza: con cheip.headless nella
+# riga di comando niente shell, Wi-Fi (NetworkManager) e Bluetooth, schermo
+# spento; restano rete USB, SSH, watchdog e controllo della carica.
+# R98 = R97 con kernel K21: il driver di carica avvisa il controller USB
+# quando il cavo arriva o va via (extcon), cosi' il gadget riparte anche dopo
+# un distacco. input_watch non prende piu' lo stato "not attached" col cavo
+# presente per un caricatore da muro (con R96 il PC, non riagganciato, ha
+# dato 1100 mA) e scrive in stages.txt ogni cambio di cavo o di stato USB.
+# R97 = R96 con tre generazioni di log su cache (cheip-log, .prev, .prev2):
+# un avvio in piu' (per esempio quello fatto apposta per leggere i log) non
+# cancella il log dell'avvio precedente.
+# R96 = R95 con kernel K20 (limite di corrente in ingresso scrivibile): col
+# caricatore da muro l'ingresso sale da 500 a 1100 mA, come in Android
+# originale. Il caricatore si riconosce dal gadget USB: un computer lo
+# configura, un caricatore da muro no. Per questo anche la "ricarica da
+# spento" attiva un gadget (solo una porta seriale muta).
+# R95 = R94 con kernel K19 (timer di pre-carica del PM8921 al massimo) e
+# "ricarica da spento" piu' leggera: pannello spento dopo 15 s, controlli
+# senza processi ogni 2 s, storico della carica in charge.txt. Sotto 3,0 V
+# col cavo (3,3 V senza) Cheip OS si spegne pulito.
+# R94 = R93 con kernel K18: il watchdog parte gia' nel kernel (avvii bloccati
+# prima dell'init ora finiscono in un riavvio), bootstatus del watchdog nel
+# segno precoce, spegnimento pulito sotto 3,3 V di batteria.
+# R90: spegnimento/riavvio dal menu della shell fatti
+# dall'init (richiesta da doas su /run/cheip-power) + modalita' "ricarica da
+# spento" (androidboot.mode=charger: niente Cheip OS, solo carica).
+# R91 = R90 + Bluetooth (kernel K16: btqcomsmd; BlueZ nel rootfs): indirizzo
+# fisso generato sul telefono, bluetoothd nella chroot.
+# R93 = R92 con kernel K17 e i moduli di prova SLIMbus/WCD9310 in
+# /test-modules (non caricati all'avvio).
+# Root persistente su userdata (p23, ext4) senza overlay ne' scadenza: Wi-Fi,
+# impostazioni e dati restano tra un avvio e l'altro. Rete USB NCM + SSH (solo
+# chiave) sempre attivi. Base: init R85 (moduli, display, touch, NM, shell).
+
+B=/bin/busybox
+REV=R133
+ROOTDEV=/dev/mmcblk0p23
+
+$B mount -t devtmpfs devtmpfs /dev
+$B mount -t proc proc /proc
+$B mount -t sysfs sysfs /sys
+
+# R93: prima di tutto un segno su cache (cheip-early.txt, in coda): uptime, riga
+# di comando del kernel e log del kernel fino a qui. Serve a capire se, avviato
+# dalla partizione boot, il kernel arriva all'init.
+$B mkdir -p /mnt/cache
+for i in $($B seq 1 25); do
+    $B grep -q ' /mnt/cache ' /proc/mounts && break
+    $B grep -qx PARTNAME=cache /sys/class/block/mmcblk0p22/uevent 2>/dev/null &&
+        $B mount -t ext4 -o rw,noatime,nosuid,nodev,noexec /dev/mmcblk0p22 /mnt/cache && break
+    $B sleep 1
+done
+if $B grep -q ' /mnt/cache ' /proc/mounts; then
+    { echo "===== $REV init a $($B cut -d' ' -f1 /proc/uptime) s"
+      $B sed -E 's/[0-9a-f]{16}/<SER>/g' /proc/cmdline
+      $B ls -l /dev/watchdog* 2>&1
+      echo "watchdog bootstatus $($B cat /sys/class/watchdog/watchdog0/bootstatus 2>&1) stato $($B cat /sys/class/watchdog/watchdog0/state 2>&1)"
+      $B dmesg | $B sed -E 's/[0-9a-f]{16}/<SER>/g; s/([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}/<MAC>/g'
+    } >> /mnt/cache/cheip-early.txt 2>&1
+    $B sync
+fi
+
+# R120: registro permanente di avvii e uscite, /mnt/cache/cheip-spegnimenti.txt
+# (non ruota con cheip-log; restano le ultime 500 righe). Una riga per evento:
+# ora italiana | uptime | batteria (%, mV, cavo) | evento.
+# Ogni uscita voluta dell'init passa da uscita(): scrive il motivo e toglie i
+# file di prova del power collapse e del CPUFreq. Un riavvio voluto mostra che
+# il sistema era vivo: la prova riparte all'avvio seguente invece di contare
+# come un blocco (18/12: il tasto premuto nella ricarica da spento entro 60 s
+# dall'avvio aveva spento power collapse e CPUFreq).
+EVLOG=/mnt/cache/cheip-spegnimenti.txt
+evento() {  # $* = testo; niente se cache non e' montata
+    $B grep -q ' /mnt/cache ' /proc/mounts || return 0
+    local p=/sys/class/power_supply/pm8921-battery mv
+    mv=$($B cat $p/voltage_now 2>/dev/null)
+    case "$mv" in ''|*[!0-9]*) mv='?' ;; *) mv=$((mv / 1000)) ;; esac
+    echo "$(TZ=CET-1CEST,M3.5.0,M10.5.0/3 $B date '+%Y-%m-%d %H:%M:%S %Z') | $($B cut -d' ' -f1 /proc/uptime) s | $($B cat $p/capacity 2>/dev/null)% $mv mV cavo $($B cat /sys/class/power_supply/pm8921-usb/online 2>/dev/null) | $*" >> $EVLOG
+    $B sync
+}
+uscita() {  # $* = "spegnimento: motivo" o "riavvio: motivo"
+    $B rm -f /mnt/cache/cheip-cpuidle-prova /mnt/cache/cheip-cpufreq-prova
+    evento "$*"
+}
+
+# Watchdog hardware (qcom-wdt, 30 s): accarezzato ogni 10 s da un processo figlio.
+# Un blocco del kernel riavvia il telefono. Allo spegnimento dal menu della shell
+# (killall5) il ciclo muore: se poweroff si bloccasse, il watchdog riavvia.
+WDT_START=assente
+if [ -c /dev/watchdog ]; then
+    ( exec 3>/dev/watchdog || exit 1
+      while :; do
+          # R106: avvio non finito dopo 180 s: niente piu' carezze, riavvio in 30 s
+          if [ ! -e /tmp/cheip-boot-ok ] && [ ! -e /tmp/cheip-boot-failed ] &&
+             [ "$($B cut -d. -f1 /proc/uptime)" -gt 180 ]; then
+              echo "cheip init: avvio non finito dopo 180 s, il watchdog riavvia" > /dev/kmsg
+              evento "nota: avvio non finito dopo 180 s, il watchdog riavvia"
+              while :; do $B sleep 3600; done
+          fi
+          echo 1 >&3; $B sleep 10
+      done ) &
+    WDT_START="ciclo pid $! a $($B cut -d' ' -f1 /proc/uptime) s"
+fi
+
+$B mkdir -p /sys/kernel/debug
+$B mount -t debugfs debugfs /sys/kernel/debug
+$B mkdir -p /mnt/cache /mnt/cheip
+
+# R120: riga d'avvio nel registro. Se l'ultima riga e' un altro avvio, il
+# sistema si e' fermato senza passare dall'init (blocco, panic, tasto tenuto
+# premuto, batteria) oppure girava un'immagine senza registro.
+# Il PMIC dice perche' si e' acceso l'ultima volta da spento: PON_CNTL_3
+# (0x01D), bit 2-0, lo stesso registro della riga "PMIC Restart Reason" del
+# kernel Android; i riavvii a caldo non lo cambiano. 18/12: 0x93, cioe' 3 =
+# caricatore USB, dopo lo spegnimento delle 08:30 col cavo collegato.
+avvio_registra() {
+    $B grep -q ' /mnt/cache ' /proc/mounts || return 0
+    local r m n
+    if [ -f $EVLOG ]; then
+        n=$($B wc -l < $EVLOG)
+        if [ "${n:-0}" -gt 600 ] 2>/dev/null; then
+            $B tail -n 500 $EVLOG > $EVLOG.tmp && $B mv $EVLOG.tmp $EVLOG
+        fi
+        case "$($B tail -n 1 $EVLOG)" in
+            *'| avvio '*) evento "nota: nessuna uscita registrata per l'avvio precedente" ;;
+        esac
+    fi
+    r=$($B dd if=/sys/kernel/debug/regmap/500000.ssbi:pmic/registers bs=8 skip=29 count=1 2>/dev/null)
+    case "$r" in
+        "01d: "[0-9a-f][0-9a-f])
+            r=${r#01d: }
+            case $((0x$r & 7)) in
+                1) m="cavo" ;;
+                2) m="tasto di accensione" ;;
+                3) m="caricatore USB" ;;
+                4) m="calo improvviso di tensione (SMPL)" ;;
+                5) m="sveglia RTC" ;;
+                6) m="reset hardware" ;;
+                7) m="trigger generico" ;;
+                *) m="sconosciuto" ;;
+            esac
+            m="$m (0x$r)" ;;
+        *) m="non letto" ;;
+    esac
+    if $B grep -q 'androidboot.mode=charger' /proc/cmdline; then n="ricarica da spento"
+    elif $B grep -q 'cheip.headless' /proc/cmdline; then n="senza schermo"
+    elif $B grep -q 'cheip.session=ztos' /proc/cmdline; then n="sessione ztOS"
+    else n="Cheip OS"
+    fi
+    [ -d /sys/firmware/devicetree/base/opp-table-cpu ] && n="$n, cpufreq"
+    evento "avvio $REV ($n) | PMIC acceso da: $m | $($B grep -o 'bootreason=[^ ]*' /proc/cmdline) $($B grep -o 'lge.reset=[^ ]*' /proc/cmdline)"
+}
+avvio_registra
+
+# Messaggio sullo schermo (console fb su tty1), usato solo per gli errori
+screen() {
+    printf '\n\n\n   Cheip OS %s\n\n   %s\n\n   Soccorso: Power + Volume giu,\n   poi "Recovery mode".\n' \
+        "$REV" "$*" > /dev/tty1 2>/dev/null
+}
+
+# Errore grave: niente cicli di riavvio. Log, messaggio a schermo, 10 minuti per
+# leggerlo (o collegarsi al soccorso), poi spegnimento.
+fail() {
+    $B touch /tmp/cheip-boot-failed  # R106: errore gestito, il watchdog resta accarezzato
+    echo "$REV ERROR: $*"
+    echo "ERROR: $*" >> "$LOG/stages.txt"
+    evento "nota: errore grave: $*"
+    $B dmesg > "$LOG/dmesg" 2>/dev/null
+    $B sync
+    screen "Errore: $*"
+    $B sleep 600
+    uscita "spegnimento: 10 minuti dopo l'errore grave"
+    $B sync
+    $B poweroff -f
+    while true; do $B sleep 60; done
+}
+
+# Log su cache (p22). R97: i log dei due avvii precedenti restano in
+# cheip-log.prev e cheip-log.prev2.
+LOG=/mnt/cache/cheip-log
+for i in $($B seq 1 25); do
+    $B grep -q ' /mnt/cache ' /proc/mounts && break
+    if $B grep -qx PARTNAME=cache /sys/class/block/mmcblk0p22/uevent &&
+        $B mount -t ext4 -o rw,noatime,nosuid,nodev,noexec \
+        /dev/mmcblk0p22 /mnt/cache; then
+        break
+    fi
+    $B sleep 1
+done
+if $B grep -q ' /mnt/cache ' /proc/mounts; then
+    $B rm -rf "$LOG.prev2"
+    [ -d "$LOG.prev" ] && $B mv "$LOG.prev" "$LOG.prev2"
+    [ -d "$LOG" ] && $B mv "$LOG" "$LOG.prev"
+else
+    LOG=/tmp/cheip-log  # cache non disponibile: log solo in RAM
+fi
+$B mkdir -p "$LOG"
+echo "log ready ($LOG)" > "$LOG/stages.txt"
+$B sync
+
+$B mkdir -p /sys/fs/pstore
+$B mount -t pstore pstore /sys/fs/pstore 2>/dev/null
+if [ -n "$($B ls /sys/fs/pstore 2>/dev/null)" ]; then
+    $B mkdir -p "$LOG/pstore"
+    $B cp /sys/fs/pstore/* "$LOG/pstore/" 2>/dev/null
+fi
+exec > "$LOG/boot.log" 2>&1
+
+echo "===== PROJECT NEXUS: MAKO $REV (installato) ====="
+$B uname -a
+echo "watchdog: $WDT_START"
+HEADLESS=
+$B grep -q 'cheip.headless' /proc/cmdline && HEADLESS=1 && echo "senza schermo: niente shell, Wi-Fi e Bluetooth"
+
+mask_mac() { $B sed -E 's/([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}/<MAC>/g'; }
+
+# R93: spegnimento o riavvio puliti, fatti dall'init (fuori dalla chroot):
+# chiude tutti i processi tranne PID 1 e il chiamante, smonta, mette i dischi
+# in sola lettura, poi chiede al kernel di spegnere (PS_HOLD) o riavviare.
+# Usato dal menu della shell (via doas) e dalla modalita' ricarica.
+power_down() {  # $1 = off | reboot, $2 = motivo (per il registro, R120)
+    echo "power $1 a $($B cut -d' ' -f1 /proc/uptime) s" >> "$LOG/stages.txt"
+    if [ "$1" = reboot ]; then uscita "riavvio: $2"; else uscita "spegnimento: $2"; fi
+    $B dmesg | mask_mac > "$LOG/dmesg" 2>/dev/null
+    $B cp /mnt/cheip/run/sshd.log "$LOG/sshd.log" 2>/dev/null
+    $B sync
+    # kill della shell (builtin): kill(-1) risparmia PID 1 e il chiamante, cioe'
+    # questo sottoprocesso; con "$B kill" morirebbe anche lui
+    kill -15 -1 2>/dev/null
+    $B sleep 2
+    kill -9 -1 2>/dev/null
+    $B sleep 1
+    for m in /mnt/cheip/tmp /mnt/cheip/run /mnt/cheip/dev/pts /mnt/cheip/dev \
+             /mnt/cheip/proc /mnt/cheip/sys; do
+        $B grep -q " $m " /proc/mounts && { $B umount "$m" 2>/dev/null || $B umount -l "$m"; }
+    done
+    $B mount -o remount,ro /mnt/cheip 2>/dev/null
+    $B sync
+    # cache resta aperta dal log dell'init: sola lettura d'emergenza per tutti
+    echo u > /proc/sysrq-trigger
+    $B sleep 1
+    $B sync
+    if [ "$1" = reboot ]; then $B reboot -f; else $B poweroff -f; fi
+    while :; do $B sleep 60; done
+}
+
+# R96: gadget USB, "ncm" (rete USB + SSH, Cheip OS) o "acm" (solo una porta
+# seriale muta, in "ricarica da spento": senza rete il PC non aspetta un DHCP
+# che non arriverebbe). In entrambi i casi lo stato del gadget dice se
+# all'altro capo del cavo c'e' un computer (che lo configura) o un
+# caricatore da muro (che non lo fa). Stessi MAC fissi di R85/R86 per la rete.
+G=/sys/kernel/config/usb_gadget/cheip
+UDC=
+USBIF=
+# R126: prova interrotta? $1 = file di prova, $2 = flag di spegnimento,
+# $3 = nome. Il file di prova contiene la revisione che l'ha aperta (vuoto
+# fino a R124). Se e' di questa revisione, o vuoto, l'avvio precedente si e'
+# fermato durante la prova: crea il flag e ritorna 0 (prova saltata). Se e' di
+# un'altra revisione (un'immagine di prova avviata dalla RAM), la cancella e
+# ritorna 1: la prova riparte.
+prova_interrotta() {
+    [ -e $1 ] || return 1
+    local r
+    r=$($B cat $1 2>/dev/null)
+    if [ -n "$r" ] && [ "$r" != "$REV" ]; then
+        $B rm -f $1; $B sync
+        echo "$3: prova di $r interrotta, non conta per $REV" >> "$LOG/stages.txt"
+        evento "nota: prova $3 di $r interrotta, non conta per $REV"
+        return 1
+    fi
+    $B touch $2; $B rm -f $1; $B sync
+    echo "$3 saltato: un avvio precedente si e' fermato durante la prova" >> "$LOG/stages.txt"
+    evento "nota: $3 spento, l'avvio precedente si e' fermato durante la prova ($2)"
+    return 0
+}
+
+# R103: power collapse dei core (vedi intestazione). Chiamata dopo il watchdog.
+cpu_idle_on() {
+    T=/mnt/cache/cheip-cpuidle-prova
+    F=/mnt/cache/cheip-cpuidle-off
+    if [ -e $F ]; then
+        echo "power collapse disattivato ($F)" >> "$LOG/stages.txt"
+        evento "nota: power collapse e CPUFreq spenti ($F)"; return 1
+    fi
+    prova_interrotta $T $F "power collapse" && return 1
+    echo $REV > $T; $B sync
+    for m in /r32-modules/*-spm.ko /r32-modules/*-cpuidle_qcom_spm.ko; do
+        $B insmod "$m" || { echo "power collapse: insmod $m fallito" >> "$LOG/stages.txt"; $B rm -f $T; return 1; }
+    done
+    w="WFI attivo"
+    if [ -e /mnt/cache/cheip-wfi-off ]; then
+        for c in /sys/devices/system/cpu/cpu[0-3]/cpuidle/state0/disable; do echo 1 > $c; done
+        w="WFI disattivato (/mnt/cache/cheip-wfi-off)"
+    fi
+    echo "power collapse attivo a $($B cut -d' ' -f1 /proc/uptime) s ($($B cat /sys/devices/system/cpu/cpuidle/current_driver), $w)" >> "$LOG/stages.txt"
+    ( $B sleep 60; $B rm -f $T; $B sync ) &
+    cpufreq_on
+}
+
+# R117: CPUFreq automatico se il DT ha la tabella OPP dei core (immagini
+# "-cpufreq", DTB di cpufreq-bozza/): krait_cc (clock dei core e della L2)
+# caricato con il power collapse sospeso, poi governor schedutil. Stessa
+# protezione del power collapse: se un avvio si ferma durante la prova, gli
+# avvii seguenti saltano il CPUFreq.
+cpufreq_on() {
+    [ -d /sys/firmware/devicetree/base/opp-table-cpu ] || return 0
+    [ -e /test-modules/krait_cc.ko ] || return 0
+    T=/mnt/cache/cheip-cpufreq-prova
+    F=/mnt/cache/cheip-cpufreq-off
+    if [ -e $F ]; then
+        echo "CPUFreq disattivato ($F)" >> "$LOG/stages.txt"
+        evento "nota: CPUFreq spento ($F)"; return 1
+    fi
+    prova_interrotta $T $F CPUFreq && return 1
+    echo $REV > $T; $B sync
+    for c in /sys/devices/system/cpu/cpu[0-3]/cpuidle/state1/disable; do echo 1 > $c; done
+    if $B insmod /test-modules/krait_cc.ko; then
+        for i in 1 2 3 4 5 6 7 8 9 10; do
+            [ -e /sys/devices/system/cpu/cpufreq/policy3 ] && break
+            $B sleep 1
+        done
+        for g in /sys/devices/system/cpu/cpufreq/policy*/scaling_governor; do echo schedutil > $g; done
+        echo "CPUFreq attivo a $($B cut -d' ' -f1 /proc/uptime) s: $($B cat /sys/devices/system/cpu/cpufreq/policy*/scaling_cur_freq 2>/dev/null | $B tr '\n' ' ')kHz, governor $($B cat /sys/devices/system/cpu/cpufreq/policy0/scaling_governor 2>/dev/null)" >> "$LOG/stages.txt"
+    else
+        echo "CPUFreq: insmod krait_cc fallito" >> "$LOG/stages.txt"
+    fi
+    [ -e /mnt/cache/cheip-cpuidle-off ] || for c in /sys/devices/system/cpu/cpu[0-3]/cpuidle/state1/disable; do echo 0 > $c; done
+    ( $B sleep 60; $B rm -f $T; $B sync ) &
+}
+
+usb_gadget() {  # $1 = ncm | acm
+    # R98: con K21 il controller USB parte dopo il driver di carica (gli serve
+    # il suo extcon), quindi l'UDC puo' arrivare qualche secondo dopo
+    for i in $($B seq 1 15); do
+        UDC=$($B ls /sys/class/udc 2>/dev/null | $B head -1)
+        [ -n "$UDC" ] && break
+        $B sleep 1
+    done
+    [ -n "$UDC" ] || { echo "nessun UDC dopo 15 s: niente gadget"; return 1; }
+    echo "UDC $UDC (tentativo $i)"
+    $B mount -t configfs none /sys/kernel/config 2>/dev/null
+    $B mkdir -p $G/strings/0x409 $G/configs/c.1/strings/0x409 $G/functions/$1.usb0
+    echo 0x1d6b > $G/idVendor
+    echo 0x0104 > $G/idProduct
+    echo "Cheip OS" > $G/strings/0x409/manufacturer
+    echo "cheip" > $G/strings/0x409/serialnumber
+    if [ "$1" = ncm ]; then
+        echo "Nexus 4 Cheip OS" > $G/strings/0x409/product
+        echo NCM > $G/configs/c.1/strings/0x409/configuration
+        echo 02:00:4d:4b:00:01 > $G/functions/ncm.usb0/dev_addr
+        echo 02:00:4d:4b:00:02 > $G/functions/ncm.usb0/host_addr
+    else
+        echo "Nexus 4 Cheip OS (in carica)" > $G/strings/0x409/product
+        echo ACM > $G/configs/c.1/strings/0x409/configuration
+    fi
+    echo 500 > $G/configs/c.1/MaxPower
+    $B ln -s $G/functions/$1.usb0 $G/configs/c.1/
+    if echo "$UDC" > $G/UDC; then
+        echo "gadget $1 collegato a $UDC"
+    else
+        echo "bind fallito"
+        UDC=
+        return 1
+    fi
+}
+
+# R96: corrente in ingresso dalla USB (kernel K20). Il kernel parte da 500 mA e
+# ci torna a ogni collegamento o distacco del cavo. Cavo con corrente e gadget
+# mai configurato per 10 s (stato "not attached", "attached" o "powered") =
+# caricatore da muro: il limite sale a gradini di 2 s (700, 900, 1100 mA, il
+# massimo di Android originale) e torna al gradino precedente se il cavo
+# scende sotto 4,4 V. Un computer (qualsiasi altro stato: "default",
+# "addressed", "configured", "suspended" o illeggibile) riporta il limite a
+# 500 mA. Un tentativo per collegamento; dopo due cavi persi entro 30 s da un
+# aumento (caricatore che non regge), niente piu' aumenti fino al riavvio.
+# Solo builtin della shell piu' uno sleep ogni 2 s.
+# R98: "not attached" col cavo presente vuol dire che il controller USB non ha
+# visto il cavo (succedeva con K20 dopo un distacco): non conta piu' come
+# caricatore da muro. Ogni cambio di cavo o di stato USB va in stages.txt.
+input_watch() {
+    W=/sys/class/power_supply/pm8921-usb
+    S=/sys/class/udc/$UDC/state
+    if [ -z "$UDC" ] || [ ! -w $W/input_current_limit ]; then
+        echo "ingresso: niente gadget o limite fisso, resta 500 mA" >> "$LOG/stages.txt"
+        return
+    fi
+    n=0; tried=; at=; bad=0; pu=; pst=
+    while :; do
+        read -r up rest < /proc/uptime
+        up=${up%.*}
+        u=?; read -r u < $W/online 2>/dev/null
+        st=?; read -r st < $S 2>/dev/null
+        if [ "$u" != "$pu" ] || [ "$st" != "$pst" ]; then
+            echo "a $up s: cavo $u, UDC $st" >> "$LOG/stages.txt"
+            pu=$u; pst=$st
+        fi
+        if [ "$u" != 1 ]; then
+            if [ -n "$at" ] && [ $((up - at)) -lt 30 ]; then
+                bad=$((bad + 1))
+                echo "cavo perso $((up - at)) s dopo l'aumento ($bad)" >> "$LOG/stages.txt"
+            fi
+            n=0; tried=; at=
+        else
+            case "$st" in
+                attached|powered) n=$((n + 1)) ;;
+                "not attached") n=0 ;;
+                *)  n=0; tried=; at=
+                    lim=; read -r lim < $W/input_current_limit 2>/dev/null
+                    case "$lim" in ''|*[!0-9]*) lim=0 ;; esac
+                    if [ "$lim" -gt 500000 ]; then
+                        echo 500000 > $W/input_current_limit
+                        echo "computer (UDC $st) a $up s: ingresso 500 mA" >> "$LOG/stages.txt"
+                    fi ;;
+            esac
+            if [ "$n" -ge 5 ] && [ -z "$tried" ] && [ "$bad" -lt 2 ]; then
+                tried=1
+                ok=500000
+                v=0
+                for l in 700000 900000 1100000; do
+                    echo $l > $W/input_current_limit 2>/dev/null || break
+                    $B sleep 2
+                    u=?; read -r u < $W/online 2>/dev/null
+                    v=; read -r v < $W/voltage_now 2>/dev/null
+                    case "$v" in ''|*[!0-9]*) v=0 ;; esac
+                    now=; read -r now < $W/input_current_limit 2>/dev/null
+                    if [ "$u" != 1 ] || [ "$now" != "$l" ] || [ "$v" -lt 4400000 ]; then
+                        [ "$u" = 1 ] && echo $ok > $W/input_current_limit
+                        break
+                    fi
+                    ok=$l
+                done
+                [ "$ok" -gt 500000 ] && at=$up
+                echo "caricatore da muro (UDC $st) a $up s: ingresso $((ok / 1000)) mA, VBUS $v uV" >> "$LOG/stages.txt"
+            fi
+        fi
+        $B sleep 2
+    done
+}
+
+# R93: "ricarica da spento". Con il cavo collegato a telefono spento il
+# bootloader avvia la partizione boot con androidboot.mode=charger: niente
+# Cheip OS, solo la carica (driver del kernel). Schermo: percentuale per 15 s,
+# poi spento. Tasto di accensione = avvia Cheip OS (riavvio normale); cavo
+# staccato = spegnimento.
+charger_mode() {
+    echo "ricarica da spento" >> "$LOG/stages.txt"
+    $B insmod /mako-backlight.ko
+    $B insmod /panel-mako.ko
+    for m in /r32-modules/*-evdev.ko; do $B insmod "$m"; done
+    # R96: gadget seriale muto, solo per riconoscere computer o caricatore
+    for m in libcomposite u_serial usb_f_acm; do $B insmod /r32-modules/*-$m.ko; done
+    usb_gadget acm > "$LOG/usb.txt" 2>&1
+    input_watch &
+    cpu_idle_on
+    U=/sys/class/power_supply/pm8921-usb/online
+    P=/sys/class/power_supply/pm8921-battery
+    EV=
+    for e in /sys/class/input/event*; do
+        [ "$($B cat "$e/device/name" 2>/dev/null)" = pmic8xxx_pwrkey ] && EV=/dev/input/${e##*/}
+    done
+    echo "tasto: ${EV:-assente}" >> "$LOG/stages.txt"
+    # un evento qualsiasi del tasto di accensione (16 byte) = avvio
+    [ -n "$EV" ] && ( $B dd if="$EV" of=/dev/null bs=16 count=1 2>/dev/null &&
+        : > /tmp/cheip-pwrkey ) &
+    $B sleep 4
+    BL=$($B ls -d /sys/class/backlight/* 2>/dev/null | $B head -1)
+    # R95: \033[?25l nasconde il cursore (niente lampeggio della console)
+    printf '\033[?25l\033[2J\033[H\n\n\n\n   Cheip OS\n\n   In carica: %s %%\n\n   Premi il tasto di accensione\n   per avviare.\n' \
+        "$($B cat $P/capacity 2>/dev/null)" > /dev/tty1 2>/dev/null
+    # R95: ogni 2 s solo builtin della shell (read, test) piu' uno sleep; il
+    # cavo conta come staccato solo con due letture "0" di fila (un errore di
+    # lettura non spegne). Dopo 15 s retroilluminazione a zero e pannello
+    # spento (fb0 blank 4 = powerdown) in un processo a parte: se il driver del
+    # display si bloccasse, il ciclo e il tasto continuano a funzionare.
+    # Storico ogni 60 s in charge.txt (cavo, stato, tipo di carica, limite
+    # d'ingresso in uA, %, uV, decimi di grado); righe del caricatore dal dmesg
+    # ogni 10 minuti.
+    C=/sys/class/power_supply/pm8921-usb/charge_type
+    IL=/sys/class/power_supply/pm8921-usb/input_current_limit
+    $B touch /tmp/cheip-boot-ok  # R106: ricarica da spento partita
+    t=0
+    off=0
+    dark=
+    while :; do
+        if [ -e /tmp/cheip-pwrkey ]; then
+            echo "tasto premuto a $($B cut -d' ' -f1 /proc/uptime) s: avvio" >> "$LOG/stages.txt"
+            uscita "riavvio: tasto di accensione nella ricarica da spento"
+            $B sync
+            echo u > /proc/sysrq-trigger
+            $B sleep 1
+            $B reboot -f
+        fi
+        u=?
+        read -r u < $U 2>/dev/null
+        if [ "$u" = 0 ]; then off=$((off + 1)); else off=0; fi
+        if [ "$off" -ge 2 ]; then
+            echo "cavo staccato a $($B cut -d' ' -f1 /proc/uptime) s: spengo" >> "$LOG/stages.txt"
+            uscita "spegnimento: cavo staccato nella ricarica da spento"
+            $B sync
+            echo u > /proc/sysrq-trigger
+            $B sleep 1
+            $B poweroff -f
+        fi
+        if [ "$t" -ge 15 ] && [ -z "$dark" ]; then
+            dark=1
+            [ -n "$BL" ] && echo 0 > "$BL/brightness"
+            ( echo 4 > /sys/class/graphics/fb0/blank ) 2>/dev/null &
+            echo "schermo spento a $t s" >> "$LOG/stages.txt"
+        fi
+        if [ $((t % 60)) -eq 0 ]; then
+            line="$t s | $u $($B cat $P/status $C $IL $P/capacity $P/voltage_now $P/temp 2>/dev/null | $B tr '\n' ' ')"
+            echo "$line" > "$LOG/status.txt"
+            echo "$line" >> "$LOG/charge.txt"
+            [ $((t % 600)) -eq 0 ] && $B dmesg | $B grep -iE 'charg|trickle|input limit' > "$LOG/dmesg-carica.txt"
+            $B sync
+        fi
+        t=$((t + 2))
+        $B sleep 2
+    done
+}
+$B grep -q 'androidboot.mode=charger' /proc/cmdline && charger_mode
+
+# Driver display e moduli (evdev, overlay, Wi-Fi, gadget NCM), come R85
+$B insmod /mako-backlight.ko || fail "backlight"
+$B insmod /panel-mako.ko || fail "panel"
+for m in /r32-modules/*.ko; do
+    case "$m" in *-spm.ko|*-cpuidle_qcom_spm.ko) continue ;; esac  # R103: dopo
+    case "$m" in *-wcn36xx.ko) $B insmod "$m" scan_offload=0 || fail "module $m"; continue ;; esac  # R130
+    $B insmod "$m" || fail "module $m"
+done
+echo "modules loaded" >> "$LOG/stages.txt"
+if [ -n "$HEADLESS" ]; then
+    for b in /sys/class/backlight/*; do echo 0 > "$b/brightness"; done
+    ( for i in $($B seq 1 10); do [ -e /sys/class/graphics/fb0/blank ] && break; $B sleep 1; done
+      echo 4 > /sys/class/graphics/fb0/blank ) 2>/dev/null &
+    echo "senza schermo" >> "$LOG/stages.txt"
+fi
+
+# Gadget USB: solo rete NCM (niente shell seriale senza password nel sistema
+# installato). Stessi MAC fissi di R85/R86: il PC vede sempre la stessa scheda.
+{
+    if usb_gadget ncm; then
+        USBIF=$($B cat $G/functions/ncm.usb0/ifname 2>/dev/null)
+        echo "interfaccia NCM: ${USBIF:-nessuna}"
+        if [ -n "$USBIF" ]; then
+            $B ip addr add 172.16.42.1/24 dev "$USBIF" && echo "ip 172.16.42.1/24 ok"
+            $B ip link set "$USBIF" up && echo "link up ok"
+        fi
+    fi
+} > "$LOG/usb.txt" 2>&1
+echo "usb gadget done (${USBIF:-no-if})" >> "$LOG/stages.txt"
+input_watch &
+
+touch_recovery() {
+    CLIENT=""
+    for dev in /sys/bus/i2c/devices/*-0020; do
+        [ -d "$dev" ] || continue
+        node=$($B readlink -f "$dev/of_node")
+        case "$node" in
+            */gsbi@16200000/i2c@16280000/touchscreen@20) CLIENT="$dev"; break ;;
+        esac
+    done
+    [ -n "$CLIENT" ] || { echo "Touch I2C client not found"; return 1; }
+    [ -L "$CLIENT/driver" ] && { echo "Touch already bound"; return 0; }
+    BASE=""
+    for chip in /sys/class/gpio/gpiochip*; do
+        [ -r "$chip/label" ] || continue
+        label=$($B cat "$chip/label")
+        node=$($B readlink -f "$chip/device/of_node")
+        case "$label:$node" in
+            *800000.pinctrl*|*pinctrl@800000*) BASE=$($B cat "$chip/base"); break ;;
+        esac
+    done
+    case "$BASE" in ""|*[!0-9]*) echo "TLMM GPIO controller not found"; return 1 ;; esac
+    GPIO=$((BASE + 33))
+    PIN=/sys/class/gpio/gpio$GPIO
+    [ -d "$PIN" ] || echo "$GPIO" > /sys/class/gpio/export || return 1
+    echo low > "$PIN/direction" || return 1
+    $B sleep 1
+    echo high > "$PIN/direction" || return 1
+    $B sleep 1
+    echo "${CLIENT##*/}" > /sys/bus/i2c/drivers/rmi4_i2c/bind
+    if [ -L "$CLIENT/driver" ]; then echo "TOUCH PROBE SUCCESS"; else echo "TOUCH PROBE FAILED"; return 1; fi
+}
+touch_recovery > "$LOG/touch-recovery.txt" 2>&1
+$B sleep 3
+
+# R87: controllo del file system di root prima di montarlo (e2fsck nel ramdisk).
+# e2fsck -p ("preen") ripara da solo i problemi sicuri; il codice d'uscita e' una
+# somma di bit:
+#   0 nessun problema          1 errori corretti
+#   2 corretti, serve riavvio  4 errori NON corretti (serve intervento)
+#   8 errore operativo        16 errore d'uso       32 interrotto
+fsck_root() {
+    /usr/bin/e2fsck -p "$ROOTDEV" > "$LOG/fsck.txt" 2>&1
+    rc=$?
+    echo "e2fsck rc=$rc" >> "$LOG/fsck.txt"
+    M=/mnt/cache/cheip-fsck-reboot  # segno "gia' riavviato una volta per e2fsck"
+    case "$rc" in
+        126|127) echo "e2fsck non eseguibile: proseguo senza controllo"; return 0 ;;
+    esac
+    # 4 o piu' (errori rimasti, errore operativo, interruzione): non montare
+    [ "$rc" -ge 4 ] && fail "disco di sistema danneggiato (e2fsck rc=$rc)"
+    # bit 2: corretto ma serve un riavvio. Una volta sola (segno su cache),
+    # cosi' un problema che si ripresenta non diventa un ciclo di riavvii.
+    if [ $((rc & 2)) -ne 0 ] && [ ! -e "$M" ] &&
+        $B grep -q ' /mnt/cache ' /proc/mounts; then
+        echo "e2fsck rc=$rc: riavvio (una volta)" >> "$LOG/stages.txt"
+        : > "$M"; uscita "riavvio: e2fsck ha corretto la root (rc=$rc)"; $B sync; $B reboot -f
+        while :; do $B sleep 60; done
+    fi
+    $B rm -f "$M"
+    return 0
+}
+
+$B grep -qx PARTNAME=userdata /sys/class/block/mmcblk0p23/uevent ||
+    fail "partizione userdata inattesa"
+fsck_root
+echo "fsck done" >> "$LOG/stages.txt"
+$B mount -t ext4 -o rw,noatime "$ROOTDEV" /mnt/cheip || fail "montaggio root"
+[ -x /mnt/cheip/usr/libexec/cheip/cheip-session ] || fail "Cheip OS assente su userdata"
+for d in dev proc sys; do
+    $B mkdir -p "/mnt/cheip/$d"
+    $B mount -o bind "/$d" "/mnt/cheip/$d" || fail "bind $d"
+done
+$B mkdir -p /mnt/cheip/dev/pts /mnt/cheip/run /mnt/cheip/tmp
+$B mount -t devpts -o gid=5,mode=620,ptmxmode=666 devpts /mnt/cheip/dev/pts || fail "devpts"
+$B mount -t tmpfs -o size=32m,mode=755 tmpfs /mnt/cheip/run || fail "runtime tmpfs"
+$B mount -t tmpfs -o size=256m,mode=1777 tmpfs /mnt/cheip/tmp || fail "tmp tmpfs"
+echo "rootfs ready" >> "$LOG/stages.txt"
+$B sync
+
+# R63: runtime suspend della GPU dopo 1 s di inattivita'
+echo 1000 > /sys/bus/platform/devices/4300000.gpu/power/autosuspend_delay_ms
+
+# Configurazione persistente, idempotente (si riapplica a ogni avvio, scrive
+# solo cio' che e' cambiato).
+put() {  # put <sorgente> <destinazione> <permessi>
+    $B cmp -s "$1" "$2" || { $B cp "$1" "$2" && echo "aggiornato $2"; }
+    $B chmod "$3" "$2"
+}
+{
+    R=/mnt/cheip
+    # SSH: chiave host fissa (uguale al soccorso R86) e chiave client autorizzata
+    put /cheip-ssh/ssh_host_ed25519_key $R/etc/ssh/ssh_host_ed25519_key 600
+    put /cheip-ssh/ssh_host_ed25519_key.pub $R/etc/ssh/ssh_host_ed25519_key.pub 644
+    $B mkdir -p $R/root/.ssh && $B chmod 700 $R/root/.ssh
+    put /cheip-ssh/authorized_keys $R/root/.ssh/authorized_keys 600
+    # root senza password ma non "bloccato" per OpenSSH ("!" -> "*")
+    $B grep -q '^root:!' $R/etc/shadow && $B sed -i 's/^root:!/root:*/' $R/etc/shadow &&
+        echo "shadow root: *"
+    # doas: la shell gira gia' come root; il menu (spegni/riavvia) chiama
+    # "doas /usr/libexec/cheip/cheip-helper ...": qui doas esegue e basta.
+    put /cheip-files/doas $R/usr/bin/doas 755
+    # NetworkManager: Wi-Fi senza risparmio energetico, DNS su file, USB esclusa
+    $B mkdir -p $R/etc/NetworkManager/conf.d $R/var/lib/NetworkManager
+    printf "[connection]\nwifi.powersave = 2\n" > /tmp/nm1
+    printf "[main]\ndns=default\nrc-manager=file\n" > /tmp/nm2
+    printf "[keyfile]\nunmanaged-devices=interface-name:usb*\n" > /tmp/nm3
+    put /tmp/nm1 $R/etc/NetworkManager/conf.d/cheip-wifi.conf 644
+    put /tmp/nm2 $R/etc/NetworkManager/conf.d/90-cheip-dns.conf 644
+    put /tmp/nm3 $R/etc/NetworkManager/conf.d/91-cheip-usb.conf 644
+    # Browser su tutte le CPU (R77), una volta sola
+    if [ -f $R/usr/bin/cheip-web ] && [ ! -e $R/usr/bin/cheip-web.real ]; then
+        $B mv $R/usr/bin/cheip-web $R/usr/bin/cheip-web.real
+        printf '#!/bin/sh\nexec /usr/bin/taskset -c 0-3 /usr/bin/python3 /usr/bin/cheip-web.real "$@"\n' \
+            > $R/usr/bin/cheip-web
+        $B chmod 755 $R/usr/bin/cheip-web
+        echo "wrapper cheip-web installato"
+    fi
+    [ -s $R/etc/machine-id ] || $B chroot $R /usr/bin/dbus-uuidgen > $R/etc/machine-id
+    # R91: Bluetooth visibile come "Nexus 4", classe telefono/smartphone (i bit
+    # dei servizi li aggiunge BlueZ secondo i profili attivi)
+    BC=$R/etc/bluetooth/main.conf
+    if [ -f "$BC" ]; then
+        $B sed -i -e 's/^#Name = BlueZ$/Name = Nexus 4/' \
+            -e 's/^#Class = 0x000100$/Class = 0x00020c/' "$BC"
+        $B grep -qx 'Name = Nexus 4' "$BC" && $B grep -qx 'Class = 0x00020c' "$BC" &&
+            echo "bluetooth: nome e classe ok"
+    fi
+} > "$LOG/config.txt" 2>&1
+$B sync
+
+# SSH sulla rete USB (solo chiave, solo sull'indirizzo USB, mai sul Wi-Fi)
+C="$B chroot /mnt/cheip"
+{
+    if [ -n "$USBIF" ]; then
+        $C /usr/bin/unudhcpd -i "$USBIF" -s 172.16.42.1 -c 172.16.42.2 \
+            > /mnt/cheip/run/unudhcpd.log 2>&1 &
+        echo "unudhcpd pid $!"
+    fi
+    $B ip link set lo up
+    $C /usr/sbin/sshd.pam -E /run/sshd.log \
+        -o ListenAddress=172.16.42.1 \
+        -o HostKey=/etc/ssh/ssh_host_ed25519_key \
+        -o PermitRootLogin=prohibit-password \
+        -o PasswordAuthentication=no \
+        -o KbdInteractiveAuthentication=no
+    echo "sshd rc=$?"
+} > "$LOG/ssh.txt" 2>&1
+echo "ssh started" >> "$LOG/stages.txt"
+
+# D-Bus + wpa_supplicant + NetworkManager (Wi-Fi dall'interfaccia), come R85
+# (R102: non in modalita' senza schermo)
+# R127: il remoteproc del WCNSS. Avviarlo di nuovo e' sicuro perche' qui wcn36xx
+# e' caricato ma non collegato: si collega solo quando il WCNSS parte e apre il
+# canale SMD, come in ogni avvio (R131: prima diceva "non caricato"). Fermarlo con
+# wcn36xx collegato blocca il kernel: mai.
+WCNSS_RP=
+for rp in /sys/class/remoteproc/remoteproc*; do
+    [ "$($B cat $rp/name 2>/dev/null)" = 3200800.riva-pil ] && WCNSS_RP=$rp
+done
+wcnss_stato() { [ -n "$WCNSS_RP" ] && $B cat $WCNSS_RP/state 2>/dev/null; }
+wcnss_rifiutato() { $B dmesg | $B grep -q "can't start rproc 3200800.riva-pil"; }
+
+[ -z "$HEADLESS" ] && {
+    i=0; n=30; rip=0
+    while [ $i -lt $n ]; do
+        [ -e /sys/class/net/wlan0 ] && break
+        if [ $rip = 0 ] && [ -n "$WCNSS_RP" ] && [ "$(wcnss_stato)" != running ] && wcnss_rifiutato; then
+            rip=1
+            echo "WCNSS non partito (dmesg: can't start rproc), secondo tentativo a $i s"
+            echo start > $WCNSS_RP/state
+            echo "WCNSS dopo il secondo tentativo: $(wcnss_stato)"
+            evento "nota: WCNSS non partito all'avvio, secondo tentativo: $(wcnss_stato)"
+            n=$((i + 20))
+        fi
+        $B sleep 1; i=$((i + 1))
+    done
+    echo "wcnss: $(wcnss_stato), wlan0 dopo $i s"
+    [ -e /sys/class/net/wlan0 ] || evento "nota: niente Wi-Fi ne' Bluetooth (WCNSS $(wcnss_stato))"
+    ifindex=$($B cat /sys/class/net/wlan0/ifindex 2>/dev/null)
+    echo "wlan0 ifindex=$ifindex"
+    if [ -n "$ifindex" ]; then
+        rnd=$($B od -An -tx1 -N5 /dev/urandom | $B tr -s ' ' ':')
+        $C /usr/sbin/ip link set wlan0 address 02$rnd 2>&1 && echo "MAC locale casuale ok"
+    fi
+    $C /bin/sh -c '
+        export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+        mkdir -p /run/dbus /run/udev/data
+        if [ -n "$1" ]; then
+            printf "I:%s\nE:ID_NET_DRIVER=wcn36xx\nV:1\n" \
+                "$(( $(cut -d. -f1 /proc/uptime) * 1000000 ))" > "/run/udev/data/n$1"
+        fi
+        dbus-daemon --system --fork; echo "dbus-daemon rc=$?"
+        wpa_supplicant -u -B -P /run/wpa_supplicant-dbus.pid > /dev/null 2>&1
+        echo "wpa_supplicant -u rc=$?"
+        NetworkManager > /dev/null 2>&1; echo "NetworkManager rc=$?"
+    ' sh "$ifindex" 2>&1
+} > "$LOG/nm.txt" 2>&1
+[ -z "$HEADLESS" ] && echo "networkmanager started" >> "$LOG/stages.txt"
+[ -z "$HEADLESS" ] && echo "wcnss: $(wcnss_stato)" >> "$LOG/stages.txt"
+
+# R93: Bluetooth (WCN3660 via SMD, driver btqcomsmd). Il chip non ha un indirizzo
+# salvato: il driver lascia hci0 "non configurato" finche' non gliene diamo uno.
+# Indirizzo casuale generato una volta e conservato nel rootfs (mai quello vero
+# del telefono). Poi bluetoothd nella chroot (D-Bus gia' attivo).
+# (R102: non in modalita' senza schermo)
+[ -z "$HEADLESS" ] && {
+    A=/mnt/cheip/var/lib/cheip/bt-address
+    if ! $B grep -qE '^02(:[0-9a-f]{2}){5}$' "$A" 2>/dev/null; then
+        $B mkdir -p /mnt/cheip/var/lib/cheip
+        echo "02$($B od -An -tx1 -N5 /dev/urandom | $B tr -s ' ' ':')" > "$A"
+        echo "indirizzo Bluetooth generato"
+    fi
+    if [ -n "$WCNSS_RP" ] && [ "$(wcnss_stato)" != running ]; then
+        echo "WCNSS $(wcnss_stato): niente attesa di hci0"
+    else
+        for i in $($B seq 1 30); do [ -e /sys/class/bluetooth/hci0 ] && break; $B sleep 1; done
+    fi
+    if [ -e /sys/class/bluetooth/hci0 ]; then
+        echo "hci0 presente dopo $i s"
+        out=$($C /usr/bin/btmgmt --index 0 public-addr "$($B cat "$A")" 2>&1)
+        rc=$?
+        echo "$out" | mask_mac
+        echo "btmgmt rc=$rc"
+    else
+        echo "hci0 assente"
+    fi
+    if [ -x /mnt/cheip/usr/lib/bluetooth/bluetoothd ]; then
+        # BlueZ 5 non va in background da solo (lo fa systemd): qui con "&"
+        $C /usr/lib/bluetooth/bluetoothd > /dev/null 2>&1 &
+        echo "bluetoothd avviato (pid $!)"
+    else
+        echo "bluetoothd assente (BlueZ non installato)"
+    fi
+    # R133: audio verso le cuffie (A2DP sorgente). bluealsad aspetta da solo che
+    # bluetoothd compaia su D-Bus; senza bluez-alsa installato non parte niente.
+    if [ -x /mnt/cheip/usr/bin/bluealsad ]; then
+        $C /bin/sh -c 'mkdir -p /usr/var/lib/bluealsa; exec /usr/bin/bluealsad -p a2dp-source' > /dev/null 2>&1 &
+        echo "bluealsad avviato (pid $!)"
+    else
+        echo "bluealsad assente (bluez-alsa non installato)"
+    fi
+} > "$LOG/bt.txt" 2>&1
+[ -z "$HEADLESS" ] && echo "bluetooth done" >> "$LOG/stages.txt"
+
+# Shell Cheip OS, rilanciata se si chiude (al massimo 5 volte in 5 minuti)
+start_shell() {
+    # R110: sessione ztOS (immagini "ztos"), se il pacchetto c'e'; R111: non dopo
+    # troppe uscite di ztMETRO (/tmp/cheip-ztos-off), allora la shell Cheip
+    if $B grep -q 'cheip.session=ztos' /proc/cmdline && [ -f /mnt/cheip/opt/ztos/session.sh ] &&
+       [ ! -e /tmp/cheip-ztos-off ]; then
+        $B chroot /mnt/cheip /bin/sh /opt/ztos/session.sh
+        return
+    fi
+    $B chroot /mnt/cheip /bin/sh -c '
+        export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+        export HOME=/root USER=root XDG_RUNTIME_DIR=/run/user/0
+        export SLINT_BACKEND=linuxkms-skia-opengl SLINT_DRM_FLIP=1 SLINT_SCALE_FACTOR=2
+        export LIBSEAT_BACKEND=noop RUST_BACKTRACE=1
+        mkdir -p /run/user/0 /run/udev/data /run/udev/tags/seat /root
+        chmod 700 /run/user/0
+        read -r uptime rest < /proc/uptime
+        stamp=$(( ${uptime%%.*} * 1000000 ))
+        for ev in /sys/class/input/event*; do
+            [ -r "$ev/device/name" ] || continue
+            [ -r "$ev/dev" ] || continue
+            name=$(cat "$ev/device/name")
+            devnum=$(cat "$ev/dev")
+            case "$name" in
+                "Synaptics PLG137") prop="ID_INPUT_TOUCHSCREEN" ;;
+                "PMIC8XXX keypad"|"pmic8xxx_pwrkey") prop="ID_INPUT_KEY" ;;
+                *) continue ;;
+            esac
+            printf "%s\n" "I:$stamp" "E:ID_INPUT=1" "E:$prop=1" "E:ID_SEAT=seat0" \
+                "G:seat" "Q:seat" "V:1" > "/run/udev/data/c$devnum"
+            chmod 644 "/run/udev/data/c$devnum"
+            touch "/run/udev/tags/seat/c$devnum"
+            echo "REGISTERED: $name"
+        done
+        # R124: tutti i core (R49-R122: solo CPU0). tests/20261219-fps-ab: stessi
+        # fotogrammi, ma i thread della shell aspettano molto meno in coda.
+        exec /usr/bin/taskset -c 0-3 /usr/libexec/cheip/cheip-session
+    '
+}
+[ -z "$HEADLESS" ] && ( n=0; first=$($B cut -d. -f1 /proc/uptime)
+  while :; do
+      start_shell > "$LOG/shell.log" 2>&1
+      rc=$?
+      now=$($B cut -d. -f1 /proc/uptime)
+      echo "shell uscita rc=$rc a $now s" >> "$LOG/stages.txt"
+      $B cp "$LOG/shell.log" "$LOG/shell-exit-$n.log"
+      if [ $((now - first)) -gt 300 ]; then n=0; first=$now; fi
+      n=$((n + 1))
+      # R111: ztMETRO che si chiude 3 volte in 5 minuti: si torna alla shell Cheip
+      if [ "$n" -ge 3 ] && [ ! -e /tmp/cheip-ztos-off ] && $B grep -q 'cheip.session=ztos' /proc/cmdline; then
+          $B touch /tmp/cheip-ztos-off
+          echo "sessione ztOS: troppe uscite, torno alla shell Cheip" >> "$LOG/stages.txt"
+          n=0; first=$now
+      fi
+      [ "$n" -ge 5 ] && { echo "shell: troppe uscite, stop" >> "$LOG/stages.txt"; screen "La shell si chiude di continuo"; break; }
+      $B sleep 3
+  done ) &
+[ -z "$HEADLESS" ] && echo "shell started$($B grep -q 'cheip.session=ztos' /proc/cmdline && echo ' (sessione ztOS)')" >> "$LOG/stages.txt"
+$B sync
+
+# Stato ogni 60 s (sovrascritto, non cresce): USB, SSH, ricarica. Niente IP del
+# Wi-Fi, MAC o SSID. dmesg e log sshd copiati ogni 10 minuti.
+( U=/sys/class/power_supply/pm8921-usb
+  P=/sys/class/power_supply/pm8921-battery
+  n=0
+  low=0
+  while :; do
+      up=$($B cut -d. -f1 /proc/uptime)
+      sess=$($B pgrep -f sshd-session 2>/dev/null | $B wc -l)
+      echo "$up s | udc $($B cat /sys/class/udc/*/state 2>/dev/null) usb $($B cat /sys/class/net/${USBIF:-none}/operstate 2>/dev/null) ssh $sess | $($B cat $U/online $P/status $U/charge_type $U/input_current_limit $P/capacity $P/voltage_now $P/temp 2>/dev/null | $B tr '\n' ' ')" > "$LOG/status.txt"
+      if [ $((n % 10)) -eq 0 ]; then
+          $B dmesg | mask_mac > "$LOG/dmesg.tmp" && $B mv "$LOG/dmesg.tmp" "$LOG/dmesg"
+          $B cp /mnt/cheip/run/sshd.log "$LOG/sshd.log" 2>/dev/null
+      fi
+      $B sync
+      # R94: batteria quasi vuota (sotto 3,3 V in due letture di fila, cioe' per
+      # due minuti): spegnimento pulito prima che il telefono si spenga da solo
+      # con i dischi montati (15/12 06:19). Con il cavo collegato il bootloader
+      # riparte in "ricarica da spento", che consuma meno di Cheip OS.
+      # R95: col cavo collegato la soglia scende a 3,0 V: sotto carica la
+      # tensione letta sale, e il telefono che si sta ricaricando resta acceso
+      # (il calo fino allo spegnimento del 15/12 06:19 arrivo' a 2,78 V).
+      v=$($B cat $P/voltage_now 2>/dev/null)
+      lim=3300000
+      [ "$($B cat $U/online 2>/dev/null)" = 1 ] && lim=3000000
+      if [ -n "$v" ] && [ "$v" -gt 0 ] && [ "$v" -lt "$lim" ]; then low=$((low + 1)); else low=0; fi
+      if [ "$low" -ge 2 ]; then
+          echo "batteria scarica ($v uV) a $up s: spengo" >> "$LOG/stages.txt"
+          power_down off "batteria scarica ($v uV, soglia $lim uV)"
+      fi
+      n=$((n + 1))
+      $B sleep 60
+  done ) &
+
+# R93: richieste di spegnimento/riavvio dal menu della shell. doas scrive
+# "off" o "reboot" nella FIFO /run/cheip-power della chroot; qui si legge
+# (bloccante: nessun risveglio periodico) e si spegne dall'esterno.
+$B mkfifo /mnt/cheip/run/cheip-power && $B chmod 600 /mnt/cheip/run/cheip-power
+( while :; do
+      req=$($B cat /mnt/cheip/run/cheip-power 2>/dev/null)
+      case "$req" in
+          off|reboot) power_down "$req" "richiesta dalla shell (/run/cheip-power)" ;;
+          *) $B sleep 1 ;;
+      esac
+  done ) &
+echo "power watcher started" >> "$LOG/stages.txt"
+cpu_idle_on
+
+# PID 1 resta qui per sempre. Le sue figlie (shell, stato, watchdog) possono
+# morire, per esempio con killall5 allo spegnimento: l'init non le rilancia.
+echo "init idle" >> "$LOG/stages.txt"
+$B touch /tmp/cheip-boot-ok  # R106: avvio finito
+while :; do $B sleep 3600; done

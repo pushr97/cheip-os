@@ -1,0 +1,24 @@
+#!/bin/sh
+# Cheip OS su Nexus 4 (R90): la shell gira gia' come root, quindi "doas" non deve
+# alzare privilegi: toglie le opzioni di doas ed esegue il comando cosi' com'e'.
+# Chiamato da un utente normale, il comando resta senza privilegi.
+# Eccezione: spegnimento e riavvio dal menu ("cheip-helper power off|reboot")
+# li fa l'init, fuori dalla chroot (killall5 e systemctl qui non funzionano):
+# la richiesta va nella FIFO /run/cheip-power.
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -u|-C) shift 2 ;;
+        -n|-s|-L) shift ;;
+        --) shift; break ;;
+        *) break ;;
+    esac
+done
+[ $# -gt 0 ] || { echo "uso: doas comando [argomenti]" >&2; exit 1; }
+case "${1##*/} ${2:-} ${3:-}" in
+    "cheip-helper power off"|"cheip-helper power reboot")
+        if [ "$(id -u)" = 0 ] && [ -p /run/cheip-power ]; then
+            echo "$3" > /run/cheip-power
+            exit 0
+        fi ;;
+esac
+exec "$@"

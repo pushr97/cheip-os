@@ -253,3 +253,7 @@ K48 più `0085`: wcn36xx ricorda che lo scan offload del firmware non risponde. 
 ## K50
 
 K49 più `0086`: parametro `scan_offload` di wcn36xx (predefinito 1, nessun cambiamento). Con `scan_offload=0` la capacità SCAN_OFFLOAD viene tolta subito dopo lo scambio delle capacità, quindi mac80211 scansiona in software dalla prima volta e non resta neanche il primo timeout di 10 s della req 208. L'init del Nexus 4 lo passa a `insmod`.
+
+## Congelato su R133 (20/12/2026)
+
+Il lavoro sul Nexus 4 è fermo, con K50 nell'immagine R133 installata sul telefono. Cosa funziona, cosa serve e come reinstallarla: [`congelato-R133/README.md`](congelato-R133/README.md). Gli artefatti di K50 e il DTB di R133 restano nella release [`mako-r133-congelato`](https://github.com/pushr97/cheip-os/releases/tag/mako-r133-congelato).

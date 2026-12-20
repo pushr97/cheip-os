@@ -1,0 +1,168 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * BOZZA, non inclusa da nessun DT: tabella OPP dei Krait di APQ8064 (bin di
+ * velocita' 0, fino a 1512 MHz) con le tensioni di Android per bin PVS
+ * (acpuclock-8064.c: tbl_slow, tbl_nom, tbl_fast, tbl_faster; solo le righe
+ * usate per lo scaling). Generata dal file di Android, non scritta a mano.
+ *
+ * Il fuse PTE (QFPROM 0xC0) sceglie le tensioni: qcom-cpufreq-nvmem legge la
+ * cella dalla tabella e usa "opp-microvolt-speedN-pvsM-v0"; per i PVS che
+ * Android non prevede (2, 5, 6) resta "opp-microvolt", la tabella lenta, cioe'
+ * le tensioni piu' alte. Passo 2 delle prove: senza cpu-supply (solo
+ * frequenze piu' basse di quella di avvio). Passo 3: con i regolatori SAW.
+ */
+
+&qfprom {
+	speedbin_efuse: speedbin@c0 {
+		reg = <0x0c0 0x4>;
+	};
+};
+
+/ {
+	cpu_opp_table: opp-table-cpu {
+		compatible = "operating-points-v2-krait-cpu";
+		nvmem-cells = <&speedbin_efuse>;
+		/* niente opp-shared: ogni Krait ha il suo HFPLL e il suo regolatore */
+
+		opp-384000000 {
+			opp-hz = /bits/ 64 <384000000>;
+			opp-microvolt = <950000>;
+			opp-microvolt-speed0-pvs0-v0 = <950000>;
+			opp-microvolt-speed0-pvs1-v0 = <900000>;
+			opp-microvolt-speed0-pvs3-v0 = <850000>;
+			opp-microvolt-speed0-pvs4-v0 = <850000>;
+			opp-supported-hw = <0x1>;
+			clock-latency-ns = <100000>;
+			/* Android: L2 al livello 0 (384 MHz) */
+		};
+		opp-486000000 {
+			opp-hz = /bits/ 64 <486000000>;
+			opp-microvolt = <975000>;
+			opp-microvolt-speed0-pvs0-v0 = <975000>;
+			opp-microvolt-speed0-pvs1-v0 = <925000>;
+			opp-microvolt-speed0-pvs3-v0 = <875000>;
+			opp-microvolt-speed0-pvs4-v0 = <875000>;
+			opp-supported-hw = <0x1>;
+			clock-latency-ns = <100000>;
+			/* Android: L2 al livello 5 (648 MHz) */
+		};
+		opp-594000000 {
+			opp-hz = /bits/ 64 <594000000>;
+			opp-microvolt = <1000000>;
+			opp-microvolt-speed0-pvs0-v0 = <1000000>;
+			opp-microvolt-speed0-pvs1-v0 = <950000>;
+			opp-microvolt-speed0-pvs3-v0 = <900000>;
+			opp-microvolt-speed0-pvs4-v0 = <900000>;
+			opp-supported-hw = <0x1>;
+			clock-latency-ns = <100000>;
+			/* Android: L2 al livello 5 (648 MHz) */
+		};
+		opp-702000000 {
+			opp-hz = /bits/ 64 <702000000>;
+			opp-microvolt = <1025000>;
+			opp-microvolt-speed0-pvs0-v0 = <1025000>;
+			opp-microvolt-speed0-pvs1-v0 = <975000>;
+			opp-microvolt-speed0-pvs3-v0 = <925000>;
+			opp-microvolt-speed0-pvs4-v0 = <925000>;
+			opp-supported-hw = <0x1>;
+			clock-latency-ns = <100000>;
+			/* Android: L2 al livello 5 (648 MHz) */
+		};
+		opp-810000000 {
+			opp-hz = /bits/ 64 <810000000>;
+			opp-microvolt = <1075000>;
+			opp-microvolt-speed0-pvs0-v0 = <1075000>;
+			opp-microvolt-speed0-pvs1-v0 = <1025000>;
+			opp-microvolt-speed0-pvs3-v0 = <975000>;
+			opp-microvolt-speed0-pvs4-v0 = <962500>;
+			opp-supported-hw = <0x1>;
+			clock-latency-ns = <100000>;
+			/* Android: L2 al livello 5 (648 MHz) */
+		};
+		opp-918000000 {
+			opp-hz = /bits/ 64 <918000000>;
+			opp-microvolt = <1100000>;
+			opp-microvolt-speed0-pvs0-v0 = <1100000>;
+			opp-microvolt-speed0-pvs1-v0 = <1050000>;
+			opp-microvolt-speed0-pvs3-v0 = <1000000>;
+			opp-microvolt-speed0-pvs4-v0 = <975000>;
+			opp-supported-hw = <0x1>;
+			clock-latency-ns = <100000>;
+			/* Android: L2 al livello 5 (648 MHz) */
+		};
+		opp-1026000000 {
+			opp-hz = /bits/ 64 <1026000000>;
+			opp-microvolt = <1125000>;
+			opp-microvolt-speed0-pvs0-v0 = <1125000>;
+			opp-microvolt-speed0-pvs1-v0 = <1075000>;
+			opp-microvolt-speed0-pvs3-v0 = <1025000>;
+			opp-microvolt-speed0-pvs4-v0 = <1000000>;
+			opp-supported-hw = <0x1>;
+			clock-latency-ns = <100000>;
+			/* Android: L2 al livello 5 (648 MHz) */
+		};
+		opp-1134000000 {
+			opp-hz = /bits/ 64 <1134000000>;
+			opp-microvolt = <1175000>;
+			opp-microvolt-speed0-pvs0-v0 = <1175000>;
+			opp-microvolt-speed0-pvs1-v0 = <1125000>;
+			opp-microvolt-speed0-pvs3-v0 = <1075000>;
+			opp-microvolt-speed0-pvs4-v0 = <1050000>;
+			opp-supported-hw = <0x1>;
+			clock-latency-ns = <100000>;
+			/* Android: L2 al livello 14 (1134 MHz) */
+		};
+		opp-1242000000 {
+			opp-hz = /bits/ 64 <1242000000>;
+			opp-microvolt = <1200000>;
+			opp-microvolt-speed0-pvs0-v0 = <1200000>;
+			opp-microvolt-speed0-pvs1-v0 = <1150000>;
+			opp-microvolt-speed0-pvs3-v0 = <1100000>;
+			opp-microvolt-speed0-pvs4-v0 = <1075000>;
+			opp-supported-hw = <0x1>;
+			clock-latency-ns = <100000>;
+			/* Android: L2 al livello 14 (1134 MHz) */
+		};
+		opp-1350000000 {
+			opp-hz = /bits/ 64 <1350000000>;
+			opp-microvolt = <1225000>;
+			opp-microvolt-speed0-pvs0-v0 = <1225000>;
+			opp-microvolt-speed0-pvs1-v0 = <1175000>;
+			opp-microvolt-speed0-pvs3-v0 = <1125000>;
+			opp-microvolt-speed0-pvs4-v0 = <1100000>;
+			opp-supported-hw = <0x1>;
+			clock-latency-ns = <100000>;
+			/* Android: L2 al livello 14 (1134 MHz) */
+		};
+		opp-1458000000 {
+			opp-hz = /bits/ 64 <1458000000>;
+			opp-microvolt = <1237500>;
+			opp-microvolt-speed0-pvs0-v0 = <1237500>;
+			opp-microvolt-speed0-pvs1-v0 = <1187500>;
+			opp-microvolt-speed0-pvs3-v0 = <1137500>;
+			opp-microvolt-speed0-pvs4-v0 = <1112500>;
+			opp-supported-hw = <0x1>;
+			clock-latency-ns = <100000>;
+			/* Android: L2 al livello 14 (1134 MHz) */
+		};
+		opp-1512000000 {
+			opp-hz = /bits/ 64 <1512000000>;
+			opp-microvolt = <1250000>;
+			opp-microvolt-speed0-pvs0-v0 = <1250000>;
+			opp-microvolt-speed0-pvs1-v0 = <1200000>;
+			opp-microvolt-speed0-pvs3-v0 = <1150000>;
+			opp-microvolt-speed0-pvs4-v0 = <1125000>;
+			opp-supported-hw = <0x1>;
+			clock-latency-ns = <100000>;
+			/* Android: L2 al livello 14 (1134 MHz) */
+		};
+	};
+};
+
+/*
+ * Sulle CPU (per ognuna, N = 0..3):
+ *	clocks = <&kraitcc N>;
+ *	clock-names = "cpu";
+ *	operating-points-v2 = <&cpu_opp_table>;
+ *	cpu-supply = <&sawN_vreg>;	(solo dal passo 3, con i regolatori SAW di nuovo nel DT)
+ */

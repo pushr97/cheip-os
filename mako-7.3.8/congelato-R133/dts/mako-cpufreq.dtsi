@@ -1,0 +1,141 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Project Nexus: Mako, 17/12/2026: CPUFreq variant of the mako DT, built
+ * locally and appended to the K33+ kernel only in the "cpufreq" test images.
+ * It includes the OPP table generated from the vendor tables
+ * (apq8064-cpu-opp.dtsi) and adds:
+ *  - the CPU clocks from krait-cc (module, loaded by hand), the OPP table and
+ *    the SAW2 regulators as cpu-supply;
+ *  - the SAW2 regulators again (removed in the normal DT), capped at 1.15 V:
+ *    the highest voltage of the vendor PVS "fast" table, this phone's bin
+ *    (PTE fuse 0x00000c00), so nothing above can ever be requested; the OPPs
+ *    of slower bins above 1.15 V are disabled by the OPP core;
+ *  - vdd_dig (PM8921 S3, "krait*_dig" in the vendor board) and vdd_mem (L24,
+ *    "krait*_mem") voted at the vendor HIGH level, 1.15 V: nothing votes them
+ *    in mainline and their present level is unknown, so the vote can only
+ *    raise them. HIGH is what the vendor uses for the L2 above 648 MHz and
+ *    for the GPU above 325 MHz;
+ *  - the L2 at 1134 MHz from its HFPLL (L = 42): the vendor level for CPUs
+ *    above 1026 MHz, at vdd_mem/vdd_dig 1.15 V, while the boot loader leaves
+ *    it on QSB at about 532 MHz;
+ *  - no GPU level above 200 MHz: 320 MHz ran a first 6 s test cleanly with
+ *    vdd_dig HIGH (56 fps) but hung the GPU on every cycle of a soak test
+ *    afterwards, and 400 MHz hangs it always;
+ *  - cooling maps: the passive trips at 75 C throttle the CPUs.
+ */
+#include <dt-bindings/thermal/thermal.h>
+#include "apq8064-cpu-opp.dtsi"
+
+&saw0 {
+	saw0_vreg_cf: regulator {
+		regulator-min-microvolt = <850000>;
+		regulator-max-microvolt = <1150000>;
+	};
+};
+
+&saw1 {
+	saw1_vreg_cf: regulator {
+		regulator-min-microvolt = <850000>;
+		regulator-max-microvolt = <1150000>;
+	};
+};
+
+&saw2 {
+	saw2_vreg_cf: regulator {
+		regulator-min-microvolt = <850000>;
+		regulator-max-microvolt = <1150000>;
+	};
+};
+
+&saw3 {
+	saw3_vreg_cf: regulator {
+		regulator-min-microvolt = <850000>;
+		regulator-max-microvolt = <1150000>;
+	};
+};
+
+&cpu0 {
+	clocks = <&kraitcc 0>;
+	clock-names = "cpu";
+	operating-points-v2 = <&cpu_opp_table>;
+	cpu-supply = <&saw0_vreg_cf>;
+	#cooling-cells = <2>;
+};
+
+&cpu1 {
+	clocks = <&kraitcc 1>;
+	clock-names = "cpu";
+	operating-points-v2 = <&cpu_opp_table>;
+	cpu-supply = <&saw1_vreg_cf>;
+	#cooling-cells = <2>;
+};
+
+&cpu2 {
+	clocks = <&kraitcc 2>;
+	clock-names = "cpu";
+	operating-points-v2 = <&cpu_opp_table>;
+	cpu-supply = <&saw2_vreg_cf>;
+	#cooling-cells = <2>;
+};
+
+&cpu3 {
+	clocks = <&kraitcc 3>;
+	clock-names = "cpu";
+	operating-points-v2 = <&cpu_opp_table>;
+	cpu-supply = <&saw3_vreg_cf>;
+	#cooling-cells = <2>;
+};
+
+&kraitcc {
+	assigned-clocks = <&kraitcc 4>;
+	assigned-clock-rates = <1134000000>;
+};
+
+&pm8921_s3 {
+	regulator-min-microvolt = <1150000>;
+	regulator-max-microvolt = <1150000>;
+	regulator-always-on;
+};
+
+&pm8921_l24 {
+	regulator-min-microvolt = <1150000>;
+	regulator-max-microvolt = <1150000>;
+	regulator-always-on;
+};
+
+
+&{/thermal-zones/cpu0-thermal} {
+	cooling-maps {
+		map0 {
+			trip = <&cpu_alert0>;
+			cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+		};
+	};
+};
+
+&{/thermal-zones/cpu1-thermal} {
+	cooling-maps {
+		map0 {
+			trip = <&cpu_alert1>;
+			cooling-device = <&cpu1 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+		};
+	};
+};
+
+&{/thermal-zones/cpu2-thermal} {
+	cooling-maps {
+		map0 {
+			trip = <&cpu_alert2>;
+			cooling-device = <&cpu2 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+		};
+	};
+};
+
+&{/thermal-zones/cpu3-thermal} {
+	cooling-maps {
+		map0 {
+			trip = <&cpu_alert3>;
+			cooling-device = <&cpu3 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+		};
+	};
+};
