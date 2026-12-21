@@ -1,0 +1,103 @@
+From 41ac179d7a5864c7e25eca0447de5eb3e28daec5 Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Mon, 21 Dec 2026 20:42:04 +0100
+Subject: [PATCH] drm/panel: mako: switch VCI and IOVCC in LGE's order
+
+LGE's Android kernel powers the LGIT panel as DSV load, VCI (L8), 100 us,
+IOVCC (LVS6), 100 us, then releases reset 2 ms later, and goes down as
+reset low, 100 us, IOVCC off, 100 us, VCI off. The DSI controller and PHY
+have their own I/O supply there (LVS7).
+
+The mako DT gave VCI and IOVCC to the DSI host and PHY instead, so the PHY
+raised IOVCC before VCI and dropped it after VCI. Take optional vci and
+iovcc supplies and switch them around the reset like LGE does, and ask for
+LGE's 100 mA on VCI. With the old DT the supplies are dummies and nothing
+changes.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/gpu/drm/panel/panel-mako.c | 34 ++++++++++++++++++++++++++++--
+ 1 file changed, 32 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/gpu/drm/panel/panel-mako.c b/drivers/gpu/drm/panel/panel-mako.c
+index 575591bc0..a689708c5 100644
+--- a/drivers/gpu/drm/panel/panel-mako.c
++++ b/drivers/gpu/drm/panel/panel-mako.c
+@@ -19,7 +19,7 @@ struct mako_panel {
+ 	struct drm_panel panel;
+ 	struct mipi_dsi_device *dsi;
+ 	struct gpio_desc *reset, *boost;
+-	struct regulator *load;
++	struct regulator *load, *vci, *iovcc;
+ };
+ static int send_set(struct mako_panel *p, const struct mako_cmd *cmd, size_t count)
+ {
+@@ -38,12 +38,22 @@ static int send_set(struct mako_panel *p, const struct mako_cmd *cmd, size_t cou
+ 	}
+ 	return 0;
+ }
++/*
++ * Supplies in the order of LGE's mipi_dsi_panel_power() (board-mako-display.c):
++ * DSV load, VCI, 100 us, IOVCC, 100 us, then reset released 2 ms later; and
++ * backwards on the way down: reset low, 100 us, IOVCC off, 100 us, VCI off, DSV
++ * load off. VCI and IOVCC are optional: with a DT that still gives them to the DSI
++ * host they are dummies and the host switches them, as before.
++ */
+ static void power_down(struct mako_panel *p)
+ {
+ 	gpiod_set_value_cansleep(p->boost, 0);
+ 	msleep(20);
+ 	gpiod_set_value_cansleep(p->reset, 1);
+ 	usleep_range(100, 200);
++	regulator_disable(p->iovcc);
++	usleep_range(100, 200);
++	regulator_disable(p->vci);
+ 	regulator_disable(p->load);
+ }
+ static int mako_prepare(struct drm_panel *panel)
+@@ -52,7 +62,14 @@ static int mako_prepare(struct drm_panel *panel)
+ 	int ret = regulator_enable(p->load);
+ 	if (ret)
+ 		return ret;
+-	usleep_range(2000, 2500);
++	ret = regulator_enable(p->vci);
++	if (ret)
++		goto fail_vci;
++	usleep_range(100, 200);
++	ret = regulator_enable(p->iovcc);
++	if (ret)
++		goto fail_iovcc;
++	usleep_range(2100, 2700);	/* 100 us after IOVCC, then LGE's 2 ms */
+ 	gpiod_set_value_cansleep(p->reset, 0);
+ 	msleep(5);
+ 	ret = send_set(p, on_set_1, ARRAY_SIZE(on_set_1));
+@@ -71,6 +88,11 @@ static int mako_prepare(struct drm_panel *panel)
+ fail:
+ 	power_down(p);
+ 	return ret;
++fail_iovcc:
++	regulator_disable(p->vci);
++fail_vci:
++	regulator_disable(p->load);
++	return ret;
+ }
+ /*
+  * In video mode the DSI host sends a command in the blanking time of the video
+@@ -117,6 +139,14 @@ static int mako_probe(struct mipi_dsi_device *dsi)
+ 	p->load = devm_regulator_get(dev, "dsv-load");
+ 	if (IS_ERR(p->load))
+ 		return dev_err_probe(dev, PTR_ERR(p->load), "DSV supply\n");
++	p->vci = devm_regulator_get(dev, "vci");
++	if (IS_ERR(p->vci))
++		return dev_err_probe(dev, PTR_ERR(p->vci), "VCI supply\n");
++	p->iovcc = devm_regulator_get(dev, "iovcc");
++	if (IS_ERR(p->iovcc))
++		return dev_err_probe(dev, PTR_ERR(p->iovcc), "IOVCC supply\n");
++	/* LGE asks for the high power mode of L8 while the panel is on (100 mA). */
++	regulator_set_load(p->vci, 100000);
+ 	p->reset = devm_gpiod_get(dev, "reset", GPIOD_OUT_HIGH);
+ 	if (IS_ERR(p->reset))
+ 		return dev_err_probe(dev, PTR_ERR(p->reset), "reset GPIO\n");
+-- 
+2.56.1
+

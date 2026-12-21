@@ -258,6 +258,13 @@ K49 più `0086`: parametro `scan_offload` di wcn36xx (predefinito 1, nessun camb
 
 Il lavoro sul Nexus 4 è fermo, con K50 nell'immagine R133 installata sul telefono. Cosa funziona, cosa serve e come reinstallarla: [`congelato-R133/README.md`](congelato-R133/README.md). Gli artefatti di K50 e il DTB di R133 restano nella release [`mako-r133-congelato`](https://github.com/pushr97/cheip-os/releases/tag/mako-r133-congelato).
 
+## K52 (21/12/2026 sera)
+
+K51 più `0088`: il driver del pannello accende e spegne da sé VCI e IOVCC, nell'ordine del kernel LG.
+- In Android (`board-mako-regulator.c`, `board-mako-display.c`) L8 è la VCI del pannello, LVS6 la sua IOVCC, LVS7 l'I/O del controller e del PHY DSI. Il pannello si accende con VCI, 100 µs, IOVCC, 100 µs, poi il reset viene rilasciato 2 ms dopo; si spegne con reset basso, 100 µs, IOVCC spenta, 100 µs, VCI spenta.
+- Il DT mainline del mako dava L8 e LVS6 all'host e al PHY DSI: il PHY accendeva IOVCC prima di VCI e la spegneva dopo. Candidato per il pannello che, spento e riacceso davvero, resta bianco per qualche secondo.
+- Alimentazioni `vci` e `iovcc` facoltative: con il DT vecchio sono fittizie e non cambia niente. Il DT nuovo (host e PHY su LVS7 come sul Nexus 7 flo, `regulator-allow-set-load` su L2 e L8) è nel repository del progetto, `cpufreq-bozza/mako-pannello.dtsi`.
+
 ## K51 (21/12/2026, lavoro ripreso)
 
 K50 più `0087`: mmci non invia più un descrittore DMA già liberato dopo un errore di trasferimento.
