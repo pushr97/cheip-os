@@ -1,0 +1,111 @@
+From 18592398d7f97eff677059ebdd8c997f7addc202 Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Mon, 21 Dec 2026 22:46:33 +0100
+Subject: [PATCH] DIAGNOSTICS drm/msm/mdp4: latch DMA_P onto the overlay at
+ probe, trace vsyncs
+
+Temporary: switching DMA_P to the overlay output in mdp4_kms_init(),
+with 40 ms of the firmware interface still on, did not latch: the first
+frame after the CRTC enable still fetched 0x88b00000. Do it at probe
+instead, where the firmware scanout surely runs (gating its AXI clock
+there could stall the bus mid-fetch), and print the raw interrupt status
+of 40 ms before and after it, and of 40 ms at bind, to see whether the
+interface still produces vsyncs.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/gpu/drm/msm/disp/mdp4/mdp4_kms.c | 63 ++++++++++++++++--------
+ 1 file changed, 43 insertions(+), 20 deletions(-)
+
+diff --git a/drivers/gpu/drm/msm/disp/mdp4/mdp4_kms.c b/drivers/gpu/drm/msm/disp/mdp4/mdp4_kms.c
+index 704d2b2e6..273a89d73 100644
+--- a/drivers/gpu/drm/msm/disp/mdp4/mdp4_kms.c
++++ b/drivers/gpu/drm/msm/disp/mdp4/mdp4_kms.c
+@@ -197,6 +197,41 @@ static bool mdp4_has_inherited_display_state(struct mdp4_kms *mdp4_kms)
+ 	       mdp4_read(mdp4_kms, REG_MDP4_DTV_ENABLE);
+ }
+ 
++/*
++ * A firmware scanout may fetch its framebuffer straight through DMA_P (the
++ * Nexus 4 bootloader does, from physical 0x88b00000). DMA_P and overlay
++ * registers only latch at a vsync of a running interface, and
++ * mdp4_kms_init() turns the interfaces off before attaching the IOMMU: the
++ * first frame after the CRTC enable then still fetches that physical address,
++ * by then through the IOMMU, and the transaction stalls on a fault for good.
++ * While the firmware interface still runs, switch DMA_P to the overlay output
++ * with no pipe staged, as mdp4_crtc_mode_set_nofb() does, and let it latch.
++ */
++static void mdp4_inherited_scanout_to_overlay(struct mdp4_kms *mdp4_kms)
++{
++	u32 st0, st1;
++
++	if (!mdp4_read(mdp4_kms, REG_MDP4_DSI_ENABLE) &&
++	    !mdp4_read(mdp4_kms, REG_MDP4_LCDC_ENABLE))
++		return;
++
++	mdp4_write(mdp4_kms, REG_MDP4_INTR_CLEAR, 0xffffffff);
++	msleep(40);
++	st0 = mdp4_read(mdp4_kms, REG_MDP4_INTR_STATUS);
++
++	mdp4_write(mdp4_kms, REG_MDP4_LAYERMIXER_IN_CFG, 0);
++	mdp4_write(mdp4_kms, REG_MDP4_OVLP_CFG(0), 1);
++	mdp4_write(mdp4_kms, REG_MDP4_DMA_SRC_BASE(DMA_P), 0);
++	mdp4_write(mdp4_kms, REG_MDP4_DMA_SRC_STRIDE(DMA_P), 0);
++	mdp4_write(mdp4_kms, REG_MDP4_OVERLAY_FLUSH, MDP4_OVERLAY_FLUSH_OVLP0);
++	mdp4_write(mdp4_kms, REG_MDP4_INTR_CLEAR, 0xffffffff);
++	msleep(40);
++	st1 = mdp4_read(mdp4_kms, REG_MDP4_INTR_STATUS);
++
++	pr_info("traccia mdp4 aggancio: intr in 40 ms prima %08x dopo %08x, flush %08x\n",
++		st0, st1, mdp4_read(mdp4_kms, REG_MDP4_OVERLAY_FLUSH));
++}
++
+ /*
+  * If firmware left MDP4 scanout enabled, preserve the core/LUT clocks until
+  * the first DRM CRTC enable takes ownership of the display pipeline.
+@@ -221,6 +256,7 @@ static void mdp4_inherited_display_clocks_get(struct mdp4_kms *mdp4_kms)
+ 	 */
+ 	if (mdp4_has_inherited_display_state(mdp4_kms)) {
+ 		mdp4_kms->inherited_display_clocks_held = true;
++		mdp4_inherited_scanout_to_overlay(mdp4_kms);
+ 	} else {
+ 		clk_disable_unprepare(mdp4_kms->clk);
+ 		clk_disable_unprepare(mdp4_kms->pclk);
+@@ -584,27 +620,14 @@ static int mdp4_kms_init(struct drm_device *dev)
+ 	 * we don't disable):
+ 	 */
+ 	mdp4_enable(mdp4_kms);
+-	if (mdp4_kms->inherited_display_clocks_held &&
+-	    (mdp4_read(mdp4_kms, REG_MDP4_DSI_ENABLE) ||
+-	     mdp4_read(mdp4_kms, REG_MDP4_LCDC_ENABLE))) {
+-		/*
+-		 * A firmware scanout may fetch its framebuffer straight
+-		 * through DMA_P (the Nexus 4 bootloader does, from physical
+-		 * 0x88b00000). DMA_P and overlay registers only latch at a
+-		 * vsync of a running interface: turned off first, the first
+-		 * frame after the CRTC enable still fetches that physical
+-		 * address, by then through the IOMMU, and the transaction
+-		 * stalls on a fault for good. Switch DMA_P to the overlay
+-		 * output with no pipe staged, as mdp4_crtc_mode_set_nofb()
+-		 * does, and let two frames latch it before turning off.
+-		 */
+-		mdp4_write(mdp4_kms, REG_MDP4_LAYERMIXER_IN_CFG, 0);
+-		mdp4_write(mdp4_kms, REG_MDP4_OVLP_CFG(0), 1);
+-		mdp4_write(mdp4_kms, REG_MDP4_DMA_SRC_BASE(DMA_P), 0);
+-		mdp4_write(mdp4_kms, REG_MDP4_DMA_SRC_STRIDE(DMA_P), 0);
+-		mdp4_write(mdp4_kms, REG_MDP4_OVERLAY_FLUSH,
+-			   MDP4_OVERLAY_FLUSH_OVLP0);
++	if (mdp4_kms->inherited_display_clocks_held) {
++		u32 st;
++
++		mdp4_write(mdp4_kms, REG_MDP4_INTR_CLEAR, 0xffffffff);
+ 		msleep(40);
++		st = mdp4_read(mdp4_kms, REG_MDP4_INTR_STATUS);
++		pr_info("traccia mdp4 bind: dsi %08x intr in 40 ms %08x\n",
++			mdp4_read(mdp4_kms, REG_MDP4_DSI_ENABLE), st);
+ 	}
+ 	mdp4_write(mdp4_kms, REG_MDP4_DTV_ENABLE, 0);
+ 	mdp4_write(mdp4_kms, REG_MDP4_LCDC_ENABLE, 0);
+-- 
+2.56.1
+
