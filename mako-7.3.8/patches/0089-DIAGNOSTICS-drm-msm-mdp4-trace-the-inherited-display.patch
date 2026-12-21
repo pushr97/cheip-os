@@ -1,0 +1,67 @@
+From a8dec646db0df0a418dd49116cc5c61d177e7c70 Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Mon, 21 Dec 2026 20:55:05 +0100
+Subject: [PATCH] DIAGNOSTICS drm/msm/mdp4: trace the inherited display clock
+ handover
+
+Temporary: about one Nexus 4 boot in ten stops dead (no RCU stall, the
+watchdog resets it) right after mdp4 asks for its vdd supply, where the
+inherited display clock handover enables the MDP clocks, reads the
+interface enable registers and drops the AHB and AXI clocks again while
+the bootloader's scanout is still running. Print each step so a ramoops
+console of a stopped boot shows which one never returned.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/gpu/drm/msm/disp/mdp4/mdp4_kms.c | 12 ++++++++++++
+ 1 file changed, 12 insertions(+)
+
+diff --git a/drivers/gpu/drm/msm/disp/mdp4/mdp4_kms.c b/drivers/gpu/drm/msm/disp/mdp4/mdp4_kms.c
+index dc30cfadd..2341a6e78 100644
+--- a/drivers/gpu/drm/msm/disp/mdp4/mdp4_kms.c
++++ b/drivers/gpu/drm/msm/disp/mdp4/mdp4_kms.c
+@@ -168,12 +168,19 @@ static void mdp4_inherited_display_clocks_get(struct mdp4_kms *mdp4_kms)
+ 
+ 	mutex_lock(&mdp4_kms->clock_lock);
+ 
++	/* Project Nexus diagnostics (21/12/2026): where does the rare boot hang stop? */
++	pr_info("traccia mdp4: clock in accensione\n");
+ 	clk_prepare_enable(mdp4_kms->clk);
++	pr_info("traccia mdp4: core acceso\n");
+ 	clk_prepare_enable(mdp4_kms->pclk);
++	pr_info("traccia mdp4: ahb acceso\n");
+ 	clk_prepare_enable(mdp4_kms->lut_clk);
++	pr_info("traccia mdp4: lut acceso\n");
+ 	clk_prepare_enable(mdp4_kms->axi_clk);
++	pr_info("traccia mdp4: axi acceso, lettura dei registri\n");
+ 
+ 	inherited_display = mdp4_has_inherited_display_state(mdp4_kms);
++	pr_info("traccia mdp4: letti, eredita' %d\n", inherited_display);
+ 
+ 	if (inherited_display) {
+ 		clk_prepare_enable(mdp4_kms->clk);
+@@ -182,9 +189,13 @@ static void mdp4_inherited_display_clocks_get(struct mdp4_kms *mdp4_kms)
+ 	}
+ 
+ 	clk_disable_unprepare(mdp4_kms->clk);
++	pr_info("traccia mdp4: core rilasciato\n");
+ 	clk_disable_unprepare(mdp4_kms->pclk);
++	pr_info("traccia mdp4: ahb rilasciato\n");
+ 	clk_disable_unprepare(mdp4_kms->lut_clk);
++	pr_info("traccia mdp4: lut rilasciato\n");
+ 	clk_disable_unprepare(mdp4_kms->axi_clk);
++	pr_info("traccia mdp4: axi rilasciato\n");
+ 
+ 	mutex_unlock(&mdp4_kms->clock_lock);
+ }
+@@ -642,6 +653,7 @@ static int mdp4_probe(struct platform_device *pdev)
+ 	mdp4_inherited_display_clocks_get(mdp4_kms);
+ 
+ 	ret = msm_drv_probe(&pdev->dev, mdp4_kms_init, &mdp4_kms->base.base);
++	pr_info("traccia mdp4: msm_drv_probe %d\n", ret);
+ 	if (ret)
+ 		mdp4_inherited_display_clocks_put(mdp4_kms);
+ 
+-- 
+2.56.1
+

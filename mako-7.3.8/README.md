@@ -258,6 +258,12 @@ K49 più `0086`: parametro `scan_offload` di wcn36xx (predefinito 1, nessun camb
 
 Il lavoro sul Nexus 4 è fermo, con K50 nell'immagine R133 installata sul telefono. Cosa funziona, cosa serve e come reinstallarla: [`congelato-R133/README.md`](congelato-R133/README.md). Gli artefatti di K50 e il DTB di R133 restano nella release [`mako-r133-congelato`](https://github.com/pushr97/cheip-os/releases/tag/mako-r133-congelato).
 
+## K53 (21/12/2026 sera, diagnostica)
+
+K52 più `0089`, **temporanea**: punti di traccia nel passaggio dei clock del display ereditati dal bootloader (`mdp4_inherited_display_clocks_get`, patch `0006`).
+- Con R137 (K51) 2 avvii su 20 si sono fermati di colpo a 2,46 s, subito dopo la riga `mdp4 … (id=vdd)`: nessun panic, nessun avviso di stallo RCU, poi il watchdog dopo 30 s. È il segno di un bus bloccato.
+- Lì `mdp4` accende i clock dell'MDP, legge tre registri e rispegne AHB e AXI mentre l'MDP sta ancora mostrando l'immagine del bootloader. Le righe `traccia mdp4:` dicono quale passo non torna. Va tolta quando lo sappiamo.
+
 ## K52 (21/12/2026 sera)
 
 K51 più `0088`: il driver del pannello accende e spegne da sé VCI e IOVCC, nell'ordine del kernel LG.
