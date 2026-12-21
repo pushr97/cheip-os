@@ -258,6 +258,10 @@ K49 più `0086`: parametro `scan_offload` di wcn36xx (predefinito 1, nessun camb
 
 Il lavoro sul Nexus 4 è fermo, con K50 nell'immagine R133 installata sul telefono. Cosa funziona, cosa serve e come reinstallarla: [`congelato-R133/README.md`](congelato-R133/README.md). Gli artefatti di K50 e il DTB di R133 restano nella release [`mako-r133-congelato`](https://github.com/pushr97/cheip-os/releases/tag/mako-r133-congelato).
 
+## K55 (21/12/2026 sera, diagnostica)
+
+K54 più `0091`, **temporanea**. Con i clock ereditati tenuti accesi (K54) il blocco a 2,5 s non c'è più, ma l'IOMMU dell'MDP (porta 0) va in fault: prima sul framebuffer del bootloader (`0x88b00000`), poi per sempre su una transazione ferma a IOVA `0x780`, circa 57000 fault al secondo. `0091` stampa i registri dell'uscita (`traccia mdp4 …`) al probe, prima dell'IOMMU, intorno a `hw_init` e alla prima accensione del CRTC, per vedere quale motore continua a leggere.
+
 ## K54 (21/12/2026 sera)
 
 K52 più `0090`, senza la traccia di K53: `mdp4` tiene accesi **tutti** i clock dell'immagine ereditata dal bootloader, AXI compreso, fino alla prima accensione del CRTC.
