@@ -258,6 +258,14 @@ K49 più `0086`: parametro `scan_offload` di wcn36xx (predefinito 1, nessun camb
 
 Il lavoro sul Nexus 4 è fermo, con K50 nell'immagine R133 installata sul telefono. Cosa funziona, cosa serve e come reinstallarla: [`congelato-R133/README.md`](congelato-R133/README.md). Gli artefatti di K50 e il DTB di R133 restano nella release [`mako-r133-congelato`](https://github.com/pushr97/cheip-os/releases/tag/mako-r133-congelato).
 
+## K58 (21/12/2026 notte)
+
+K54 più `0094`, senza le diagnostiche di K55-K57 (`0091`-`0093` tolte).
+- `0094`: al probe, finché l'uscita del bootloader gira ancora, `mdp4` sposta DMA_P sull'uscita dell'overlay senza pipe (come fa il CRTC), fa il flush e aspetta due frame.
+- K57 ha misurato perché serve proprio lì: al probe ci sono vsync e DMA_P done (`0x90`), e dopo il passaggio il flush torna a 0. Al bind invece non arriva nessun vsync, pur con `DSI_ENABLE=1`: per questo il tentativo di K56 dentro `mdp4_kms_init` non si agganciava.
+- Con K57: zero fault dell'IOMMU e nessun underrun.
+- Insieme a `0090` (clock dell'immagine ereditata tenuti fino al primo CRTC) toglie il blocco del bus a 2,5 s senza la tempesta di fault di K54.
+
 ## K57 (21/12/2026 sera, diagnostica)
 
 K56 più `0093`, temporanea. In K56 lo spostamento di DMA_P sull'overlay dentro `mdp4_kms_init` non si è agganciato: il primo frame leggeva ancora `0x88b00000`. `0093` lo fa al probe, dove l'uscita del bootloader è sicuramente in funzione, e stampa lo stato grezzo degli interrupt (vsync) di 40 ms prima e dopo, e al bind.
