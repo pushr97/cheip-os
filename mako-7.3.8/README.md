@@ -257,3 +257,10 @@ K49 più `0086`: parametro `scan_offload` di wcn36xx (predefinito 1, nessun camb
 ## Congelato su R133 (20/12/2026)
 
 Il lavoro sul Nexus 4 è fermo, con K50 nell'immagine R133 installata sul telefono. Cosa funziona, cosa serve e come reinstallarla: [`congelato-R133/README.md`](congelato-R133/README.md). Gli artefatti di K50 e il DTB di R133 restano nella release [`mako-r133-congelato`](https://github.com/pushr97/cheip-os/releases/tag/mako-r133-congelato).
+
+## K51 (21/12/2026, lavoro ripreso)
+
+K50 più `0087`: mmci non invia più un descrittore DMA già liberato dopo un errore di trasferimento.
+- `mmci_dmae_error()` chiude il canale, e con virt-dma (il BAM della variante DML Qualcomm) così libera anche il descrittore che `pre_request` aveva già preparato per la richiesta successiva. `next_data` continuava a puntarlo.
+- Sul Nexus 4 succedeva circa un avvio su venti: un errore DMA della eMMC nell'istante in cui `krait_cc` cambia il clock della L2. Seguivano oops in `vchan_tx_submit` (`LIST_POISON`), panic e riavvio. Catturato con ramoops a 0x88700000 (R136).
+- Ora il descrittore successivo viene dimenticato e rifatto, e la richiesta fallita la ripete il livello a blocchi.

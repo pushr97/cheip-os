@@ -1,0 +1,65 @@
+From 3fddaf34f3b72aafd97e796fc495beea10a2cfcd Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Mon, 21 Dec 2026 19:26:05 +0100
+Subject: [PATCH] mmc: mmci: forget the prepared next descriptor when a DMA
+ transfer fails
+
+mmci_dmae_error() terminates the current DMA channel. With virt-dma
+based engines (the BAM behind the Qualcomm DML variant) this also frees
+every descriptor prepared on the channel but not submitted yet, among
+them the one mmci_pre_request() prepared for the next request in the
+same direction. next_data kept pointing at it, so the next request
+submitted freed memory and vchan_tx_submit() ran into list poison:
+
+  mmci-pl18x 12400000.mmc: error during DMA transfer!
+  Unable to handle kernel NULL pointer dereference at virtual address 00000104
+  PC is at vchan_tx_submit+0x54/0xcc
+  vchan_tx_submit from mmci_dmae_start+0x54/0xbc
+  mmci_dmae_start from qcom_dma_start+0x2c/0xd4
+  qcom_dma_start from mmci_start_data+0x338/0x428
+
+Seen on the Nexus 4 (APQ8064) when a read failed while the Krait clock
+driver switched the L2 clock at boot, about one boot in twenty; the
+oops was fatal. Drop the next descriptor when it belongs to the
+terminated channel: the next request then prepares a new one (mapping
+its scatterlist a second time, which without an IOMMU or bounce buffers
+is only cache maintenance), and the failed request is retried by the
+block layer.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/mmc/host/mmci.c | 12 ++++++++++++
+ 1 file changed, 12 insertions(+)
+
+diff --git a/drivers/mmc/host/mmci.c b/drivers/mmc/host/mmci.c
+index 4db5c55b2..3755ffde3 100644
+--- a/drivers/mmc/host/mmci.c
++++ b/drivers/mmc/host/mmci.c
+@@ -947,12 +947,24 @@ static void mmci_dma_unmap(struct mmci_host *host, struct mmc_data *data)
+ void mmci_dmae_error(struct mmci_host *host)
+ {
+ 	struct mmci_dmae_priv *dmae = host->dma_priv;
++	struct mmci_dmae_next *next = &dmae->next_data;
+ 
+ 	if (!dma_inprogress(host))
+ 		return;
+ 
+ 	dev_err(mmc_dev(host->mmc), "error during DMA transfer!\n");
+ 	dmaengine_terminate_all(dmae->cur);
++	/*
++	 * Terminating the channel also frees the descriptors prepared on it
++	 * but not submitted yet (virt-dma's desc_allocated list), such as the
++	 * one pre_request prepared for the next request. Forget that one, so
++	 * the next request prepares a new descriptor instead of submitting
++	 * freed memory.
++	 */
++	if (next->chan == dmae->cur) {
++		next->desc = NULL;
++		next->chan = NULL;
++	}
+ 	host->dma_in_progress = false;
+ 	dmae->cur = NULL;
+ 	dmae->desc_current = NULL;
+-- 
+2.56.1
+
