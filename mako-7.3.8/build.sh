@@ -11,7 +11,7 @@ STAGE=$ROOT/.k1-work/stage
 ART=$ROOT/k1-artifacts
 TAG=v7.3.8
 COMMIT=5c986616994475d0e5f56f22dfddd2fadcd2c07b
-REV=K58
+REV=K59
 mkdir -p "$ART" "$OUT" "$STAGE" "$ROOT/.ccache-k1"
 exec > >(tee "$ART/build.log") 2>&1
 
@@ -57,7 +57,8 @@ cp "$HERE/R23-original.config" "$OUT/.config"
     --enable WATCHDOG_SYSFS \
     --module QCOM_SPM --module ARM_QCOM_SPM_CPUIDLE \
     --module PWM_CLK --module INPUT_PWM_VIBRA \
-    --module KRAITCC --module QCOM_KRAIT_MUX_DUMP
+    --module KRAITCC --module QCOM_KRAIT_MUX_DUMP \
+    --module VIDEO_LM3560 --module NEXUS_CAMERA_PROVA
 make -C "$SRC" O="$OUT" CC="ccache clang" olddefconfig
 cp "$OUT/.config" "$ART/resolved.config"
 python3 "$SRC/scripts/diffconfig" "$HERE/R23-original.config" "$OUT/.config" | tee "$ART/config-diff.txt"
@@ -78,7 +79,7 @@ for k in ("DRM_PANEL_LGIT_MAKO","BACKLIGHT_MAKO_LM3530"):
     v=b.get("CONFIG_"+k,"n"); print(f"CONFIG_{k}: {v}")
     if v!="m": bad.append("CONFIG_"+k)
 # K29: krait-cc da modulo, caricato solo a mano durante le prove del CPUFreq
-for k in ("BT_QCOMSMD","BT_RFCOMM","BT_BNEP","SLIMBUS","SLIM_QCOM_CTRL","SND_SOC_WCD9310","KRAITCC"):
+for k in ("BT_QCOMSMD","BT_RFCOMM","BT_BNEP","SLIMBUS","SLIM_QCOM_CTRL","SND_SOC_WCD9310","KRAITCC","VIDEO_LM3560","NEXUS_CAMERA_PROVA"):
     v=b.get("CONFIG_"+k,"n"); print(f"CONFIG_{k}: {v}")
     if v!="m": bad.append("CONFIG_"+k)
 for k in ("QCOM_PM8XXX_XOADC","SENSORS_IIO_HWMON","CHARGER_QCOM_PM8921","CRYPTO_CMAC","QCOM_WDT","WATCHDOG_SYSFS"):
@@ -105,6 +106,7 @@ grep -F 'lit through LPG channel %u' "$ROOT/.k1-work/vmlinux-strings.txt"
 grep -F 'Krait: WFI with bit 17 of the power control register cleared' "$ROOT/.k1-work/vmlinux-strings.txt"
 grep -F 'CCADC: offset %d counts, 25 mV reference read as %d uV' "$ROOT/.k1-work/vmlinux-strings.txt"
 grep -F 'LED supply source %u' "$ROOT/.k1-work/vmlinux-strings.txt"
+grep -F 'charge limit: battery at %d%%, paused' "$ROOT/.k1-work/vmlinux-strings.txt"
 "$OUT/scripts/dtc/dtc" -I dtb -O dts -q "$OUT/arch/arm/boot/dts/qcom/qcom-apq8064-lg-nexus4-mako.dtb" > "$ROOT/.k1-work/mako-dtb.dts"
 grep -F 'extcon = <' "$ROOT/.k1-work/mako-dtb.dts"
 grep -F 'qcom,lpg-channel' "$ROOT/.k1-work/mako-dtb.dts"
@@ -115,7 +117,7 @@ grep -F 'qcom,led-source' "$ROOT/.k1-work/mako-dtb.dts"
 grep -F 'opp-128000000' "$ROOT/.k1-work/mako-dtb.dts"
 make -C "$SRC" O="$OUT" CC="ccache clang" INSTALL_MOD_PATH="$STAGE" INSTALL_MOD_STRIP=1 modules_install
 find "$STAGE/lib/modules" -maxdepth 2 -type l \( -name build -o -name source \) -delete
-for mod in libcomposite usb_f_acm u_serial panel-mako mako-backlight evdev overlay spm cpuidle-qcom-spm pwm-clk pwm-vibra krait-cc krait-mux-dump; do
+for mod in libcomposite usb_f_acm u_serial panel-mako mako-backlight evdev overlay spm cpuidle-qcom-spm pwm-clk pwm-vibra krait-cc krait-mux-dump lm3560 nexus-camera-prova; do
     find "$STAGE" -type f \( -name "$mod.ko" -o -name "$mod.ko.zst" -o -name "$mod.ko.xz" -o -name "$mod.ko.gz" \) | tee "$ART/$mod-path.txt"
     test -s "$ART/$mod-path.txt"
 done

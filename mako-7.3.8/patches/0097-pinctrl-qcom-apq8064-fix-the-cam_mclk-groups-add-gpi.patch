@@ -1,0 +1,40 @@
+From acae79b0d4a871d886e634553991430459aaf74d Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Tue, 22 Dec 2026 00:58:57 +0100
+Subject: [PATCH] pinctrl: qcom: apq8064: fix the cam_mclk groups, add gpio2
+
+A missing comma turned the cam_mclk group list into the single group
+"gpio4gpio5", so no pin could take the camera clock function from a
+device tree. Fix it, and add gpio2, function 4: the Nexus 4 front camera
+gets its MCLK2 there (LGE's board-mako-camera.c, GPIOMUX_FUNC_4).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/pinctrl/qcom/pinctrl-apq8064.c | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/pinctrl/qcom/pinctrl-apq8064.c b/drivers/pinctrl/qcom/pinctrl-apq8064.c
+index a47f3d4f1..508a566c1 100644
+--- a/drivers/pinctrl/qcom/pinctrl-apq8064.c
++++ b/drivers/pinctrl/qcom/pinctrl-apq8064.c
+@@ -321,7 +321,7 @@ enum apq8064_functions {
+ };
+ 
+ static const char * const cam_mclk_groups[] = {
+-	"gpio4" "gpio5"
++	"gpio2", "gpio4", "gpio5"
+ };
+ static const char * const codec_mic_i2s_groups[] = {
+ 	"gpio34", "gpio35", "gpio36", "gpio37", "gpio38"
+@@ -503,7 +503,7 @@ static const struct pinfunction apq8064_functions[] = {
+ static const struct msm_pingroup apq8064_groups[] = {
+ 	PINGROUP(0, NA, NA, NA, NA, NA, NA, NA, NA, NA, NA),
+ 	PINGROUP(1, NA, NA, NA, NA, NA, NA, NA, NA, NA, NA),
+-	PINGROUP(2, NA, NA, NA, NA, NA, NA, NA, NA, NA, NA),
++	PINGROUP(2, NA, NA, NA, cam_mclk, NA, NA, NA, NA, NA, NA),
+ 	PINGROUP(3, NA, gp_clk_0a, NA, NA, NA, NA, NA, NA, NA, NA),
+ 	PINGROUP(4, NA, NA, cam_mclk, gp_clk_1a, NA, NA, NA, NA, NA, NA),
+ 	PINGROUP(5, NA, cam_mclk, NA, NA, NA, NA, NA, NA, NA, NA),
+-- 
+2.56.1
+

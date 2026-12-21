@@ -258,6 +258,21 @@ K49 più `0086`: parametro `scan_offload` di wcn36xx (predefinito 1, nessun camb
 
 Il lavoro sul Nexus 4 è fermo, con K50 nell'immagine R133 installata sul telefono. Cosa funziona, cosa serve e come reinstallarla: [`congelato-R133/README.md`](congelato-R133/README.md). Gli artefatti di K50 e il DTB di R133 restano nella release [`mako-r133-congelato`](https://github.com/pushr97/cheip-os/releases/tag/mako-r133-congelato).
 
+## K59 (22/12/2026 notte)
+
+K58 più tre patch e due moduli di prova:
+- `0095`: **limite di carica** nel caricatore PM8921, con `charge_control_start_threshold` e `charge_control_end_threshold` sulla batteria.
+  - La ricarica si sospende alla soglia alta e riprende a quella bassa; ogni stato dura almeno 10 minuti, perché la capacità si stima dalla tensione.
+  - Una soglia alta di 100, il valore predefinito, vuol dire nessun limite.
+  - La sospensione per temperatura e quella per il limite passano da un'unica funzione, così nessuna delle due toglie la pausa dell'altra.
+- `0096`: **`nexus-camera-prova`**, modulo di prova.
+  - Accende un modulo fotocamera come fa il kernel di LG (vdig, vio, vana, vaf, reset, MCLK a 24 MHz) solo quando si scrive in `accesa`.
+  - Poi scansiona il bus I²C della fotocamera in sola lettura e legge l'ID del sensore agli indirizzi tipici.
+- `0097`: pinctrl dell'APQ8064.
+  - La lista dei gruppi di `cam_mclk` era `"gpio4" "gpio5"` senza virgola, cioè un solo gruppo `gpio4gpio5`: la funzione non era assegnabile da DT.
+  - Corretta, e aggiunto il GPIO 2 (MCLK2 della fotocamera anteriore, funzione 4 secondo LG).
+- Moduli: `VIDEO_LM3560` (flash LED LM3559) e `NEXUS_CAMERA_PROVA`. Nessuno dei due viene caricato all'avvio.
+
 ## K58 (21/12/2026 notte)
 
 K54 più `0094`, senza le diagnostiche di K55-K57 (`0091`-`0093` tolte).

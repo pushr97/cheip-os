@@ -1,0 +1,304 @@
+From 86a83f6f7fc472ceb3261022e5a5cef9a089b815 Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Tue, 22 Dec 2026 00:55:34 +0100
+Subject: [PATCH] power: supply: qcom_pm8921_charger: add a charge limit
+
+A development phone lives on its USB cable and sits at 100% for days.
+Expose the standard charge_control_start_threshold and
+charge_control_end_threshold on the battery: the periodic poll pauses
+charging (CHG_CHARGE_DIS) once the capacity estimate reaches the end
+threshold and resumes it at the start threshold. The estimate comes from
+the voltage, which reads high while charging, so each state is held for
+at least ten minutes. An end threshold of 100, the default, is no limit.
+
+The temperature suspend and the limit now go through one helper, so
+neither can lift a pause the other one holds.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/power/supply/qcom_pm8921_charger.c | 162 +++++++++++++++++----
+ 1 file changed, 137 insertions(+), 25 deletions(-)
+
+diff --git a/drivers/power/supply/qcom_pm8921_charger.c b/drivers/power/supply/qcom_pm8921_charger.c
+index 3fbc17b76..4d9d0feee 100644
+--- a/drivers/power/supply/qcom_pm8921_charger.c
++++ b/drivers/power/supply/qcom_pm8921_charger.c
+@@ -136,6 +136,12 @@ static const u16 pm8921_chg_iusb_ma[] = {
+ #define CHG_RESUME_DELTA_MV	60
+ #define CHG_TEMP_HYST_MC	2000
+ #define CHG_POLL_MS		30000
++/*
++ * Charge limit: a state change stays for at least this long, because the
++ * capacity estimate comes from the voltage, which reads high while charging
++ * and settles a little lower when charging stops.
++ */
++#define CHG_LIMIT_HOLD_MS	(10 * 60 * 1000)
+ 
+ /* Charge state machine readout through the test register (vendor driver) */
+ #define CHG_TEST_CAPTURE_FSM	0xc2
+@@ -216,6 +222,10 @@ struct pm8921_chg {
+ 	int temp_max_mc;
+ 	bool enabled;		/* limits programmed, charging allowed */
+ 	bool temp_suspended;
++	int limit_start;	/* charge limit, percent: resume at or below */
++	int limit_end;		/* pause at or above; 100 = no limit */
++	bool limit_suspended;
++	unsigned long limit_changed;	/* jiffies of the last pause or resume */
+ 	bool usb_present;
+ 	int fsm_state;		/* last state logged, -1 before the first */
+ 	int fail_clears;	/* failed cycles restarted on this connection */
+@@ -287,6 +297,12 @@ static int pm8921_chg_set_dis(struct pm8921_chg *chg, bool disable)
+ 				  disable ? CHG_CHARGE_DIS : 0);
+ }
+ 
++/* Charging is off while any reason to pause it holds. */
++static int pm8921_chg_apply_dis(struct pm8921_chg *chg)
++{
++	return pm8921_chg_set_dis(chg, chg->temp_suspended || chg->limit_suspended);
++}
++
+ static int pm8921_chg_iusb_get(struct pm8921_chg *chg, int *ma)
+ {
+ 	unsigned int val;
+@@ -466,7 +482,7 @@ static int pm8921_chg_hw_init(struct pm8921_chg *chg)
+ 	ret = regmap_update_bits(chg->regmap, CHG_TWDOG, CHG_TWDOG_MASK, 0);
+ 	if (ret)
+ 		return ret;
+-	ret = pm8921_chg_set_dis(chg, chg->temp_suspended);
++	ret = pm8921_chg_apply_dis(chg);
+ 	if (ret)
+ 		return ret;
+ 	ret = pm8921_chg_failed_clear(chg);
+@@ -506,7 +522,7 @@ static void pm8921_chg_check_temp(struct pm8921_chg *chg)
+ 	if (ret) {
+ 		if (!chg->temp_suspended) {
+ 			chg->temp_suspended = true;
+-			pm8921_chg_set_dis(chg, true);
++			pm8921_chg_apply_dis(chg);
+ 			dev_warn(chg->dev,
+ 				 "battery temperature unreadable (%d): charging suspended\n",
+ 				 ret);
+@@ -517,14 +533,14 @@ static void pm8921_chg_check_temp(struct pm8921_chg *chg)
+ 	if (!chg->temp_suspended &&
+ 	    (mc < chg->temp_min_mc || mc > chg->temp_max_mc)) {
+ 		chg->temp_suspended = true;
+-		pm8921_chg_set_dis(chg, true);
++		pm8921_chg_apply_dis(chg);
+ 		dev_warn(chg->dev, "battery at %d.%d C: charging suspended\n",
+ 			 mc / 1000, abs(mc % 1000) / 100);
+ 	} else if (chg->temp_suspended &&
+ 		   mc >= chg->temp_min_mc + CHG_TEMP_HYST_MC &&
+ 		   mc <= chg->temp_max_mc - CHG_TEMP_HYST_MC) {
+ 		chg->temp_suspended = false;
+-		pm8921_chg_set_dis(chg, false);
++		pm8921_chg_apply_dis(chg);
+ 		dev_info(chg->dev, "battery at %d.%d C: charging resumed\n",
+ 			 mc / 1000, abs(mc % 1000) / 100);
+ 	}
+@@ -572,11 +588,14 @@ static void pm8921_chg_check_fsm(struct pm8921_chg *chg)
+ 	}
+ }
+ 
++static void pm8921_chg_check_limit(struct pm8921_chg *chg);
++
+ static void pm8921_chg_poll(struct work_struct *work)
+ {
+ 	struct pm8921_chg *chg = container_of(work, struct pm8921_chg, poll.work);
+ 
+ 	pm8921_chg_check_temp(chg);
++	pm8921_chg_check_limit(chg);
+ 	pm8921_chg_check_fsm(chg);
+ 	power_supply_changed(chg->usb_psy);
+ 	power_supply_changed(chg->bat_psy);
+@@ -605,7 +624,7 @@ static int pm8921_chg_status(struct pm8921_chg *chg)
+ {
+ 	if (!pm8921_chg_irq_state(chg, IRQ_USBIN_VALID))
+ 		return POWER_SUPPLY_STATUS_DISCHARGING;
+-	if (!chg->enabled || chg->temp_suspended ||
++	if (!chg->enabled || chg->temp_suspended || chg->limit_suspended ||
+ 	    pm8921_chg_irq_state(chg, IRQ_CHGFAIL))
+ 		return POWER_SUPPLY_STATUS_NOT_CHARGING;
+ 	if (pm8921_chg_irq_state(chg, IRQ_CHGDONE))
+@@ -808,12 +827,79 @@ static int pm8921_chg_read_ibat(struct pm8921_chg *chg, int *ua)
+ 	return ret;
+ }
+ 
++/*
++ * From the open circuit voltage table: the voltage read under load reads low,
++ * while charging it reads high. A first estimate until the fuel gauge (BMS) is
++ * supported.
++ */
++static int pm8921_chg_capacity(struct pm8921_chg *chg, int *cap)
++{
++	int uv, ua, mc, ret;
++
++	if (!chg->info || !chg->info->ocv_table_size[0])
++		return -ENODATA;
++	ret = iio_read_channel_processed(chg->vbat, &uv);
++	if (ret)
++		return ret;
++	/* the IR drop out, when the current and the resistance are known */
++	if (chg->info->factory_internal_resistance_uohm > 0 &&
++	    !pm8921_chg_read_ibat(chg, &ua))
++		uv -= div_s64((s64)ua * chg->info->factory_internal_resistance_uohm,
++			      1000000);
++	if (pm8921_chg_read_temp(chg, &mc))
++		mc = 25000;
++	*cap = clamp(power_supply_batinfo_ocv2cap(chg->info, uv, mc / 1000), 0, 100);
++	return 0;
++}
++
++/*
++ * Charge limit (charge_control_start/end_threshold), for a phone that lives
++ * on a cable: pause charging at the end threshold and resume at the start
++ * threshold, each state held at least CHG_LIMIT_HOLD_MS. An end threshold of
++ * 100 means no limit. Without a capacity estimate nothing changes.
++ */
++static void pm8921_chg_check_limit(struct pm8921_chg *chg)
++{
++	bool hold = time_before(jiffies, chg->limit_changed +
++				msecs_to_jiffies(CHG_LIMIT_HOLD_MS));
++	int cap;
++
++	if (!chg->enabled)
++		return;
++
++	if (chg->limit_end >= 100) {
++		if (chg->limit_suspended) {
++			chg->limit_suspended = false;
++			chg->limit_changed = jiffies;
++			pm8921_chg_apply_dis(chg);
++			dev_info(chg->dev, "charge limit off: charging allowed again\n");
++		}
++		return;
++	}
++	if (hold || pm8921_chg_capacity(chg, &cap))
++		return;
++
++	if (!chg->limit_suspended && cap >= chg->limit_end) {
++		chg->limit_suspended = true;
++		chg->limit_changed = jiffies;
++		pm8921_chg_apply_dis(chg);
++		dev_info(chg->dev, "charge limit: battery at %d%%, paused (resumes at %d%%)\n",
++			 cap, chg->limit_start);
++	} else if (chg->limit_suspended && cap <= chg->limit_start) {
++		chg->limit_suspended = false;
++		chg->limit_changed = jiffies;
++		pm8921_chg_apply_dis(chg);
++		dev_info(chg->dev, "charge limit: battery at %d%%, resumed (pauses at %d%%)\n",
++			 cap, chg->limit_end);
++	}
++}
++
+ static int pm8921_chg_bat_get(struct power_supply *psy,
+ 			      enum power_supply_property psp,
+ 			      union power_supply_propval *val)
+ {
+ 	struct pm8921_chg *chg = power_supply_get_drvdata(psy);
+-	int uv, mc, ua, ret;
++	int mc, ret;
+ 
+ 	switch (psp) {
+ 	case POWER_SUPPLY_PROP_STATUS:
+@@ -839,25 +925,12 @@ static int pm8921_chg_bat_get(struct power_supply *psy,
+ 		val->intval = mc / 100;	/* tenths of a degree */
+ 		return 0;
+ 	case POWER_SUPPLY_PROP_CAPACITY:
+-		/*
+-		 * From the open circuit voltage table: the voltage read under
+-		 * load reads low, while charging it reads high. A first
+-		 * estimate until the fuel gauge (BMS) is supported.
+-		 */
+-		if (!chg->info || !chg->info->ocv_table_size[0])
+-			return -ENODATA;
+-		ret = iio_read_channel_processed(chg->vbat, &uv);
+-		if (ret)
+-			return ret;
+-		/* the IR drop out, when the current and the resistance are known */
+-		if (chg->info->factory_internal_resistance_uohm > 0 &&
+-		    !pm8921_chg_read_ibat(chg, &ua))
+-			uv -= div_s64((s64)ua * chg->info->factory_internal_resistance_uohm,
+-				      1000000);
+-		if (pm8921_chg_read_temp(chg, &mc))
+-			mc = 25000;
+-		val->intval = clamp(power_supply_batinfo_ocv2cap(chg->info, uv,
+-								 mc / 1000), 0, 100);
++		return pm8921_chg_capacity(chg, &val->intval);
++	case POWER_SUPPLY_PROP_CHARGE_CONTROL_START_THRESHOLD:
++		val->intval = chg->limit_start;
++		return 0;
++	case POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD:
++		val->intval = chg->limit_end;
+ 		return 0;
+ 	case POWER_SUPPLY_PROP_VOLTAGE_MAX_DESIGN:
+ 		val->intval = chg->vdd_max_mv * 1000;
+@@ -867,6 +940,39 @@ static int pm8921_chg_bat_get(struct power_supply *psy,
+ 	}
+ }
+ 
++static int pm8921_chg_bat_set(struct power_supply *psy,
++			      enum power_supply_property psp,
++			      const union power_supply_propval *val)
++{
++	struct pm8921_chg *chg = power_supply_get_drvdata(psy);
++
++	switch (psp) {
++	case POWER_SUPPLY_PROP_CHARGE_CONTROL_START_THRESHOLD:
++		if (val->intval < 0 || val->intval > chg->limit_end)
++			return -EINVAL;
++		chg->limit_start = val->intval;
++		break;
++	case POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD:
++		if (val->intval < chg->limit_start || val->intval > 100)
++			return -EINVAL;
++		chg->limit_end = val->intval;
++		break;
++	default:
++		return -EINVAL;
++	}
++	/* a new limit applies now, not after the hold of the last change */
++	chg->limit_changed = jiffies - msecs_to_jiffies(CHG_LIMIT_HOLD_MS) - 1;
++	mod_delayed_work(system_wq, &chg->poll, 0);
++	return 0;
++}
++
++static int pm8921_chg_bat_writeable(struct power_supply *psy,
++				    enum power_supply_property psp)
++{
++	return psp == POWER_SUPPLY_PROP_CHARGE_CONTROL_START_THRESHOLD ||
++	       psp == POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD;
++}
++
+ static const enum power_supply_property pm8921_chg_usb_props[] = {
+ 	POWER_SUPPLY_PROP_ONLINE,
+ 	POWER_SUPPLY_PROP_STATUS,
+@@ -887,6 +993,8 @@ static const enum power_supply_property pm8921_chg_bat_props[] = {
+ 	POWER_SUPPLY_PROP_TEMP,
+ 	POWER_SUPPLY_PROP_CAPACITY,
+ 	POWER_SUPPLY_PROP_VOLTAGE_MAX_DESIGN,
++	POWER_SUPPLY_PROP_CHARGE_CONTROL_START_THRESHOLD,
++	POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD,
+ };
+ 
+ static const struct power_supply_desc pm8921_chg_usb_desc = {
+@@ -905,6 +1013,8 @@ static const struct power_supply_desc pm8921_chg_bat_desc = {
+ 	.properties	= pm8921_chg_bat_props,
+ 	.num_properties	= ARRAY_SIZE(pm8921_chg_bat_props),
+ 	.get_property	= pm8921_chg_bat_get,
++	.set_property	= pm8921_chg_bat_set,
++	.property_is_writeable = pm8921_chg_bat_writeable,
+ };
+ 
+ /*
+@@ -973,6 +1083,8 @@ static int pm8921_chg_probe(struct platform_device *pdev)
+ 	chg = devm_kzalloc(dev, sizeof(*chg), GFP_KERNEL);
+ 	if (!chg)
+ 		return -ENOMEM;
++	chg->limit_start = 100;
++	chg->limit_end = 100;
+ 	chg->dev = dev;
+ 
+ 	chg->regmap = dev_get_regmap(dev->parent, NULL);
+-- 
+2.56.1
+

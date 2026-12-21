@@ -1,0 +1,365 @@
+From b6271c072c5f9b97d479d2793add8737959162be Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Tue, 22 Dec 2026 00:58:33 +0100
+Subject: [PATCH] misc: add a Nexus 4 camera power test module
+
+Mainline has no driver for the Nexus 4 camera sensors (Sony IMX111 at the
+back, IMX119 at the front) nor for the APQ8064 camera interface. Before
+any of that, check that the modules come alive: power one the way LGE's
+kernel does (vdig, vio, vana, vaf, reset low then high for 10 ms each,
+then MCLK at 24 MHz), scan the camera I2C bus with one-byte reads and
+read the 16-bit model ID register only at the usual sensor addresses.
+
+Nothing is powered until "1" is written to the "accesa" attribute; "0"
+powers the module off, and so does unbinding.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/misc/Kconfig              |   9 +
+ drivers/misc/Makefile             |   1 +
+ drivers/misc/nexus-camera-prova.c | 306 ++++++++++++++++++++++++++++++
+ 3 files changed, 316 insertions(+)
+ create mode 100644 drivers/misc/nexus-camera-prova.c
+
+diff --git a/drivers/misc/Kconfig b/drivers/misc/Kconfig
+index 7364931da..a8a956b56 100644
+--- a/drivers/misc/Kconfig
++++ b/drivers/misc/Kconfig
+@@ -586,4 +586,13 @@ source "drivers/misc/keba/Kconfig"
+ source "drivers/misc/amd-sbi/Kconfig"
+ source "drivers/misc/rp1/Kconfig"
+ source "drivers/misc/issei/Kconfig"
++
++config NEXUS_CAMERA_PROVA
++	tristate "Project Nexus: Nexus 4 camera power test"
++	depends on OF && I2C && REGULATOR && COMMON_CLK
++	help
++	  Test module for the LG Nexus 4: powers a camera module the way the
++	  vendor kernel does, on request through sysfs, and looks for its
++	  sensor on the camera I2C bus. Nothing is powered until asked.
++
+ endmenu
+diff --git a/drivers/misc/Makefile b/drivers/misc/Makefile
+index e8d8d5d88..a92ba84f6 100644
+--- a/drivers/misc/Makefile
++++ b/drivers/misc/Makefile
+@@ -71,3 +71,4 @@ obj-y				+= keba/
+ obj-y				+= amd-sbi/
+ obj-$(CONFIG_MISC_RP1)		+= rp1/
+ obj-$(CONFIG_INTEL_SSEI)	+= issei/
++obj-$(CONFIG_NEXUS_CAMERA_PROVA)	+= nexus-camera-prova.o
+diff --git a/drivers/misc/nexus-camera-prova.c b/drivers/misc/nexus-camera-prova.c
+new file mode 100644
+index 000000000..d53333d8d
+--- /dev/null
++++ b/drivers/misc/nexus-camera-prova.c
+@@ -0,0 +1,306 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Project Nexus: power a Nexus 4 camera module the way LGE's kernel does
++ * (board-mako-camera.c, msm_sensor_power_up()) and look for its sensor on the
++ * camera I2C bus. A test module: nothing is powered until "1" is written to the
++ * "accesa" attribute, and "0" powers it off again.
++ *
++ * The bus is scanned with one-byte reads only. The sensor ID (16-bit register
++ * 0x0000, the model ID of the Sony sensors: 0x0111 for IMX111, 0x0119 for
++ * IMX119, 0x0091 for IMX091) is read only at the usual sensor addresses: a
++ * two-byte pointer write to an EEPROM with 8-bit addresses would write it.
++ */
++#include <linux/clk.h>
++#include <linux/delay.h>
++#include <linux/gpio/consumer.h>
++#include <linux/i2c.h>
++#include <linux/module.h>
++#include <linux/mutex.h>
++#include <linux/of.h>
++#include <linux/pinctrl/consumer.h>
++#include <linux/platform_device.h>
++#include <linux/regulator/consumer.h>
++
++/* LGE's order of camera_vreg_t: digital, I/O, analog, autofocus */
++static const char * const supply_names[] = { "vdig", "vio", "vana", "vaf" };
++#define N_SUPPLIES ARRAY_SIZE(supply_names)
++
++/* Usual 7-bit addresses of Sony sensors, and LGE's board numbers */
++static const u8 sensor_addrs[] = { 0x10, 0x1a, 0x36, 0x37, 0x0d, 0x6e };
++
++struct camera_prova {
++	struct device *dev;
++	struct regulator *supply[N_SUPPLIES];
++	struct clk *mclk;
++	u32 mclk_rate;
++	struct gpio_desc *reset;
++	struct gpio_desc *vcm;
++	struct pinctrl *pinctrl;
++	struct pinctrl_state *pins_on;
++	struct pinctrl_state *pins_off;
++	struct i2c_adapter *adap;
++	struct mutex lock;	/* power state and report */
++	bool on;
++	char report[512];
++};
++
++static void camera_prova_power_off(struct camera_prova *c)
++{
++	int i;
++
++	clk_disable_unprepare(c->mclk);
++	gpiod_set_value_cansleep(c->reset, 1);
++	if (c->pins_off)
++		pinctrl_select_state(c->pinctrl, c->pins_off);
++	gpiod_set_value_cansleep(c->vcm, 0);
++	for (i = N_SUPPLIES - 1; i >= 0; i--)
++		if (c->supply[i])
++			regulator_disable(c->supply[i]);
++	c->on = false;
++}
++
++static int camera_prova_power_on(struct camera_prova *c)
++{
++	int i, ret;
++
++	for (i = 0; i < N_SUPPLIES; i++) {
++		if (!c->supply[i])
++			continue;
++		ret = regulator_enable(c->supply[i]);
++		if (ret) {
++			dev_err(c->dev, "%s on: %d\n", supply_names[i], ret);
++			goto fail;
++		}
++	}
++	gpiod_set_value_cansleep(c->vcm, 1);
++	if (c->pins_on) {
++		ret = pinctrl_select_state(c->pinctrl, c->pins_on);
++		if (ret)
++			goto fail;
++	}
++	/* LGE's gpio_set_tbl: reset low for 10 ms, then high for 10 ms */
++	gpiod_set_value_cansleep(c->reset, 1);
++	usleep_range(10000, 11000);
++	gpiod_set_value_cansleep(c->reset, 0);
++	usleep_range(10000, 11000);
++	ret = clk_set_rate(c->mclk, c->mclk_rate);
++	if (!ret)
++		ret = clk_prepare_enable(c->mclk);
++	if (ret) {
++		dev_err(c->dev, "MCLK at %u Hz: %d\n", c->mclk_rate, ret);
++		goto fail_clk;
++	}
++	usleep_range(1000, 2000);
++	c->on = true;
++	return 0;
++
++fail_clk:
++	gpiod_set_value_cansleep(c->reset, 1);
++	if (c->pins_off)
++		pinctrl_select_state(c->pinctrl, c->pins_off);
++fail:
++	gpiod_set_value_cansleep(c->vcm, 0);
++	while (--i >= 0)
++		if (c->supply[i])
++			regulator_disable(c->supply[i]);
++	return ret;
++}
++
++static bool camera_prova_present(struct i2c_adapter *adap, u16 addr)
++{
++	u8 b;
++	struct i2c_msg msg = { .addr = addr, .flags = I2C_M_RD, .len = 1, .buf = &b };
++
++	return i2c_transfer(adap, &msg, 1) == 1;
++}
++
++static int camera_prova_id(struct i2c_adapter *adap, u16 addr, u16 *id)
++{
++	u8 reg[2] = { 0x00, 0x00 }, val[2];
++	struct i2c_msg msgs[] = {
++		{ .addr = addr, .flags = 0, .len = 2, .buf = reg },
++		{ .addr = addr, .flags = I2C_M_RD, .len = 2, .buf = val },
++	};
++	int ret = i2c_transfer(adap, msgs, ARRAY_SIZE(msgs));
++
++	if (ret != ARRAY_SIZE(msgs))
++		return ret < 0 ? ret : -EIO;
++	*id = val[0] << 8 | val[1];
++	return 0;
++}
++
++static void camera_prova_scan(struct camera_prova *c)
++{
++	size_t n = 0, len = sizeof(c->report);
++	u16 addr, id;
++	int i;
++
++	n += scnprintf(c->report + n, len - n, "presenti:");
++	for (addr = 0x08; addr <= 0x77; addr++)
++		if (camera_prova_present(c->adap, addr))
++			n += scnprintf(c->report + n, len - n, " 0x%02x", addr);
++	n += scnprintf(c->report + n, len - n, "\n");
++	for (i = 0; i < ARRAY_SIZE(sensor_addrs); i++) {
++		addr = sensor_addrs[i];
++		if (!camera_prova_present(c->adap, addr))
++			continue;
++		if (camera_prova_id(c->adap, addr, &id))
++			n += scnprintf(c->report + n, len - n,
++				       "0x%02x: ID non letto\n", addr);
++		else
++			n += scnprintf(c->report + n, len - n,
++				       "0x%02x: registro 0x0000 = 0x%04x\n", addr, id);
++	}
++	dev_info(c->dev, "%s", c->report);
++}
++
++static ssize_t accesa_show(struct device *dev, struct device_attribute *attr,
++			   char *buf)
++{
++	struct camera_prova *c = dev_get_drvdata(dev);
++
++	return sysfs_emit(buf, "%d\n", c->on);
++}
++
++static ssize_t accesa_store(struct device *dev, struct device_attribute *attr,
++			    const char *buf, size_t count)
++{
++	struct camera_prova *c = dev_get_drvdata(dev);
++	bool on;
++	int ret;
++
++	ret = kstrtobool(buf, &on);
++	if (ret)
++		return ret;
++	mutex_lock(&c->lock);
++	if (on && !c->on) {
++		ret = camera_prova_power_on(c);
++		if (!ret && c->adap)
++			camera_prova_scan(c);
++	} else if (!on && c->on) {
++		camera_prova_power_off(c);
++		dev_info(dev, "spenta\n");
++	}
++	mutex_unlock(&c->lock);
++	return ret ? ret : count;
++}
++static DEVICE_ATTR_RW(accesa);
++
++static ssize_t rapporto_show(struct device *dev, struct device_attribute *attr,
++			     char *buf)
++{
++	struct camera_prova *c = dev_get_drvdata(dev);
++	ssize_t n;
++
++	mutex_lock(&c->lock);
++	n = sysfs_emit(buf, "%s", c->report);
++	mutex_unlock(&c->lock);
++	return n;
++}
++static DEVICE_ATTR_RO(rapporto);
++
++static struct attribute *camera_prova_attrs[] = {
++	&dev_attr_accesa.attr,
++	&dev_attr_rapporto.attr,
++	NULL
++};
++ATTRIBUTE_GROUPS(camera_prova);
++
++static void camera_prova_put_adapter(void *data)
++{
++	i2c_put_adapter(data);
++}
++
++static int camera_prova_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct device_node *bus;
++	struct camera_prova *c;
++	int i, ret;
++
++	c = devm_kzalloc(dev, sizeof(*c), GFP_KERNEL);
++	if (!c)
++		return -ENOMEM;
++	c->dev = dev;
++	mutex_init(&c->lock);
++
++	for (i = 0; i < N_SUPPLIES; i++) {
++		c->supply[i] = devm_regulator_get_optional(dev, supply_names[i]);
++		if (IS_ERR(c->supply[i])) {
++			ret = PTR_ERR(c->supply[i]);
++			if (ret != -ENODEV)
++				return dev_err_probe(dev, ret, "%s supply\n", supply_names[i]);
++			c->supply[i] = NULL;
++		}
++	}
++	c->mclk = devm_clk_get(dev, "mclk");
++	if (IS_ERR(c->mclk))
++		return dev_err_probe(dev, PTR_ERR(c->mclk), "MCLK\n");
++	c->mclk_rate = 24000000;
++	of_property_read_u32(dev->of_node, "clock-frequency", &c->mclk_rate);
++	/* Asserted (reset held) from probe on: the sensor stays quiet */
++	c->reset = devm_gpiod_get(dev, "reset", GPIOD_OUT_HIGH);
++	if (IS_ERR(c->reset))
++		return dev_err_probe(dev, PTR_ERR(c->reset), "reset GPIO\n");
++	c->vcm = devm_gpiod_get_optional(dev, "vcm", GPIOD_OUT_LOW);
++	if (IS_ERR(c->vcm))
++		return dev_err_probe(dev, PTR_ERR(c->vcm), "VCM GPIO\n");
++
++	c->pinctrl = devm_pinctrl_get(dev);
++	if (!IS_ERR(c->pinctrl)) {
++		c->pins_on = pinctrl_lookup_state(c->pinctrl, "accesa");
++		c->pins_off = pinctrl_lookup_state(c->pinctrl, "spenta");
++		if (IS_ERR(c->pins_on))
++			c->pins_on = NULL;
++		if (IS_ERR(c->pins_off))
++			c->pins_off = NULL;
++		if (c->pins_off)
++			pinctrl_select_state(c->pinctrl, c->pins_off);
++	}
++
++	bus = of_parse_phandle(dev->of_node, "i2c-bus", 0);
++	if (bus) {
++		/* holds the adapter device and its module, released by i2c_put_adapter() */
++		c->adap = of_get_i2c_adapter_by_node(bus);
++		of_node_put(bus);
++		if (!c->adap)
++			return dev_err_probe(dev, -EPROBE_DEFER, "camera I2C bus\n");
++		ret = devm_add_action_or_reset(dev, camera_prova_put_adapter, c->adap);
++		if (ret)
++			return ret;
++	}
++
++	platform_set_drvdata(pdev, c);
++	dev_info(dev, "pronta, spenta: scrivere 1 in accesa per accenderla\n");
++	return 0;
++}
++
++static void camera_prova_remove(struct platform_device *pdev)
++{
++	struct camera_prova *c = platform_get_drvdata(pdev);
++
++	mutex_lock(&c->lock);
++	if (c->on)
++		camera_prova_power_off(c);
++	mutex_unlock(&c->lock);
++}
++
++static const struct of_device_id camera_prova_of_match[] = {
++	{ .compatible = "projectnexus,camera-prova" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, camera_prova_of_match);
++
++static struct platform_driver camera_prova_driver = {
++	.probe = camera_prova_probe,
++	.remove = camera_prova_remove,
++	.driver = {
++		.name = "nexus-camera-prova",
++		.of_match_table = camera_prova_of_match,
++		.dev_groups = camera_prova_groups,
++	},
++};
++module_platform_driver(camera_prova_driver);
++
++MODULE_DESCRIPTION("Project Nexus: Nexus 4 camera power test");
++MODULE_LICENSE("GPL");
+-- 
+2.56.1
+
