@@ -258,6 +258,13 @@ K49 più `0086`: parametro `scan_offload` di wcn36xx (predefinito 1, nessun camb
 
 Il lavoro sul Nexus 4 è fermo, con K50 nell'immagine R133 installata sul telefono. Cosa funziona, cosa serve e come reinstallarla: [`congelato-R133/README.md`](congelato-R133/README.md). Gli artefatti di K50 e il DTB di R133 restano nella release [`mako-r133-congelato`](https://github.com/pushr97/cheip-os/releases/tag/mako-r133-congelato).
 
+## K56 (21/12/2026 sera, con la diagnostica di K55)
+
+K55 più `0092`. Il dump di K55 mostra come lavora il bootloader: legge l'immagine con **DMA_P in modo diretto** dal suo framebuffer (base `0x88b00000`, stride `0x900`, OVLP0 cfg `0x0b`, nessuna pipe).
+- DMA_P e overlay si agganciano solo al vsync di un'uscita accesa. `mdp4_kms_init` invece spegne l'uscita prima di collegare l'IOMMU.
+- Così il primo frame dopo l'accensione del CRTC legge ancora `0x88b00000` attraverso l'IOMMU, va in fault e resta in stallo.
+- `0092`: con l'uscita del bootloader ancora accesa, DMA_P passa all'uscita dell'overlay senza pipe (come fa il CRTC), poi flush e due frame di attesa prima di spegnere.
+
 ## K55 (21/12/2026 sera, diagnostica)
 
 K54 più `0091`, **temporanea**. Con i clock ereditati tenuti accesi (K54) il blocco a 2,5 s non c'è più, ma l'IOMMU dell'MDP (porta 0) va in fault: prima sul framebuffer del bootloader (`0x88b00000`), poi per sempre su una transazione ferma a IOVA `0x780`, circa 57000 fault al secondo. `0091` stampa i registri dell'uscita (`traccia mdp4 …`) al probe, prima dell'IOMMU, intorno a `hw_init` e alla prima accensione del CRTC, per vedere quale motore continua a leggere.
