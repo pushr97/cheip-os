@@ -258,6 +258,13 @@ K49 più `0086`: parametro `scan_offload` di wcn36xx (predefinito 1, nessun camb
 
 Il lavoro sul Nexus 4 è fermo, con K50 nell'immagine R133 installata sul telefono. Cosa funziona, cosa serve e come reinstallarla: [`congelato-R133/README.md`](congelato-R133/README.md). Gli artefatti di K50 e il DTB di R133 restano nella release [`mako-r133-congelato`](https://github.com/pushr97/cheip-os/releases/tag/mako-r133-congelato).
 
+## K54 (21/12/2026 sera)
+
+K52 più `0090`, senza la traccia di K53: `mdp4` tiene accesi **tutti** i clock dell'immagine ereditata dal bootloader, AXI compreso, fino alla prima accensione del CRTC.
+- La traccia di K53 ha catturato 3 arresti su 3, in 31 avvii (4 fermi): tutti si fermano in `clk_disable_unprepare(axi_clk)`, dentro `mdp4_inherited_display_clocks_get` (patch `0006`). Era il primo vero spegnimento di `MDP_AXI_CLK`, a 2,5 s, mentre l'MDP leggeva ancora l'immagine del bootloader.
+- Ogni tanto il bus multimediale si bloccava e con lui tutto il SoC: nessun panic, nessun avviso RCU, poi il watchdog.
+- Ora, se l'immagine ereditata c'è, i quattro clock restano presi e li rilascia la prima accensione del CRTC, dopo aver preso i suoi.
+
 ## K53 (21/12/2026 sera, diagnostica)
 
 K52 più `0089`, **temporanea**: punti di traccia nel passaggio dei clock del display ereditati dal bootloader (`mdp4_inherited_display_clocks_get`, patch `0006`).
