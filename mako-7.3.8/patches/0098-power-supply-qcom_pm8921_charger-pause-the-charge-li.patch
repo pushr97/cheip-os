@@ -1,0 +1,75 @@
+From 65db0a845d1daae17eac5a690f1db016694c062d Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Tue, 22 Dec 2026 01:42:16 +0100
+Subject: [PATCH] power: supply: qcom_pm8921_charger: pause the charge limit
+ like an end of charge
+
+CHG_CHARGE_DIS stops charging but also leaves the phone on its battery:
+with the cable in, the battery delivered 230 to 400 mA and fell from 97%
+to 93% in a minute. The vendor driver ends a charge differently, with
+pm_chg_auto_enable(chip, 0), automatic charging off (CHG_EN), and the
+phone stays on USB until the battery falls below the resume voltage.
+
+Pause and resume the charge limit through CHG_EN. The temperature
+suspend keeps CHG_CHARGE_DIS: there nothing should charge at all.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/power/supply/qcom_pm8921_charger.c | 20 +++++++++++++++-----
+ 1 file changed, 15 insertions(+), 5 deletions(-)
+
+diff --git a/drivers/power/supply/qcom_pm8921_charger.c b/drivers/power/supply/qcom_pm8921_charger.c
+index 4d9d0feee..1a689c084 100644
+--- a/drivers/power/supply/qcom_pm8921_charger.c
++++ b/drivers/power/supply/qcom_pm8921_charger.c
+@@ -297,10 +297,20 @@ static int pm8921_chg_set_dis(struct pm8921_chg *chg, bool disable)
+ 				  disable ? CHG_CHARGE_DIS : 0);
+ }
+ 
+-/* Charging is off while any reason to pause it holds. */
++/* Charging is off while the temperature is out of range. */
+ static int pm8921_chg_apply_dis(struct pm8921_chg *chg)
+ {
+-	return pm8921_chg_set_dis(chg, chg->temp_suspended || chg->limit_suspended);
++	return pm8921_chg_set_dis(chg, chg->temp_suspended);
++}
++
++/*
++ * The charge limit pauses like the vendor driver ends a charge: automatic
++ * charging off (CHG_EN), and the phone keeps running from USB. CHG_CHARGE_DIS
++ * instead leaves the system on the battery (-230 mA measured on the cable).
++ */
++static int pm8921_chg_set_auto(struct pm8921_chg *chg, bool on)
++{
++	return regmap_update_bits(chg->regmap, CHG_CNTRL_3, CHG_EN, on ? CHG_EN : 0);
+ }
+ 
+ static int pm8921_chg_iusb_get(struct pm8921_chg *chg, int *ma)
+@@ -871,7 +881,7 @@ static void pm8921_chg_check_limit(struct pm8921_chg *chg)
+ 		if (chg->limit_suspended) {
+ 			chg->limit_suspended = false;
+ 			chg->limit_changed = jiffies;
+-			pm8921_chg_apply_dis(chg);
++			pm8921_chg_set_auto(chg, true);
+ 			dev_info(chg->dev, "charge limit off: charging allowed again\n");
+ 		}
+ 		return;
+@@ -882,13 +892,13 @@ static void pm8921_chg_check_limit(struct pm8921_chg *chg)
+ 	if (!chg->limit_suspended && cap >= chg->limit_end) {
+ 		chg->limit_suspended = true;
+ 		chg->limit_changed = jiffies;
+-		pm8921_chg_apply_dis(chg);
++		pm8921_chg_set_auto(chg, false);
+ 		dev_info(chg->dev, "charge limit: battery at %d%%, paused (resumes at %d%%)\n",
+ 			 cap, chg->limit_start);
+ 	} else if (chg->limit_suspended && cap <= chg->limit_start) {
+ 		chg->limit_suspended = false;
+ 		chg->limit_changed = jiffies;
+-		pm8921_chg_apply_dis(chg);
++		pm8921_chg_set_auto(chg, true);
+ 		dev_info(chg->dev, "charge limit: battery at %d%%, resumed (pauses at %d%%)\n",
+ 			 cap, chg->limit_end);
+ 	}
+-- 
+2.56.1
+
