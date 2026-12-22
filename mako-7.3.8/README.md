@@ -258,6 +258,10 @@ K49 più `0086`: parametro `scan_offload` di wcn36xx (predefinito 1, nessun camb
 
 Il lavoro sul Nexus 4 è fermo, con K50 nell'immagine R133 installata sul telefono. Cosa funziona, cosa serve e come reinstallarla: [`congelato-R133/README.md`](congelato-R133/README.md). Gli artefatti di K50 e il DTB di R133 restano nella release [`mako-r133-congelato`](https://github.com/pushr97/cheip-os/releases/tag/mako-r133-congelato).
 
+## K61 (22/12/2026 notte)
+
+K60 più `0099`. Provato K60: con la pausa su `CHG_EN` la corrente della batteria resta a 0 ± 3 mA, quindi il telefono è alimentato dall'USB. Però la batteria resta dov'era: collegato al 98 % con un limite del 70 %, non scende mai. Con `0099`, se la pausa comincia più di 3 punti sopra la soglia, si mette anche `CHG_CHARGE_DIS` e il telefono va a batteria fino alla soglia (stato `Discharging`); da lì resta fermo sull'USB.
+
 ## K60 (22/12/2026 notte)
 
 K59 più `0098`. Il limite di carica di `0095` sospendeva con `CHG_CHARGE_DIS`, e il telefono passava a batteria anche con il cavo attaccato: da −230 a −400 mA, dal 97 al 93 % in un minuto. Ora la pausa usa `CHG_EN` (ricarica automatica spenta), come il driver di LG a fine carica (`pm_chg_auto_enable(chip, 0)`), e il telefono dovrebbe restare sull'USB. La sospensione per temperatura resta su `CHG_CHARGE_DIS`.

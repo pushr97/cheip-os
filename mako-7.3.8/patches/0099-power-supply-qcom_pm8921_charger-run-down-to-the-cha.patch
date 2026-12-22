@@ -1,0 +1,110 @@
+From dace7eeccf19c24a8efdacdd1d4be5adec674edd Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Tue, 22 Dec 2026 02:17:58 +0100
+Subject: [PATCH] power: supply: qcom_pm8921_charger: run down to the charge
+ limit on the battery
+
+Paused through CHG_EN, the phone stays on USB and the battery stays where
+it was: plugged in at 98% with a 70% limit, it never gets there. When the
+pause starts more than three points above the end threshold, also set
+CHG_CHARGE_DIS, so the phone runs from its battery, and clear it once the
+battery is down to the end threshold, where it then stays on the cable.
+The status reads Discharging while it comes down.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/power/supply/qcom_pm8921_charger.c | 33 ++++++++++++++++++----
+ 1 file changed, 28 insertions(+), 5 deletions(-)
+
+diff --git a/drivers/power/supply/qcom_pm8921_charger.c b/drivers/power/supply/qcom_pm8921_charger.c
+index 1a689c084..dd44b98aa 100644
+--- a/drivers/power/supply/qcom_pm8921_charger.c
++++ b/drivers/power/supply/qcom_pm8921_charger.c
+@@ -142,6 +142,8 @@ static const u16 pm8921_chg_iusb_ma[] = {
+  * and settles a little lower when charging stops.
+  */
+ #define CHG_LIMIT_HOLD_MS	(10 * 60 * 1000)
++/* Paused this far above the end threshold, the battery runs the phone down to it. */
++#define CHG_LIMIT_SLACK		3
+ 
+ /* Charge state machine readout through the test register (vendor driver) */
+ #define CHG_TEST_CAPTURE_FSM	0xc2
+@@ -225,6 +227,7 @@ struct pm8921_chg {
+ 	int limit_start;	/* charge limit, percent: resume at or below */
+ 	int limit_end;		/* pause at or above; 100 = no limit */
+ 	bool limit_suspended;
++	bool limit_discharging;	/* paused and running from the battery, down to limit_end */
+ 	unsigned long limit_changed;	/* jiffies of the last pause or resume */
+ 	bool usb_present;
+ 	int fsm_state;		/* last state logged, -1 before the first */
+@@ -297,10 +300,14 @@ static int pm8921_chg_set_dis(struct pm8921_chg *chg, bool disable)
+ 				  disable ? CHG_CHARGE_DIS : 0);
+ }
+ 
+-/* Charging is off while the temperature is out of range. */
++/*
++ * CHG_CHARGE_DIS: no charging while the temperature is out of range, and while
++ * the charge limit lets the battery run the phone down to the end threshold
++ * (with it set, the phone draws from the battery even on a cable).
++ */
+ static int pm8921_chg_apply_dis(struct pm8921_chg *chg)
+ {
+-	return pm8921_chg_set_dis(chg, chg->temp_suspended);
++	return pm8921_chg_set_dis(chg, chg->temp_suspended || chg->limit_discharging);
+ }
+ 
+ /*
+@@ -634,9 +641,12 @@ static int pm8921_chg_status(struct pm8921_chg *chg)
+ {
+ 	if (!pm8921_chg_irq_state(chg, IRQ_USBIN_VALID))
+ 		return POWER_SUPPLY_STATUS_DISCHARGING;
+-	if (!chg->enabled || chg->temp_suspended || chg->limit_suspended ||
++	if (!chg->enabled || chg->temp_suspended ||
+ 	    pm8921_chg_irq_state(chg, IRQ_CHGFAIL))
+ 		return POWER_SUPPLY_STATUS_NOT_CHARGING;
++	if (chg->limit_suspended)
++		return chg->limit_discharging ? POWER_SUPPLY_STATUS_DISCHARGING :
++						POWER_SUPPLY_STATUS_NOT_CHARGING;
+ 	if (pm8921_chg_irq_state(chg, IRQ_CHGDONE))
+ 		return POWER_SUPPLY_STATUS_FULL;
+ 	if (pm8921_chg_irq_state(chg, IRQ_FASTCHG) ||
+@@ -880,7 +890,9 @@ static void pm8921_chg_check_limit(struct pm8921_chg *chg)
+ 	if (chg->limit_end >= 100) {
+ 		if (chg->limit_suspended) {
+ 			chg->limit_suspended = false;
++			chg->limit_discharging = false;
+ 			chg->limit_changed = jiffies;
++			pm8921_chg_apply_dis(chg);
+ 			pm8921_chg_set_auto(chg, true);
+ 			dev_info(chg->dev, "charge limit off: charging allowed again\n");
+ 		}
+@@ -891,13 +903,24 @@ static void pm8921_chg_check_limit(struct pm8921_chg *chg)
+ 
+ 	if (!chg->limit_suspended && cap >= chg->limit_end) {
+ 		chg->limit_suspended = true;
++		chg->limit_discharging = cap > chg->limit_end + CHG_LIMIT_SLACK;
+ 		chg->limit_changed = jiffies;
+ 		pm8921_chg_set_auto(chg, false);
+-		dev_info(chg->dev, "charge limit: battery at %d%%, paused (resumes at %d%%)\n",
+-			 cap, chg->limit_start);
++		pm8921_chg_apply_dis(chg);
++		dev_info(chg->dev, "charge limit: battery at %d%%, paused%s (resumes at %d%%)\n",
++			 cap, chg->limit_discharging ? ", down to the limit on the battery" : "",
++			 chg->limit_start);
++	} else if (chg->limit_suspended && chg->limit_discharging &&
++		   cap <= chg->limit_end) {
++		chg->limit_discharging = false;
++		chg->limit_changed = jiffies;
++		pm8921_chg_apply_dis(chg);
++		dev_info(chg->dev, "charge limit: battery at %d%%, held there on the cable\n", cap);
+ 	} else if (chg->limit_suspended && cap <= chg->limit_start) {
+ 		chg->limit_suspended = false;
++		chg->limit_discharging = false;
+ 		chg->limit_changed = jiffies;
++		pm8921_chg_apply_dis(chg);
+ 		pm8921_chg_set_auto(chg, true);
+ 		dev_info(chg->dev, "charge limit: battery at %d%%, resumed (pauses at %d%%)\n",
+ 			 cap, chg->limit_end);
+-- 
+2.56.1
+
