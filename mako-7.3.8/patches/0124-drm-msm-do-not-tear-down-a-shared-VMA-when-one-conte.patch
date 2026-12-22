@@ -1,0 +1,60 @@
+From 3e6b71dd7eb973ef6c3711f3f8bbe8d868cceb75 Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Tue, 22 Dec 2026 23:02:30 +0100
+Subject: [PATCH] drm/msm: do not tear down a shared VMA when one context
+ closes its handle
+
+msm_gem_close() removes the object's VMA from ctx->vm. That is right when
+each context has its own VM, but only a6xx and later have
+create_private_vm(): on older GPUs every context uses the global gpu->vm,
+so there is a single VMA per object. The first context that closes its
+handle to a shared buffer unmaps it, and frees its iova, for everybody.
+
+The other contexts asked for the iova when they imported the buffer and
+keep using it. Their next access faults, or lands in whatever was mapped
+at that address since. On the Nexus 4 (Adreno 320) an Android container
+composed on the GPU ran into hundreds of thousands of page faults and a
+locked up GPU, as the windows' producer closes its handles while the
+compositor still samples them. It takes two opens of the render node, one
+shared dma-buf and one GEM_CLOSE to see it, and the GPU write of one
+process can end up in a new buffer of the other.
+
+With the global VM leave the VMA alone: msm_gem_free_object() already
+tears it down with the last reference.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/gpu/drm/msm/msm_gem.c | 10 ++++++++++
+ 1 file changed, 10 insertions(+)
+
+diff --git a/drivers/gpu/drm/msm/msm_gem.c b/drivers/gpu/drm/msm/msm_gem.c
+index c4cff3d53..dc44a7492 100644
+--- a/drivers/gpu/drm/msm/msm_gem.c
++++ b/drivers/gpu/drm/msm/msm_gem.c
+@@ -52,6 +52,7 @@ static void put_iova_spaces(struct drm_gem_object *obj, struct drm_gpuvm *vm,
+ 
+ static void msm_gem_close(struct drm_gem_object *obj, struct drm_file *file)
+ {
++	struct msm_drm_private *priv = obj->dev->dev_private;
+ 	struct msm_context *ctx = file->driver_priv;
+ 	struct drm_exec exec;
+ 
+@@ -74,6 +75,15 @@ static void msm_gem_close(struct drm_gem_object *obj, struct drm_file *file)
+ 	if (msm_context_is_vmbind(ctx))
+ 		return;
+ 
++	/*
++	 * Before a6xx every context uses the one global VM.  The VMA is then
++	 * shared with the other contexts that have a handle to this object,
++	 * and they already know its iova: leave it alone, it is torn down
++	 * when the object is freed.
++	 */
++	if (priv->gpu && ctx->vm == priv->gpu->vm)
++		return;
++
+ 	/*
+ 	 * TODO we might need to kick this to a queue to avoid blocking
+ 	 * in CLOSE ioctl
+-- 
+2.56.1
+
