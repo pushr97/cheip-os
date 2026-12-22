@@ -1,0 +1,30 @@
+From 2d7b0e2841ba618bd9591ed29d32206431213012 Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Tue, 22 Dec 2026 11:49:49 +0100
+Subject: [PATCH] clk: qcom: mmcc-msm8960: camclk2 reports its state in bit 31
+
+It shared halt bit 16 with camclk1, so enabling it waited on the wrong
+clock and failed with "status stuck at 'off'". The vendor kernel's
+clock-8960.c has bits 15, 16 and 31 for the three camera clocks.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/clk/qcom/mmcc-msm8960.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/drivers/clk/qcom/mmcc-msm8960.c b/drivers/clk/qcom/mmcc-msm8960.c
+index f03a8044e..29a81c6d2 100644
+--- a/drivers/clk/qcom/mmcc-msm8960.c
++++ b/drivers/clk/qcom/mmcc-msm8960.c
+@@ -321,7 +321,7 @@ static struct clk_rcg camclk2_src = {
+ 
+ static struct clk_branch camclk2_clk = {
+ 	.halt_reg = 0x01e8,
+-	.halt_bit = 16,
++	.halt_bit = 31,
+ 	.clkr = {
+ 		.enable_reg = 0x0220,
+ 		.enable_mask = BIT(0),
+-- 
+2.56.1
+

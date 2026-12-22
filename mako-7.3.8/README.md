@@ -258,6 +258,10 @@ K49 più `0086`: parametro `scan_offload` di wcn36xx (predefinito 1, nessun camb
 
 Il lavoro sul Nexus 4 è fermo, con K50 nell'immagine R133 installata sul telefono. Cosa funziona, cosa serve e come reinstallarla: [`congelato-R133/README.md`](congelato-R133/README.md). Gli artefatti di K50 e il DTB di R133 restano nella release [`mako-r133-congelato`](https://github.com/pushr97/cheip-os/releases/tag/mako-r133-congelato).
 
+## K65 (22/12/2026 mattina)
+
+K64 più `0107`: CAMCLK2, il clock della fotocamera anteriore, segnala il suo stato nel bit 31, come in `clock-8960.c` di Android. Il driver aveva il 16, quello di CAMCLK1, e con K63 l'accensione falliva con `-EBUSY`.
+
 ## K64 (22/12/2026 mattina)
 
 K63 più due patch per i moduli di prova; il resto è uguale.
