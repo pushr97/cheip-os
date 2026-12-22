@@ -1,0 +1,44 @@
+From 37f2aeca32080e82f68782b1bb78f3978591ba82 Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Tue, 22 Dec 2026 11:44:29 +0100
+Subject: [PATCH 106/106] misc: nexus-camera-prova: leave the autofocus motor
+ out of the scan
+
+Reading one byte from 0x0c, the lens actuator of the rear module, left
+SDA low until the power went, on both runs with K63. That is what stopped
+the scan of K59 too, before it reached any sensor.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/misc/nexus-camera-prova.c | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/drivers/misc/nexus-camera-prova.c b/drivers/misc/nexus-camera-prova.c
+index b0aeb0545..f16f1cb41 100644
+--- a/drivers/misc/nexus-camera-prova.c
++++ b/drivers/misc/nexus-camera-prova.c
+@@ -50,6 +50,12 @@ static bool mux = true;
+ module_param(mux, bool, 0644);
+ MODULE_PARM_DESC(mux, "Switch LGE's camera I2C mux on (msm_camera_i2c_mux.c, MODE_L)");
+ 
++/*
++ * The autofocus motor of the rear camera (LGE: 0x18 >> 1). After a one-byte read it
++ * holds SDA low until the power goes.
++ */
++#define ADDR_AF_MOTOR		0x0c
++
+ struct camera_prova {
+ 	struct device *dev;
+ 	void __iomem *tlmm;
+@@ -245,6 +251,8 @@ static int camera_prova_scan(struct camera_prova *c)
+ 	}
+ 	camera_prova_say(c, "presenti:");
+ 	for (addr = 0x08; addr <= 0x77; addr++) {
++		if (addr == ADDR_AF_MOTOR)
++			continue;
+ 		ret = camera_prova_present(c->adap, addr);
+ 		if (ret < 0)
+ 			goto stuck;
+-- 
+2.56.1
+

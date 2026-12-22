@@ -1,0 +1,93 @@
+From 00cdb2ec61a3a04b6bb427dcd054c88f0e1114fb Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Tue, 22 Dec 2026 11:44:29 +0100
+Subject: [PATCH 105/106] ASoC: codecs: wcd9310: read the chip ID at probe when
+ the codec is up
+
+With qcom-ctrl a codec announces itself while no driver is bound (its
+probe was deferred, or the module came later), so the change to UP is
+already past when the driver binds and device_status() is never called.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ sound/soc/codecs/wcd9310.c | 57 +++++++++++++++++++++-----------------
+ 1 file changed, 32 insertions(+), 25 deletions(-)
+
+diff --git a/sound/soc/codecs/wcd9310.c b/sound/soc/codecs/wcd9310.c
+index f1f8f531d..8cf410b9d 100644
+--- a/sound/soc/codecs/wcd9310.c
++++ b/sound/soc/codecs/wcd9310.c
+@@ -29,31 +29,6 @@
+ /* The reset pulse is given once: a deferred probe must not reset again */
+ static bool wcd9310_reset_done;
+ 
+-static int wcd9310_probe(struct slim_device *sdev)
+-{
+-	struct device *dev = &sdev->dev;
+-	struct gpio_desc *reset;
+-
+-	if (sdev->e_addr.dev_index != WCD9310_SLIM_GEN)
+-		return 0;
+-
+-	reset = devm_gpiod_get_optional(dev, "reset", GPIOD_ASIS);
+-	if (IS_ERR(reset))
+-		return dev_err_probe(dev, PTR_ERR(reset), "reset gpio\n");
+-
+-	if (reset && !wcd9310_reset_done && !sdev->is_laddr_valid) {
+-		/* Same timing as the vendor driver: 20 ms in reset, 20 ms after */
+-		gpiod_direction_output(reset, 1);
+-		msleep(20);
+-		gpiod_set_value_cansleep(reset, 0);
+-		msleep(20);
+-		wcd9310_reset_done = true;
+-		dev_info(dev, "out of reset, waiting for the codec on the bus\n");
+-	}
+-
+-	return 0;
+-}
+-
+ static void wcd9310_identify(struct slim_device *sdev)
+ {
+ 	struct device *dev = &sdev->dev;
+@@ -82,6 +57,38 @@ static void wcd9310_identify(struct slim_device *sdev)
+ 		 ": WCD9310 tabla 2.x" : "");
+ }
+ 
++static int wcd9310_probe(struct slim_device *sdev)
++{
++	struct device *dev = &sdev->dev;
++	struct gpio_desc *reset;
++
++	if (sdev->e_addr.dev_index != WCD9310_SLIM_GEN)
++		return 0;
++
++	reset = devm_gpiod_get_optional(dev, "reset", GPIOD_ASIS);
++	if (IS_ERR(reset))
++		return dev_err_probe(dev, PTR_ERR(reset), "reset gpio\n");
++
++	if (reset && !wcd9310_reset_done && !sdev->is_laddr_valid) {
++		/* Same timing as the vendor driver: 20 ms in reset, 20 ms after */
++		gpiod_direction_output(reset, 1);
++		msleep(20);
++		gpiod_set_value_cansleep(reset, 0);
++		msleep(20);
++		wcd9310_reset_done = true;
++		dev_info(dev, "out of reset, waiting for the codec on the bus\n");
++	}
++
++	/*
++	 * The core calls device_status() only on a change. A codec that announced
++	 * itself while no driver was bound is up already: no call will come.
++	 */
++	if (sdev->status == SLIM_DEVICE_STATUS_UP)
++		wcd9310_identify(sdev);
++
++	return 0;
++}
++
+ static int wcd9310_status(struct slim_device *sdev,
+ 			  enum slim_device_status status)
+ {
+-- 
+2.56.1
+

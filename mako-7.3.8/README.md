@@ -258,6 +258,14 @@ K49 più `0086`: parametro `scan_offload` di wcn36xx (predefinito 1, nessun camb
 
 Il lavoro sul Nexus 4 è fermo, con K50 nell'immagine R133 installata sul telefono. Cosa funziona, cosa serve e come reinstallarla: [`congelato-R133/README.md`](congelato-R133/README.md). Gli artefatti di K50 e il DTB di R133 restano nella release [`mako-r133-congelato`](https://github.com/pushr97/cheip-os/releases/tag/mako-r133-congelato).
 
+## K64 (22/12/2026 mattina)
+
+K63 più due patch per i moduli di prova; il resto è uguale.
+- `0105`: il driver del codec legge il chip ID anche quando si collega a un codec già annunciato. Con `qcom-ctrl` l'annuncio arriva sempre mentre il driver non è collegato, quindi `device_status()` non veniva mai chiamata.
+- `0106`: la scansione della fotocamera salta `0x0c`, il motorino dell'autofocus: dopo la lettura di un byte tiene SDA bassa finché non si toglie corrente.
+
+Provato K63: la fotocamera posteriore risponde (`0x0111`, IMX111) e MCLK esce a 24 MHz. Sullo SLIMbus risultano presenti sia `217:50` sia `217:60`; il codec, come dice LG, è `217:60`. Chi sia `217:50` non è ancora noto.
+
 ## K63 (22/12/2026 mattina)
 
 K61 (quindi `0090` e `0094` come in K58, il kernel installato) più cinque patch.
