@@ -1,0 +1,42 @@
+From 4ca246d6e9f7cc27e4006a6efa70e3b36dc51b2d Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Tue, 22 Dec 2026 13:52:35 +0100
+Subject: [PATCH] slimbus: stream: let the controller close a stream by itself
+
+slim_stream_disable() called the controller's disable_stream() and then
+sent the generic messages all the same, removing the channels twice. No
+controller has set it so far. Do as slim_stream_enable() does: either
+one or the other.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/slimbus/stream.c | 13 +++++++++++--
+ 1 file changed, 11 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/slimbus/stream.c b/drivers/slimbus/stream.c
+index b4e70a7ed..0ffe32d9a 100644
+--- a/drivers/slimbus/stream.c
++++ b/drivers/slimbus/stream.c
+@@ -419,8 +419,17 @@ int slim_stream_disable(struct slim_stream_runtime *stream)
+ 	if (!stream->ports || !stream->num_ports)
+ 		return -EINVAL;
+ 
+-	if (ctrl->disable_stream)
+-		ctrl->disable_stream(stream);
++	/* A controller with its own procedure removes the channels itself */
++	if (ctrl->disable_stream) {
++		ret = ctrl->disable_stream(stream);
++		if (ret)
++			return ret;
++
++		for (i = 0; i < stream->num_ports; i++)
++			stream->ports[i].ch.state = SLIM_CH_STATE_REMOVED;
++
++		return 0;
++	}
+ 
+ 	ret = slim_do_transfer(ctrl, &txn);
+ 	if (ret)
+-- 
+2.56.1
+

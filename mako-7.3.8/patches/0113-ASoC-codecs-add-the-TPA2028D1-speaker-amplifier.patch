@@ -1,0 +1,235 @@
+From e3957d0a5689c92aff64218fa56e276a0ce3e7cb Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Tue, 22 Dec 2026 13:52:37 +0100
+Subject: [PATCH] ASoC: codecs: add the TPA2028D1 speaker amplifier
+
+Used as a plain amplifier with the fixed gain of the Nexus 4's vendor
+kernel. Also bring the WCD9310 entry up to date with its driver.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ sound/soc/codecs/Kconfig     |  15 ++--
+ sound/soc/codecs/Makefile    |   2 +
+ sound/soc/codecs/tpa2028d1.c | 156 +++++++++++++++++++++++++++++++++++
+ 3 files changed, 168 insertions(+), 5 deletions(-)
+ create mode 100644 sound/soc/codecs/tpa2028d1.c
+
+diff --git a/sound/soc/codecs/Kconfig b/sound/soc/codecs/Kconfig
+index 0563c05f3..664041854 100644
+--- a/sound/soc/codecs/Kconfig
++++ b/sound/soc/codecs/Kconfig
+@@ -2437,12 +2437,13 @@ config SND_SOC_WCD_COMMON
+ 	tristate
+ 
+ config SND_SOC_WCD9310
+-	tristate "WCD9310 (tabla) codec: SLIMbus probe"
+-	depends on SLIMBUS
++	tristate "Qualcomm WCD9310 (tabla) codec"
++	depends on SLIMBUS && COMMON_CLK
++	select REGMAP_SLIMBUS
+ 	help
+-	  Minimal driver for the Qualcomm WCD9310 codec of APQ8064 and
+-	  MSM8960 phones (Nexus 4): takes it out of reset and identifies it
+-	  on SLIMbus. No audio paths yet.
++	  Audio codec of APQ8064 and MSM8960 phones such as the Nexus 4,
++	  connected through SLIMbus: earpiece, headphones, line outputs and
++	  microphones.
+ 
+ config SND_SOC_WCD9335
+ 	tristate "WCD9335 Codec"
+@@ -2922,6 +2923,10 @@ config SND_SOC_NTP8835
+ 	tristate "NeoFidelity NTP8835 and NTP8835C amplifiers"
+ 	depends on I2C
+ 
++config SND_SOC_TPA2028D1
++	tristate "Texas Instruments TPA2028D1 speaker amplifier"
++	depends on I2C
++
+ config SND_SOC_TPA6130A2
+ 	tristate "Texas Instruments TPA6130A2 headphone amplifier"
+ 	depends on I2C
+diff --git a/sound/soc/codecs/Makefile b/sound/soc/codecs/Makefile
+index a25b125c2..eb9806292 100644
+--- a/sound/soc/codecs/Makefile
++++ b/sound/soc/codecs/Makefile
+@@ -435,6 +435,7 @@ snd-soc-zl38060-y := zl38060.o
+ snd-soc-max9877-y := max9877.o
+ snd-soc-max98504-y := max98504.o
+ snd-soc-simple-amplifier-y := simple-amplifier.o
++snd-soc-tpa2028d1-y := tpa2028d1.o
+ snd-soc-tpa6130a2-y := tpa6130a2.o
+ snd-soc-tas2552-y := tas2552.o
+ snd-soc-tas2562-y := tas2562.o
+@@ -890,6 +891,7 @@ obj-$(CONFIG_SND_SOC_ZL38060)	+= snd-soc-zl38060.o
+ obj-$(CONFIG_SND_SOC_MAX9877)	+= snd-soc-max9877.o
+ obj-$(CONFIG_SND_SOC_MAX98504)	+= snd-soc-max98504.o
+ obj-$(CONFIG_SND_SOC_SIMPLE_AMPLIFIER)	+= snd-soc-simple-amplifier.o
++obj-$(CONFIG_SND_SOC_TPA2028D1)	+= snd-soc-tpa2028d1.o
+ obj-$(CONFIG_SND_SOC_TPA6130A2)	+= snd-soc-tpa6130a2.o
+ obj-$(CONFIG_SND_SOC_LPASS_MACRO_COMMON)	+= snd-soc-lpass-macro-common.o
+ obj-$(CONFIG_SND_SOC_LPASS_WSA_MACRO)	+= snd-soc-lpass-wsa-macro.o
+diff --git a/sound/soc/codecs/tpa2028d1.c b/sound/soc/codecs/tpa2028d1.c
+new file mode 100644
+index 000000000..ea87fc63f
+--- /dev/null
++++ b/sound/soc/codecs/tpa2028d1.c
+@@ -0,0 +1,156 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Texas Instruments TPA2028D1 mono class D speaker amplifier
++ *
++ * The amplifier can compress and limit by itself. As on the Nexus 4, the board
++ * this was written for, it is used as a plain amplifier with a fixed gain: the
++ * compression ratio is 1:1 and the output limiter is off.
++ */
++
++#include <linux/delay.h>
++#include <linux/gpio/consumer.h>
++#include <linux/i2c.h>
++#include <linux/module.h>
++#include <sound/soc.h>
++
++#define TPA2028D1_CONTROL		0x01
++#define  TPA2028D1_CONTROL_DEFAULT	0xc3	/* output and noise gate on */
++#define  TPA2028D1_CONTROL_SHUTDOWN	BIT(5)
++#define  TPA2028D1_CONTROL_FAULT	BIT(3)	/* output shorted */
++#define  TPA2028D1_CONTROL_THERMAL	BIT(2)
++#define TPA2028D1_ATTACK		0x02
++#define TPA2028D1_RELEASE		0x03
++#define TPA2028D1_HOLD			0x04
++#define TPA2028D1_FIXED_GAIN		0x05	/* dB */
++#define TPA2028D1_AGC1			0x06
++#define  TPA2028D1_AGC1_NO_LIMITER	BIT(7)
++#define TPA2028D1_AGC2			0x07	/* maximum gain, compression */
++
++struct tpa2028d1 {
++	struct i2c_client *client;
++	struct gpio_desc *enable;
++};
++
++/* The values of the Nexus 4's vendor kernel, in the same order */
++static const struct {
++	u8 reg;
++	u8 val;
++} tpa2028d1_init[] = {
++	{ TPA2028D1_CONTROL, TPA2028D1_CONTROL_DEFAULT | TPA2028D1_CONTROL_SHUTDOWN },
++	{ TPA2028D1_ATTACK, 0x05 },
++	{ TPA2028D1_RELEASE, 0x0b },
++	{ TPA2028D1_HOLD, 0x00 },
++	{ TPA2028D1_FIXED_GAIN, 12 },
++	{ TPA2028D1_AGC1, TPA2028D1_AGC1_NO_LIMITER | 0x3a },
++	{ TPA2028D1_AGC2, 0xc0 },
++	{ TPA2028D1_CONTROL, TPA2028D1_CONTROL_DEFAULT },
++};
++
++static int tpa2028d1_power_up(struct tpa2028d1 *tpa)
++{
++	int i, ret;
++
++	gpiod_set_value_cansleep(tpa->enable, 1);
++	msleep(20);
++
++	for (i = 0; i < ARRAY_SIZE(tpa2028d1_init); i++) {
++		ret = i2c_smbus_write_byte_data(tpa->client,
++						tpa2028d1_init[i].reg,
++						tpa2028d1_init[i].val);
++		if (ret)
++			goto err;
++	}
++
++	ret = i2c_smbus_read_byte_data(tpa->client, TPA2028D1_CONTROL);
++	if (ret < 0)
++		goto err;
++	if (ret & (TPA2028D1_CONTROL_FAULT | TPA2028D1_CONTROL_THERMAL))
++		dev_warn(&tpa->client->dev, "fault: control 0x%02x\n", ret);
++
++	return 0;
++
++err:
++	dev_err(&tpa->client->dev, "power up: %d\n", ret);
++	gpiod_set_value_cansleep(tpa->enable, 0);
++
++	return ret;
++}
++
++/* The amplifier goes on after its input, and off before it: no pops */
++static int tpa2028d1_event(struct snd_soc_dapm_widget *w,
++			   struct snd_kcontrol *kcontrol, int event)
++{
++	struct snd_soc_component *component = snd_soc_dapm_to_component(w->dapm);
++	struct tpa2028d1 *tpa = snd_soc_component_get_drvdata(component);
++
++	if (event == SND_SOC_DAPM_POST_PMU)
++		return tpa2028d1_power_up(tpa);
++
++	gpiod_set_value_cansleep(tpa->enable, 0);
++
++	return 0;
++}
++
++static const struct snd_soc_dapm_widget tpa2028d1_widgets[] = {
++	SND_SOC_DAPM_INPUT("IN"),
++	SND_SOC_DAPM_OUT_DRV_E("DRV", SND_SOC_NOPM, 0, 0, NULL, 0, tpa2028d1_event,
++			       SND_SOC_DAPM_POST_PMU | SND_SOC_DAPM_PRE_PMD),
++	SND_SOC_DAPM_OUTPUT("OUT"),
++};
++
++static const struct snd_soc_dapm_route tpa2028d1_routes[] = {
++	{ "DRV", NULL, "IN" },
++	{ "OUT", NULL, "DRV" },
++};
++
++static const struct snd_soc_component_driver tpa2028d1_component = {
++	.name			= "tpa2028d1",
++	.dapm_widgets		= tpa2028d1_widgets,
++	.num_dapm_widgets	= ARRAY_SIZE(tpa2028d1_widgets),
++	.dapm_routes		= tpa2028d1_routes,
++	.num_dapm_routes	= ARRAY_SIZE(tpa2028d1_routes),
++};
++
++static int tpa2028d1_probe(struct i2c_client *client)
++{
++	struct device *dev = &client->dev;
++	struct tpa2028d1 *tpa;
++
++	tpa = devm_kzalloc(dev, sizeof(*tpa), GFP_KERNEL);
++	if (!tpa)
++		return -ENOMEM;
++
++	tpa->client = client;
++	i2c_set_clientdata(client, tpa);
++
++	tpa->enable = devm_gpiod_get(dev, "enable", GPIOD_OUT_LOW);
++	if (IS_ERR(tpa->enable))
++		return dev_err_probe(dev, PTR_ERR(tpa->enable), "enable gpio\n");
++
++	return devm_snd_soc_register_component(dev, &tpa2028d1_component, NULL, 0);
++}
++
++static const struct of_device_id tpa2028d1_of_match[] = {
++	{ .compatible = "ti,tpa2028d1" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, tpa2028d1_of_match);
++
++static const struct i2c_device_id tpa2028d1_id[] = {
++	{ "tpa2028d1" },
++	{ }
++};
++MODULE_DEVICE_TABLE(i2c, tpa2028d1_id);
++
++static struct i2c_driver tpa2028d1_driver = {
++	.driver = {
++		.name = "tpa2028d1",
++		.of_match_table = tpa2028d1_of_match,
++	},
++	.probe = tpa2028d1_probe,
++	.id_table = tpa2028d1_id,
++};
++module_i2c_driver(tpa2028d1_driver);
++
++MODULE_DESCRIPTION("TPA2028D1 speaker amplifier");
++MODULE_LICENSE("GPL");
+-- 
+2.56.1
+

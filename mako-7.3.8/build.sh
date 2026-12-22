@@ -11,7 +11,7 @@ STAGE=$ROOT/.k1-work/stage
 ART=$ROOT/k1-artifacts
 TAG=v7.3.8
 COMMIT=5c986616994475d0e5f56f22dfddd2fadcd2c07b
-REV=K65
+REV=K66
 mkdir -p "$ART" "$OUT" "$STAGE" "$ROOT/.ccache-k1"
 exec > >(tee "$ART/build.log") 2>&1
 
@@ -54,6 +54,7 @@ cp "$HERE/R23-original.config" "$OUT/.config"
     --module BT_BNEP --enable BT_BNEP_MC_FILTER --enable BT_BNEP_PROTO_FILTER \
     --enable CRYPTO_CMAC \
     --module SLIMBUS --module SLIM_QCOM_CTRL --module SND_SOC_WCD9310 \
+    --module SND_SOC_APQ8064 --module SND_SOC_TPA2028D1 \
     --enable WATCHDOG_SYSFS \
     --module QCOM_SPM --module ARM_QCOM_SPM_CPUIDLE \
     --module PWM_CLK --module INPUT_PWM_VIBRA \
@@ -79,7 +80,7 @@ for k in ("DRM_PANEL_LGIT_MAKO","BACKLIGHT_MAKO_LM3530"):
     v=b.get("CONFIG_"+k,"n"); print(f"CONFIG_{k}: {v}")
     if v!="m": bad.append("CONFIG_"+k)
 # K29: krait-cc da modulo, caricato solo a mano durante le prove del CPUFreq
-for k in ("BT_QCOMSMD","BT_RFCOMM","BT_BNEP","SLIMBUS","SLIM_QCOM_CTRL","SND_SOC_WCD9310","KRAITCC","VIDEO_LM3560","NEXUS_CAMERA_PROVA"):
+for k in ("BT_QCOMSMD","BT_RFCOMM","BT_BNEP","SLIMBUS","SLIM_QCOM_CTRL","SND_SOC_WCD9310","SND_SOC_APQ8064","SND_SOC_APQ8064_SLIM","SND_SOC_TPA2028D1","REGMAP_SLIMBUS","KRAITCC","VIDEO_LM3560","NEXUS_CAMERA_PROVA"):
     v=b.get("CONFIG_"+k,"n"); print(f"CONFIG_{k}: {v}")
     if v!="m": bad.append("CONFIG_"+k)
 for k in ("QCOM_PM8XXX_XOADC","SENSORS_IIO_HWMON","CHARGER_QCOM_PM8921","CRYPTO_CMAC","QCOM_WDT","WATCHDOG_SYSFS"):
@@ -117,12 +118,16 @@ grep -F 'qcom,led-source' "$ROOT/.k1-work/mako-dtb.dts"
 grep -F 'opp-128000000' "$ROOT/.k1-work/mako-dtb.dts"
 make -C "$SRC" O="$OUT" CC="ccache clang" INSTALL_MOD_PATH="$STAGE" INSTALL_MOD_STRIP=1 modules_install
 find "$STAGE/lib/modules" -maxdepth 2 -type l \( -name build -o -name source \) -delete
-for mod in libcomposite usb_f_acm u_serial panel-mako mako-backlight evdev overlay spm cpuidle-qcom-spm pwm-clk pwm-vibra krait-cc krait-mux-dump lm3560 nexus-camera-prova; do
+for mod in libcomposite usb_f_acm u_serial panel-mako mako-backlight evdev overlay spm cpuidle-qcom-spm pwm-clk pwm-vibra krait-cc krait-mux-dump lm3560 nexus-camera-prova \
+    slimbus slim-qcom-ctrl regmap-slimbus snd-soc-wcd9310 snd-soc-apq8064 snd-soc-apq8064-slim snd-soc-tpa2028d1; do
     find "$STAGE" -type f \( -name "$mod.ko" -o -name "$mod.ko.zst" -o -name "$mod.ko.xz" -o -name "$mod.ko.gz" \) | tee "$ART/$mod-path.txt"
     test -s "$ART/$mod-path.txt"
 done
 # K63: il modulo di prova della fotocamera e' quello con il mux e l'arresto sul bus bloccato
 llvm-strings "$OUT/drivers/misc/nexus-camera-prova.ko" | grep -F 'spenta per il bus bloccato'
+# K66: l'audio: la scheda nel DT e il controller con le porte dati
+grep -F 'qcom,apq8064-sndcard' "$ROOT/.k1-work/mako-dtb.dts"
+llvm-strings "$OUT/drivers/slimbus/slim-qcom-ctrl.ko" | grep -F 'data ports %d-%d at logical address'
 cp "$OUT/arch/arm/boot/zImage" "$ART/zImage"
 cp "$OUT/arch/arm/boot/dts/qcom/qcom-apq8064-lg-nexus4-mako.dtb" "$ART/mako.dtb"
 cp "$OUT/Module.symvers" "$ART/Module.symvers"

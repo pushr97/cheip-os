@@ -1,0 +1,46 @@
+From af4e39331d1c839297727fb0ce4d2a8dccabe074 Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Tue, 22 Dec 2026 13:52:35 +0100
+Subject: [PATCH] slimbus: messaging: free the transaction on any error
+
+Only a timeout freed the transaction ID and dropped the runtime PM vote.
+When the controller reports anything else, such as a message refused by
+its destination, no response will come either: the ID stayed taken and
+the bus never paused its clock again.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/slimbus/messaging.c | 10 ++++++----
+ 1 file changed, 6 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/slimbus/messaging.c b/drivers/slimbus/messaging.c
+index ee127ef42..fa9299233 100644
+--- a/drivers/slimbus/messaging.c
++++ b/drivers/slimbus/messaging.c
+@@ -146,9 +146,11 @@ int slim_do_transfer(struct slim_controller *ctrl, struct slim_msg_txn *txn)
+ 	}
+ 
+ 	ret = ctrl->xfer_msg(ctrl, txn);
+-	if (ret == -ETIMEDOUT) {
+-		slim_free_txn_tid(ctrl, txn);
+-	} else if (!ret && need_tid && !txn->msg->comp) {
++	if (ret) {
++		/* no response will come to free the transaction ID */
++		if (need_tid)
++			slim_free_txn_tid(ctrl, txn);
++	} else if (need_tid && !txn->msg->comp) {
+ 		unsigned long ms = txn->rl + HZ;
+ 
+ 		time_left = wait_for_completion_timeout(txn->comp,
+@@ -164,7 +166,7 @@ int slim_do_transfer(struct slim_controller *ctrl, struct slim_msg_txn *txn)
+ 			txn->mt, txn->mc, txn->la, ret);
+ 
+ slim_xfer_err:
+-	if (!clk_pause_msg && (txn->tid == 0  || ret == -ETIMEDOUT)) {
++	if (!clk_pause_msg && (txn->tid == 0 || ret)) {
+ 		/*
+ 		 * remove runtime-pm vote if this was TX only, or
+ 		 * if there was error during this transaction
+-- 
+2.56.1
+

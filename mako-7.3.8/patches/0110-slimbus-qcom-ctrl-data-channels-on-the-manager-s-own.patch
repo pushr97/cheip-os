@@ -1,0 +1,913 @@
+From e3ae79f5c3d72523a0a715dcc1ef4502d686de69 Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Tue, 22 Dec 2026 13:52:36 +0100
+Subject: [PATCH] slimbus: qcom-ctrl: data channels on the manager's own ports
+
+The manager of APQ8064 and MSM8960 has data ports, each wired to a pipe
+of the BAM DMA engine next to it. The vendor kernel uses them for audio
+that does not go through the DSP. Let a DMA driver take a port and run
+it, and open and close the channels of a stream towards them. The places
+on the bus are fixed, one per port, as computed by the scheduler of the
+vendor kernel for 48 kHz and 16 bits.
+
+A reconfiguration is a sequence of messages, any of which can fail, and
+the next one must not begin before it takes effect. So send messages one
+at a time, wait for each, and report the refusals:
+
+ - the ring of buffers let a second message overwrite the first in the
+   only transmit register there is;
+ - a completion on the stack was still referenced after a timeout;
+ - a message refused by its destination was reported as sent.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/slimbus/qcom-ctrl.c         | 675 ++++++++++++++++++++++++----
+ drivers/slimbus/slimbus.h           |   1 +
+ include/linux/soc/qcom/slim-ports.h |  23 +
+ 3 files changed, 603 insertions(+), 96 deletions(-)
+ create mode 100644 include/linux/soc/qcom/slim-ports.h
+
+diff --git a/drivers/slimbus/qcom-ctrl.c b/drivers/slimbus/qcom-ctrl.c
+index 42f81b7f6..769c4289c 100644
+--- a/drivers/slimbus/qcom-ctrl.c
++++ b/drivers/slimbus/qcom-ctrl.c
+@@ -3,6 +3,7 @@
+  * Copyright (c) 2011-2017, The Linux Foundation
+  */
+ 
++#include <linux/bitfield.h>
+ #include <linux/irq.h>
+ #include <linux/kernel.h>
+ #include <linux/init.h>
+@@ -10,10 +11,14 @@
+ #include <linux/io.h>
+ #include <linux/interrupt.h>
+ #include <linux/platform_device.h>
++#include <linux/completion.h>
+ #include <linux/delay.h>
+ #include <linux/clk.h>
++#include <linux/mutex.h>
+ #include <linux/of.h>
+ #include <linux/pm_runtime.h>
++#include <linux/soc/qcom/slim-ports.h>
++#include <uapi/sound/asound.h>
+ #include "slimbus.h"
+ 
+ /* Manager registers */
+@@ -49,6 +54,7 @@
+ #define	INTF_VE_STAT	0x640
+ 
+ /* Interrupt status bits */
++#define	MGR_INT_RECFG_DONE	BIT(24)
+ #define	MGR_INT_TX_NACKED_2	BIT(25)
+ #define	MGR_INT_MSG_BUF_CONTE	BIT(26)
+ #define	MGR_INT_RX_MSG_RCVD	BIT(30)
+@@ -69,9 +75,12 @@
+ 
+ /* MAX message size over control channel */
+ #define SLIM_MSGQ_BUF_LEN	40
+-#define QCOM_TX_MSGS 2
+ #define QCOM_RX_MSGS	8
+-#define QCOM_BUF_ALLOC_RETRIES	10
++
++/* A message goes out in a few superframes of 250 us each */
++#define QCOM_TX_TIMEOUT_MS	500
++/* ... and a reconfiguration takes effect at the next superframe boundary */
++#define QCOM_RECFG_TIMEOUT_MS	100
+ 
+ #define CFG_PORT(r, v) ((v) ? CFG_PORT_V2(r) : CFG_PORT_V1(r))
+ 
+@@ -85,6 +94,58 @@
+ #define	COMP_CFG_V1		0
+ #define	COMP_TRUST_CFG_V1	0x14
+ 
++/*
++ * Ported generic device ("PGD"): the manager's own data ports, V1 registers.
++ * A port moves the samples of one data channel to or from a BAM pipe.
++ */
++#define	PGD_CFG			0x1000
++#define	PGD_OWN_EE(ee)		(0x1020 + 4 * (ee))
++#define	PGD_PORT_INT_EN(ee)	(0x1030 + 16 * (ee))
++#define	PGD_PORT_INT_ST(ee)	(0x1034 + 16 * (ee))
++#define	PGD_PORT_INT_CL(ee)	(0x1038 + 16 * (ee))
++#define	PGD_PORT_CFG(p)		(0x1080 + 32 * (p))
++#define	PGD_PORT_STAT(p)	(0x1084 + 32 * (p))
++#define	PGD_PORT_BLK(p)		(0x108c + 32 * (p))
++#define	PGD_PORT_TRAN(p)	(0x1090 + 32 * (p))
++
++#define	PGD_PORT_CFG_ENABLE	BIT(0)
++#define	PGD_PORT_CFG_WATERMARK(n) ((n) << 1)
++#define	PGD_PORT_CFG_PACK	BIT(6)	/* two 16 bit samples per word */
++
++#define	PGD_PORT_STAT_OVERFLOW	BIT(2)
++#define	PGD_PORT_STAT_UNDERFLOW	BIT(3)
++#define	PGD_PORT_STAT_PIPE	GENMASK(11, 4)
++#define	PGD_PORT_STAT_DISCONN	BIT(19)
++
++/*
++ * The ports are shared among processors ("execution environments"): the
++ * application processor is number 1 and has the six ports from 17 on, the
++ * others belong to the audio DSP and to the modem.
++ */
++#define	QCOM_SLIM_EE		1
++#define	QCOM_SLIM_FIRST_PORT	17
++#define	QCOM_SLIM_NUM_PORTS	6
++
++/* Enumeration address of the ported generic device */
++#define	QCOM_SLIM_MANF_ID	0x217
++#define	QCOM_SLIM_PGD_INDEX	5
++#define	QCOM_SLIM_PROD_SLAVE	0x10	/* same index, but not in the manager */
++
++/*
++ * Layout of the bus while data channels are open, computed by the scheduler of
++ * the vendor kernel for 16 bit channels at 48 kHz and clock gear 10. Of every
++ * subframe of 32 slots 24 carry messages; the other 8 have room for two
++ * segments of 4 slots (16 bits). At 12 segments per superframe of 1536 slots a
++ * channel comes back every 128 slots, that is every 4 subframes: 8 places.
++ */
++#define	SLIM_SUBFRAME_CONTROL	0x00	/* no data channels: all messages */
++#define	SLIM_SUBFRAME_AUDIO	0x1f	/* 24 of 32 slots for messages */
++#define	SLIM_AUDIO_RATEM	12	/* segments per superframe at 48 kHz */
++#define	SLIM_AUDIO_BPS		16
++#define	SLIM_AUDIO_SEGDIST	0xc80	/* a segment every 128 slots */
++
++static const u8 qcom_slim_slot[QCOM_SLIM_NUM_PORTS] = { 124, 60, 120, 56, 92, 28 };
++
+ /* Resource group info for manager, and non-ported generic device-components */
+ #define EE_MGR_RSC_GRP	(1 << 10)
+ #define EE_NGD_2	(2 << 6)
+@@ -99,6 +160,24 @@ struct slim_ctrl_buf {
+ 	int		n;
+ };
+ 
++/**
++ * struct qcom_slim_port - one of the manager's data ports
++ * @used: taken by a DMA driver
++ * @capture: moves samples from the bus to memory
++ * @enabled: programmed for @channel, holds a runtime PM vote
++ * @active: @channel is open on the bus
++ * @channel: number of the data channel
++ * @errors: overflows, underflows and disconnections since it was enabled
++ */
++struct qcom_slim_port {
++	bool		used;
++	bool		capture;
++	bool		enabled;
++	bool		active;
++	u8		channel;
++	unsigned int	errors;
++};
++
+ struct qcom_slim_ctrl {
+ 	struct slim_controller  ctrl;
+ 	struct slim_framer	framer;
+@@ -107,9 +186,22 @@ struct qcom_slim_ctrl {
+ 	void __iomem		*slew_reg;
+ 
+ 	struct slim_ctrl_buf	rx;
+-	struct slim_ctrl_buf	tx;
+ 
+-	struct completion	**wr_comp;
++	/* one message at a time: buffer, end of transmission and its outcome */
++	struct mutex		tx_lock;
++	u32			tx_buf[SLIM_MSGQ_BUF_LEN / sizeof(u32)];
++	struct completion	tx_done;
++	int			tx_err;
++	/* the last RECONFIGURE_NOW has taken effect */
++	struct completion	recfg_done;
++
++	/* data ports: state under the mutex, interrupt mask under the spinlock */
++	struct mutex		port_lock;
++	spinlock_t		port_irq_lock;
++	struct qcom_slim_port	port[QCOM_SLIM_NUM_PORTS];
++	int			pgd_laddr;
++	bool			has_ports;
++
+ 	int			irq;
+ 	struct workqueue_struct *rxwq;
+ 	struct work_struct	wd;
+@@ -146,23 +238,6 @@ static void *slim_alloc_rxbuf(struct qcom_slim_ctrl *ctrl)
+ 	return ctrl->rx.base + (idx * ctrl->rx.sl_sz);
+ }
+ 
+-static void slim_ack_txn(struct qcom_slim_ctrl *ctrl, int err)
+-{
+-	struct completion *comp;
+-	unsigned long flags;
+-	int idx;
+-
+-	spin_lock_irqsave(&ctrl->tx.lock, flags);
+-	idx = ctrl->tx.head;
+-	ctrl->tx.head = (ctrl->tx.head + 1) % ctrl->tx.n;
+-	spin_unlock_irqrestore(&ctrl->tx.lock, flags);
+-
+-	comp = ctrl->wr_comp[idx];
+-	ctrl->wr_comp[idx] = NULL;
+-
+-	complete(comp);
+-}
+-
+ static irqreturn_t qcom_slim_handle_tx_irq(struct qcom_slim_ctrl *ctrl,
+ 					   u32 stat)
+ {
+@@ -199,7 +274,8 @@ static irqreturn_t qcom_slim_handle_tx_irq(struct qcom_slim_ctrl *ctrl,
+ 		err = -ENOTCONN;
+ 	}
+ 
+-	slim_ack_txn(ctrl, err);
++	ctrl->tx_err = err;
++	complete(&ctrl->tx_done);
+ 
+ 	return IRQ_HANDLED;
+ }
+@@ -260,6 +336,48 @@ static irqreturn_t qcom_slim_handle_rx_irq(struct qcom_slim_ctrl *ctrl,
+ 	return IRQ_HANDLED;
+ }
+ 
++/*
++ * A port ran out of samples, or of room for them, or lost its channel; the
++ * last is expected when we have closed it. A starved port would keep on
++ * interrupting, so report it once and mask it until it is enabled again.
++ */
++static irqreturn_t qcom_slim_handle_port_irq(struct qcom_slim_ctrl *ctrl,
++					     u32 stat)
++{
++	u32 mask;
++	int i;
++
++	for (i = 0; i < QCOM_SLIM_NUM_PORTS; i++) {
++		struct qcom_slim_port *port = &ctrl->port[i];
++		int hw = QCOM_SLIM_FIRST_PORT + i;
++		u32 val;
++
++		if (!(stat & BIT(hw)))
++			continue;
++
++		val = readl_relaxed(ctrl->base + PGD_PORT_STAT(hw));
++		if (!READ_ONCE(port->active) &&
++		    !(val & (PGD_PORT_STAT_OVERFLOW | PGD_PORT_STAT_UNDERFLOW)))
++			continue;
++
++		port->errors++;
++		dev_warn_ratelimited(ctrl->dev, "port %d:%s%s%s (0x%x)\n", hw,
++				     val & PGD_PORT_STAT_OVERFLOW ? " overflow" : "",
++				     val & PGD_PORT_STAT_UNDERFLOW ? " underflow" : "",
++				     val & PGD_PORT_STAT_DISCONN ? " disconnected" : "",
++				     val);
++	}
++
++	spin_lock(&ctrl->port_irq_lock);
++	mask = readl_relaxed(ctrl->base + PGD_PORT_INT_EN(QCOM_SLIM_EE));
++	writel_relaxed(mask & ~stat, ctrl->base + PGD_PORT_INT_EN(QCOM_SLIM_EE));
++	spin_unlock(&ctrl->port_irq_lock);
++
++	writel(stat, ctrl->base + PGD_PORT_INT_CL(QCOM_SLIM_EE));
++
++	return IRQ_HANDLED;
++}
++
+ static irqreturn_t qcom_slim_interrupt(int irq, void *d)
+ {
+ 	struct qcom_slim_ctrl *ctrl = d;
+@@ -269,9 +387,21 @@ static irqreturn_t qcom_slim_interrupt(int irq, void *d)
+ 	if (stat & MGR_INT_TX_MSG_SENT || stat & MGR_INT_TX_NACKED_2)
+ 		ret = qcom_slim_handle_tx_irq(ctrl, stat);
+ 
++	if (stat & MGR_INT_RECFG_DONE) {
++		writel(MGR_INT_RECFG_DONE, ctrl->base + MGR_INT_CLR);
++		complete(&ctrl->recfg_done);
++		ret = IRQ_HANDLED;
++	}
++
+ 	if (stat & MGR_INT_RX_MSG_RCVD)
+ 		ret = qcom_slim_handle_rx_irq(ctrl, stat);
+ 
++	if (ctrl->has_ports) {
++		stat = readl_relaxed(ctrl->base + PGD_PORT_INT_ST(QCOM_SLIM_EE));
++		if (stat)
++			ret = qcom_slim_handle_port_irq(ctrl, stat);
++	}
++
+ 	return ret;
+ }
+ 
+@@ -299,66 +429,28 @@ static int qcom_clk_pause_wakeup(struct slim_controller *sctrl)
+ 	return 0;
+ }
+ 
+-static void *slim_alloc_txbuf(struct qcom_slim_ctrl *ctrl,
+-			      struct slim_msg_txn *txn,
+-			      struct completion *done)
+-{
+-	unsigned long flags;
+-	int idx;
+-
+-	spin_lock_irqsave(&ctrl->tx.lock, flags);
+-	if (((ctrl->tx.head + 1) % ctrl->tx.n) == ctrl->tx.tail) {
+-		spin_unlock_irqrestore(&ctrl->tx.lock, flags);
+-		dev_err(ctrl->dev, "controller TX buf unavailable");
+-		return NULL;
+-	}
+-	idx = ctrl->tx.tail;
+-	ctrl->wr_comp[idx] = done;
+-	ctrl->tx.tail = (ctrl->tx.tail + 1) % ctrl->tx.n;
+-
+-	spin_unlock_irqrestore(&ctrl->tx.lock, flags);
+-
+-	return ctrl->tx.base + (idx * ctrl->tx.sl_sz);
+-}
+-
+-
+ static int qcom_xfer_msg(struct slim_controller *sctrl,
+ 			 struct slim_msg_txn *txn)
+ {
+ 	struct qcom_slim_ctrl *ctrl = dev_get_drvdata(sctrl->dev);
+-	DECLARE_COMPLETION_ONSTACK(done);
+-	void *pbuf = slim_alloc_txbuf(ctrl, txn, &done);
+-	unsigned long ms = txn->rl + HZ;
+-	u8 *puc;
+-	int ret = 0, timeout, retries = QCOM_BUF_ALLOC_RETRIES;
++	bool recfg = txn->mt == SLIM_MSG_MT_CORE &&
++		     txn->mc == SLIM_MSG_MC_RECONFIGURE_NOW;
++	u8 *puc = (u8 *)ctrl->tx_buf;
+ 	u8 la = txn->la;
+-	u32 *head;
+-	/* HW expects length field to be excluded */
+-	txn->rl--;
++	int ret;
+ 
+-	/* spin till buffer is made available */
+-	if (!pbuf) {
+-		while (retries--) {
+-			usleep_range(10000, 15000);
+-			pbuf = slim_alloc_txbuf(ctrl, txn, &done);
+-			if (pbuf)
+-				break;
+-		}
+-	}
++	guard(mutex)(&ctrl->tx_lock);
+ 
+-	if (retries < 0 && !pbuf)
+-		return -ENOMEM;
+-
+-	puc = (u8 *)pbuf;
+-	head = (u32 *)pbuf;
++	/* HW expects length field to be excluded */
++	txn->rl--;
+ 
+ 	if (txn->dt == SLIM_MSG_DEST_LOGICALADDR) {
+-		*head = SLIM_MSG_ASM_FIRST_WORD(txn->rl, txn->mt,
+-						txn->mc, 0, la);
++		ctrl->tx_buf[0] = SLIM_MSG_ASM_FIRST_WORD(txn->rl, txn->mt,
++							  txn->mc, 0, la);
+ 		puc += 3;
+ 	} else {
+-		*head = SLIM_MSG_ASM_FIRST_WORD(txn->rl, txn->mt,
+-						txn->mc, 1, la);
++		ctrl->tx_buf[0] = SLIM_MSG_ASM_FIRST_WORD(txn->rl, txn->mt,
++							  txn->mc, 1, la);
+ 		puc += 2;
+ 	}
+ 
+@@ -373,17 +465,36 @@ static int qcom_xfer_msg(struct slim_controller *sctrl,
+ 	if (txn->msg && txn->msg->wbuf)
+ 		memcpy(puc, txn->msg->wbuf, txn->msg->num_bytes);
+ 
+-	qcom_slim_queue_tx(ctrl, head, txn->rl, MGR_TX_MSG);
+-	timeout = wait_for_completion_timeout(&done, msecs_to_jiffies(ms));
+-
+-	if (!timeout) {
+-		dev_err(ctrl->dev, "TX timed out:MC:0x%x,mt:0x%x", txn->mc,
+-					txn->mt);
+-		ret = -ETIMEDOUT;
++	/*
++	 * The completions live in the controller, not on this stack: after a
++	 * timeout the interrupt may still arrive, and must find them there.
++	 */
++	reinit_completion(&ctrl->tx_done);
++	if (recfg)
++		reinit_completion(&ctrl->recfg_done);
++	ctrl->tx_err = 0;
++
++	qcom_slim_queue_tx(ctrl, ctrl->tx_buf, txn->rl, MGR_TX_MSG);
++
++	if (!wait_for_completion_timeout(&ctrl->tx_done,
++					 msecs_to_jiffies(QCOM_TX_TIMEOUT_MS))) {
++		dev_err(ctrl->dev, "TX timed out:MC:0x%x,mt:0x%x\n", txn->mc,
++			txn->mt);
++		return -ETIMEDOUT;
+ 	}
+ 
+-	return ret;
++	ret = ctrl->tx_err;
+ 
++	/*
++	 * Wait for the reconfiguration to happen: the next one must not begin
++	 * before, and the clock pause must not find the clocks already off.
++	 */
++	if (!ret && recfg &&
++	    !wait_for_completion_timeout(&ctrl->recfg_done,
++					 msecs_to_jiffies(QCOM_RECFG_TIMEOUT_MS)))
++		dev_warn(ctrl->dev, "reconfiguration not confirmed\n");
++
++	return ret;
+ }
+ 
+ static int qcom_set_laddr(struct slim_controller *sctrl,
+@@ -412,10 +523,379 @@ static int qcom_set_laddr(struct slim_controller *sctrl,
+ 	msg.num_bytes = 7;
+ 	ret = slim_do_transfer(&ctrl->ctrl, &txn);
+ 
+-	if (ret)
++	if (ret) {
+ 		dev_err(ctrl->dev, "set LA:0x%x failed:ret:%d\n",
+ 				  laddr, ret);
+-	return ret;
++		return ret;
++	}
++
++	/* The manager's own data ports, for the CONNECT messages */
++	if (ctrl->has_ports && ead->manf_id == QCOM_SLIM_MANF_ID &&
++	    ead->dev_index == QCOM_SLIM_PGD_INDEX &&
++	    ead->prod_code != QCOM_SLIM_PROD_SLAVE) {
++		ctrl->pgd_laddr = laddr;
++		dev_info(ctrl->dev, "data ports %d-%d at logical address 0x%x\n",
++			 QCOM_SLIM_FIRST_PORT,
++			 QCOM_SLIM_FIRST_PORT + QCOM_SLIM_NUM_PORTS - 1, laddr);
++	}
++
++	return 0;
++}
++
++static struct qcom_slim_ctrl *qcom_slim_ports(struct device *slim, int port)
++{
++	struct qcom_slim_ctrl *ctrl = dev_get_drvdata(slim);
++
++	if (!ctrl || !ctrl->has_ports || port < 0 || port >= QCOM_SLIM_NUM_PORTS)
++		return NULL;
++
++	return ctrl;
++}
++
++/**
++ * qcom_slim_port_get() - Take one of the manager's data ports
++ * @slim: SLIMbus controller
++ * @capture: the port will move samples from the bus to memory
++ * @pipe: returns the BAM pipe wired to the port
++ *
++ * Return: the port, or a negative error code.
++ */
++int qcom_slim_port_get(struct device *slim, bool capture, unsigned int *pipe)
++{
++	struct qcom_slim_ctrl *ctrl = qcom_slim_ports(slim, 0);
++	int i, ret;
++
++	if (!ctrl)
++		return -ENODEV;
++
++	guard(mutex)(&ctrl->port_lock);
++
++	for (i = 0; i < QCOM_SLIM_NUM_PORTS; i++)
++		if (!ctrl->port[i].used)
++			break;
++	if (i == QCOM_SLIM_NUM_PORTS)
++		return -EBUSY;
++
++	ret = pm_runtime_resume_and_get(ctrl->dev);
++	if (ret)
++		return ret;
++	*pipe = FIELD_GET(PGD_PORT_STAT_PIPE,
++			  readl(ctrl->base + PGD_PORT_STAT(QCOM_SLIM_FIRST_PORT + i)));
++	pm_runtime_mark_last_busy(ctrl->dev);
++	pm_runtime_put_autosuspend(ctrl->dev);
++
++	ctrl->port[i].used = true;
++	ctrl->port[i].capture = capture;
++
++	return i;
++}
++EXPORT_SYMBOL_GPL(qcom_slim_port_get);
++
++/**
++ * qcom_slim_port_put() - Give back a data port
++ * @slim: SLIMbus controller
++ * @port: port from qcom_slim_port_get(), already disabled
++ */
++void qcom_slim_port_put(struct device *slim, int port)
++{
++	struct qcom_slim_ctrl *ctrl = qcom_slim_ports(slim, port);
++
++	if (!ctrl)
++		return;
++
++	guard(mutex)(&ctrl->port_lock);
++	ctrl->port[port].used = false;
++}
++EXPORT_SYMBOL_GPL(qcom_slim_port_put);
++
++/**
++ * qcom_slim_port_enable() - Program a data port for a channel
++ * @slim: SLIMbus controller
++ * @port: port from qcom_slim_port_get()
++ * @channel: data channel the other device will open
++ *
++ * To be called with the DMA pipe running, before the channel is opened: a
++ * playback port fetches its first samples at once. Keeps the bus clock on until
++ * qcom_slim_port_disable().
++ *
++ * Return: zero on success, or a negative error code.
++ */
++int qcom_slim_port_enable(struct device *slim, int port, unsigned int channel)
++{
++	struct qcom_slim_ctrl *ctrl = qcom_slim_ports(slim, port);
++	int hw = QCOM_SLIM_FIRST_PORT + port;
++	struct qcom_slim_port *p;
++	unsigned long flags;
++	int ret;
++
++	if (!ctrl)
++		return -ENODEV;
++	if (ctrl->pgd_laddr < 0) {
++		dev_err(ctrl->dev, "the data ports did not report present\n");
++		return -ENXIO;
++	}
++	if (channel >= SLIM_DEVICE_MAX_CHANNELS)
++		return -EINVAL;
++
++	guard(mutex)(&ctrl->port_lock);
++	p = &ctrl->port[port];
++	if (p->enabled)
++		return -EBUSY;
++
++	ret = pm_runtime_resume_and_get(ctrl->dev);
++	if (ret)
++		return ret;
++
++	p->channel = channel;
++	p->errors = 0;
++	p->enabled = true;
++
++	writel_relaxed(PGD_PORT_CFG_WATERMARK(8) | PGD_PORT_CFG_PACK |
++		       PGD_PORT_CFG_ENABLE, ctrl->base + PGD_PORT_CFG(hw));
++	writel_relaxed(0, ctrl->base + PGD_PORT_BLK(hw));
++	writel_relaxed(0, ctrl->base + PGD_PORT_TRAN(hw));
++
++	spin_lock_irqsave(&ctrl->port_irq_lock, flags);
++	writel_relaxed(BIT(hw), ctrl->base + PGD_PORT_INT_CL(QCOM_SLIM_EE));
++	writel(readl_relaxed(ctrl->base + PGD_PORT_INT_EN(QCOM_SLIM_EE)) | BIT(hw),
++	       ctrl->base + PGD_PORT_INT_EN(QCOM_SLIM_EE));
++	spin_unlock_irqrestore(&ctrl->port_irq_lock, flags);
++
++	return 0;
++}
++EXPORT_SYMBOL_GPL(qcom_slim_port_enable);
++
++/**
++ * qcom_slim_port_disable() - Stop a data port
++ * @slim: SLIMbus controller
++ * @port: port from qcom_slim_port_get()
++ *
++ * To be called when the channel is closed and before stopping the DMA pipe.
++ */
++void qcom_slim_port_disable(struct device *slim, int port)
++{
++	struct qcom_slim_ctrl *ctrl = qcom_slim_ports(slim, port);
++	int hw = QCOM_SLIM_FIRST_PORT + port;
++	struct qcom_slim_port *p;
++	unsigned long flags;
++
++	if (!ctrl)
++		return;
++
++	guard(mutex)(&ctrl->port_lock);
++	p = &ctrl->port[port];
++	if (!p->enabled)
++		return;
++
++	if (p->active)
++		dev_warn(ctrl->dev, "port %d: channel %u still open\n", hw,
++			 p->channel);
++
++	spin_lock_irqsave(&ctrl->port_irq_lock, flags);
++	writel_relaxed(readl_relaxed(ctrl->base + PGD_PORT_INT_EN(QCOM_SLIM_EE)) & ~BIT(hw),
++		       ctrl->base + PGD_PORT_INT_EN(QCOM_SLIM_EE));
++	writel_relaxed(BIT(hw), ctrl->base + PGD_PORT_INT_CL(QCOM_SLIM_EE));
++	spin_unlock_irqrestore(&ctrl->port_irq_lock, flags);
++
++	writel(0, ctrl->base + PGD_PORT_CFG(hw));
++
++	p->enabled = false;
++	pm_runtime_mark_last_busy(ctrl->dev);
++	pm_runtime_put_autosuspend(ctrl->dev);
++}
++EXPORT_SYMBOL_GPL(qcom_slim_port_disable);
++
++/**
++ * qcom_slim_port_errors() - Overflows and underflows since the port was enabled
++ * @slim: SLIMbus controller
++ * @port: port from qcom_slim_port_get()
++ */
++unsigned int qcom_slim_port_errors(struct device *slim, int port)
++{
++	struct qcom_slim_ctrl *ctrl = qcom_slim_ports(slim, port);
++
++	return ctrl ? READ_ONCE(ctrl->port[port].errors) : 0;
++}
++EXPORT_SYMBOL_GPL(qcom_slim_port_errors);
++
++/* One message of a reconfiguration sequence, to all the devices */
++static int qcom_slim_bcast(struct qcom_slim_ctrl *ctrl, u8 mc, const u8 *buf,
++			   u8 len)
++{
++	struct slim_val_inf msg = { .num_bytes = len, .wbuf = buf };
++	DEFINE_SLIM_BCAST_TXN(txn, mc, 3 + len, SLIM_LA_MANAGER, &msg);
++
++	return slim_do_transfer(&ctrl->ctrl, &txn);
++}
++
++static int qcom_slim_connect_port(struct qcom_slim_ctrl *ctrl, int port)
++{
++	struct qcom_slim_port *p = &ctrl->port[port];
++	u8 buf[2] = { QCOM_SLIM_FIRST_PORT + port, p->channel };
++	struct slim_val_inf msg = { .num_bytes = sizeof(buf), .wbuf = buf };
++	DEFINE_SLIM_LDEST_TXN(txn, p->capture ? SLIM_MSG_MC_CONNECT_SINK :
++			      SLIM_MSG_MC_CONNECT_SOURCE, 6, ctrl->pgd_laddr,
++			      &msg);
++
++	return slim_do_transfer(&ctrl->ctrl, &txn);
++}
++
++/* Ports with an open channel, that is places taken on the bus */
++static int qcom_slim_active_ports(struct qcom_slim_ctrl *ctrl)
++{
++	int i, n = 0;
++
++	for (i = 0; i < QCOM_SLIM_NUM_PORTS; i++)
++		n += ctrl->port[i].active;
++
++	return n;
++}
++
++static int qcom_slim_find_port(struct qcom_slim_ctrl *ctrl, int channel,
++			       bool capture)
++{
++	int i;
++
++	for (i = 0; i < QCOM_SLIM_NUM_PORTS; i++)
++		if (ctrl->port[i].enabled && ctrl->port[i].channel == channel &&
++		    ctrl->port[i].capture == capture)
++			return i;
++
++	return -ENXIO;
++}
++
++/*
++ * Open the data channels of a stream. The codec's ports are connected already;
++ * connect ours, then define and activate the channels in one reconfiguration.
++ * Each port has a fixed place on the bus, so opening or closing a channel
++ * never moves the others.
++ */
++static int qcom_slim_enable_stream(struct slim_stream_runtime *rt)
++{
++	struct qcom_slim_ctrl *ctrl = dev_get_drvdata(rt->dev->ctrl->dev);
++	bool capture = rt->direction == SNDRV_PCM_STREAM_CAPTURE;
++	int port[QCOM_SLIM_NUM_PORTS];
++	u8 buf[4];
++	int i, ret;
++
++	if (rt->num_ports > QCOM_SLIM_NUM_PORTS || rt->prot != SLIM_PROTO_ISO ||
++	    rt->ratem != SLIM_AUDIO_RATEM || rt->bps != SLIM_AUDIO_BPS) {
++		dev_err(ctrl->dev, "%s: only 16 bit at 48 kHz\n", rt->name);
++		return -EINVAL;
++	}
++
++	guard(mutex)(&ctrl->port_lock);
++
++	for (i = 0; i < rt->num_ports; i++) {
++		port[i] = qcom_slim_find_port(ctrl, rt->ports[i].ch.id, capture);
++		if (port[i] < 0) {
++			dev_err(ctrl->dev, "%s: no port for channel %d\n",
++				rt->name, rt->ports[i].ch.id);
++			return port[i];
++		}
++		if (ctrl->port[port[i]].active)
++			return -EBUSY;
++	}
++
++	for (i = 0; i < rt->num_ports; i++) {
++		ret = qcom_slim_connect_port(ctrl, port[i]);
++		if (ret)
++			return ret;
++	}
++
++	ret = qcom_slim_bcast(ctrl, SLIM_MSG_MC_BEGIN_RECONFIGURATION, NULL, 0);
++	if (ret)
++		return ret;
++
++	if (!qcom_slim_active_ports(ctrl)) {
++		buf[0] = SLIM_SUBFRAME_AUDIO;
++		ret = qcom_slim_bcast(ctrl, SLIM_MSG_MC_NEXT_SUBFRAME_MODE, buf, 1);
++		if (ret)
++			return ret;
++	}
++
++	for (i = 0; i < rt->num_ports; i++) {
++		struct slim_channel *ch = &rt->ports[i].ch;
++
++		buf[0] = ch->id;
++		buf[1] = ch->prrate | SLIM_CHANNEL_CONTENT_FL;
++		buf[2] = ch->data_fmt | ch->aux_fmt << 4;
++		buf[3] = rt->bps / SLIM_SLOT_LEN_BITS;
++		ret = qcom_slim_bcast(ctrl, SLIM_MSG_MC_NEXT_DEFINE_CONTENT, buf, 4);
++		if (ret)
++			return ret;
++
++		ret = qcom_slim_bcast(ctrl, SLIM_MSG_MC_NEXT_ACTIVATE_CHANNEL, buf, 1);
++		if (ret)
++			return ret;
++	}
++
++	for (i = 0; i < rt->num_ports; i++) {
++		struct slim_channel *ch = &rt->ports[i].ch;
++
++		ch->seg_dist = SLIM_AUDIO_SEGDIST | qcom_slim_slot[port[i]];
++		buf[0] = ch->id;
++		buf[1] = ch->seg_dist & 0xff;
++		buf[2] = ch->seg_dist >> 8 | rt->prot << 4;
++		buf[3] = rt->bps / SLIM_SLOT_LEN_BITS;
++		ret = qcom_slim_bcast(ctrl, SLIM_MSG_MC_NEXT_DEFINE_CHANNEL, buf, 4);
++		if (ret)
++			return ret;
++	}
++
++	ret = qcom_slim_bcast(ctrl, SLIM_MSG_MC_RECONFIGURE_NOW, NULL, 0);
++	if (ret)
++		return ret;
++
++	for (i = 0; i < rt->num_ports; i++)
++		WRITE_ONCE(ctrl->port[port[i]].active, true);
++
++	return 0;
++}
++
++/*
++ * Close the data channels of a stream, in one reconfiguration. Removing a
++ * channel also detaches the manager's ports from it.
++ */
++static int qcom_slim_disable_stream(struct slim_stream_runtime *rt)
++{
++	struct qcom_slim_ctrl *ctrl = dev_get_drvdata(rt->dev->ctrl->dev);
++	bool capture = rt->direction == SNDRV_PCM_STREAM_CAPTURE;
++	u8 buf, channel[QCOM_SLIM_NUM_PORTS];
++	int i, port, ret, n = 0;
++
++	guard(mutex)(&ctrl->port_lock);
++
++	for (i = 0; i < rt->num_ports && n < QCOM_SLIM_NUM_PORTS; i++) {
++		port = qcom_slim_find_port(ctrl, rt->ports[i].ch.id, capture);
++		if (port < 0 || !ctrl->port[port].active)
++			continue;
++		/* whatever happens next, the place is free for a new attempt */
++		WRITE_ONCE(ctrl->port[port].active, false);
++		channel[n++] = ctrl->port[port].channel;
++	}
++	if (!n)
++		return 0;
++
++	ret = qcom_slim_bcast(ctrl, SLIM_MSG_MC_BEGIN_RECONFIGURATION, NULL, 0);
++	if (ret)
++		return ret;
++
++	if (!qcom_slim_active_ports(ctrl)) {
++		buf = SLIM_SUBFRAME_CONTROL;
++		ret = qcom_slim_bcast(ctrl, SLIM_MSG_MC_NEXT_SUBFRAME_MODE, &buf, 1);
++		if (ret)
++			return ret;
++	}
++
++	for (i = 0; i < n; i++) {
++		ret = qcom_slim_bcast(ctrl, SLIM_MSG_MC_NEXT_REMOVE_CHANNEL,
++				      &channel[i], 1);
++		if (ret)
++			return ret;
++	}
++
++	return qcom_slim_bcast(ctrl, SLIM_MSG_MC_RECONFIGURE_NOW, NULL, 0);
+ }
+ 
+ static int slim_get_current_rxbuf(struct qcom_slim_ctrl *ctrl, void *buf)
+@@ -535,18 +1015,19 @@ static int qcom_slim_probe(struct platform_device *pdev)
+ 
+ 	sctrl->set_laddr = qcom_set_laddr;
+ 	sctrl->xfer_msg = qcom_xfer_msg;
++	sctrl->enable_stream = qcom_slim_enable_stream;
++	sctrl->disable_stream = qcom_slim_disable_stream;
+ 	sctrl->wakeup =  qcom_clk_pause_wakeup;
+-	ctrl->tx.n = QCOM_TX_MSGS;
+-	ctrl->tx.sl_sz = SLIM_MSGQ_BUF_LEN;
+ 	ctrl->rx.n = QCOM_RX_MSGS;
+ 	ctrl->rx.sl_sz = SLIM_MSGQ_BUF_LEN;
+-	ctrl->wr_comp = kcalloc(QCOM_TX_MSGS, sizeof(struct completion *),
+-				GFP_KERNEL);
+-	if (!ctrl->wr_comp)
+-		return -ENOMEM;
+ 
++	ctrl->pgd_laddr = -ENXIO;
++	mutex_init(&ctrl->port_lock);
++	spin_lock_init(&ctrl->port_irq_lock);
++	mutex_init(&ctrl->tx_lock);
++	init_completion(&ctrl->tx_done);
++	init_completion(&ctrl->recfg_done);
+ 	spin_lock_init(&ctrl->rx.lock);
+-	spin_lock_init(&ctrl->tx.lock);
+ 	INIT_WORK(&ctrl->wd, qcom_slim_rxwq);
+ 	ctrl->rxwq = create_singlethread_workqueue("qcom_slim_rx");
+ 	if (!ctrl->rxwq) {
+@@ -577,13 +1058,6 @@ static int qcom_slim_probe(struct platform_device *pdev)
+ 	if (ret)
+ 		goto err_rclk_enable_failed;
+ 
+-	ctrl->tx.base = devm_kcalloc(&pdev->dev, ctrl->tx.n, ctrl->tx.sl_sz,
+-				     GFP_KERNEL);
+-	if (!ctrl->tx.base) {
+-		ret = -ENOMEM;
+-		goto err;
+-	}
+-
+ 	ctrl->rx.base = devm_kcalloc(&pdev->dev,ctrl->rx.n, ctrl->rx.sl_sz,
+ 				     GFP_KERNEL);
+ 	if (!ctrl->rx.base) {
+@@ -601,12 +1075,14 @@ static int qcom_slim_probe(struct platform_device *pdev)
+ 	ver = readl_relaxed(ctrl->base);
+ 	/* Version info in 16 MSbits */
+ 	ver >>= 16;
++	/* The registers of the data ports are only known for version 1 */
++	ctrl->has_ports = !ver;
+ 	/* Component register initialization */
+ 	writel(1, ctrl->base + CFG_PORT(COMP_CFG, ver));
+ 	writel((EE_MGR_RSC_GRP | EE_NGD_2 | EE_NGD_1),
+ 				ctrl->base + CFG_PORT(COMP_TRUST_CFG, ver));
+ 
+-	writel((MGR_INT_TX_NACKED_2 |
++	writel((MGR_INT_RECFG_DONE | MGR_INT_TX_NACKED_2 |
+ 			MGR_INT_MSG_BUF_CONTE | MGR_INT_RX_MSG_RCVD |
+ 			MGR_INT_TX_MSG_SENT), ctrl->base + MGR_INT_EN);
+ 	writel(1, ctrl->base + MGR_CFG);
+@@ -616,6 +1092,13 @@ static int qcom_slim_probe(struct platform_device *pdev)
+ 		ctrl->base + FRM_CFG);
+ 	writel(MGR_CFG_ENABLE, ctrl->base + MGR_CFG);
+ 	writel(1, ctrl->base + INTF_CFG);
++	/* Data ports: enable them, and take those of this processor */
++	if (ctrl->has_ports) {
++		writel(1, ctrl->base + PGD_CFG);
++		writel(GENMASK(QCOM_SLIM_FIRST_PORT + QCOM_SLIM_NUM_PORTS - 1,
++			       QCOM_SLIM_FIRST_PORT),
++		       ctrl->base + PGD_OWN_EE(QCOM_SLIM_EE));
++	}
+ 	writel(1, ctrl->base + CFG_PORT(COMP_CFG, ver));
+ 
+ 	pm_runtime_use_autosuspend(&pdev->dev);
+diff --git a/drivers/slimbus/slimbus.h b/drivers/slimbus/slimbus.h
+index 00a7f1125..ee60c61d0 100644
+--- a/drivers/slimbus/slimbus.h
++++ b/drivers/slimbus/slimbus.h
+@@ -53,6 +53,7 @@
+ 
+ /* Clock pause Reconfiguration messages */
+ #define SLIM_MSG_MC_BEGIN_RECONFIGURATION        0x40
++#define SLIM_MSG_MC_NEXT_SUBFRAME_MODE           0x45
+ #define SLIM_MSG_MC_NEXT_PAUSE_CLOCK             0x4A
+ #define SLIM_MSG_MC_NEXT_DEFINE_CHANNEL          0x50
+ #define SLIM_MSG_MC_NEXT_DEFINE_CONTENT          0x51
+diff --git a/include/linux/soc/qcom/slim-ports.h b/include/linux/soc/qcom/slim-ports.h
+new file mode 100644
+index 000000000..102a9d6ef
+--- /dev/null
++++ b/include/linux/soc/qcom/slim-ports.h
+@@ -0,0 +1,23 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++/*
++ * Data ports of the Qualcomm SLIMbus manager (APQ8064, MSM8960).
++ *
++ * The manager has data ports of its own, each wired to a pipe of the BAM DMA
++ * next to it. Whoever drives the DMA takes a port, runs the pipe, and enables
++ * the port for a data channel; the channel itself is opened and closed by the
++ * SLIMbus stream of the device at the other end, normally the codec.
++ */
++#ifndef __QCOM_SLIM_PORTS_H__
++#define __QCOM_SLIM_PORTS_H__
++
++#include <linux/types.h>
++
++struct device;
++
++int qcom_slim_port_get(struct device *slim, bool capture, unsigned int *pipe);
++void qcom_slim_port_put(struct device *slim, int port);
++int qcom_slim_port_enable(struct device *slim, int port, unsigned int channel);
++void qcom_slim_port_disable(struct device *slim, int port);
++unsigned int qcom_slim_port_errors(struct device *slim, int port);
++
++#endif /* __QCOM_SLIM_PORTS_H__ */
+-- 
+2.56.1
+

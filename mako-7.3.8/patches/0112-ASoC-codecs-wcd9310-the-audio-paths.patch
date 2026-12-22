@@ -1,0 +1,1659 @@
+From 16b60682ba4871801055ef67a2674948be9ae54d Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Tue, 22 Dec 2026 13:52:36 +0100
+Subject: [PATCH] ASoC: codecs: wcd9310: the audio paths
+
+So far the driver only identified the codec. Add its registers, clocks,
+supplies and paths: earpiece, headphones, line outputs, the analog
+microphones, and the SLIMbus ports for two channels each way at 48 kHz.
+
+Names and ranges of the controls are those of the vendor driver, so its
+mixer settings apply. Digital microphones, sidetone, companders, noise
+cancelling and headset detection are left out.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ sound/soc/codecs/wcd9310.c | 1445 ++++++++++++++++++++++++++++++++++--
+ sound/soc/codecs/wcd9310.h |  117 +++
+ 2 files changed, 1499 insertions(+), 63 deletions(-)
+ create mode 100644 sound/soc/codecs/wcd9310.h
+
+diff --git a/sound/soc/codecs/wcd9310.c b/sound/soc/codecs/wcd9310.c
+index 8cf410b9d..df0faaa07 100644
+--- a/sound/soc/codecs/wcd9310.c
++++ b/sound/soc/codecs/wcd9310.c
+@@ -1,113 +1,1432 @@
+ // SPDX-License-Identifier: GPL-2.0-only
+ /*
+- * Qualcomm WCD9310 ("tabla") audio codec on SLIMbus: minimal probe.
++ * Qualcomm WCD9310 ("tabla") audio codec, version 2.x, on SLIMbus
+  *
+- * Found in APQ8064/MSM8960 phones such as the Nexus 4. This first step only
+- * takes the codec out of reset, waits for it to report present on the bus
+- * and identifies it from its chip id registers. No audio paths yet.
++ * Found in APQ8064 and MSM8960 phones such as the Nexus 4. On the bus it is two
++ * devices: the generic one holds the registers of the codec, the interface one
++ * those of the data ports the samples come and go through.
+  *
+- * Register access follows the vendor wcd9xxx core: the codec registers are
+- * SLIMbus value elements of the generic device (index 1), starting at 0x800.
++ * The register sequences are those of the vendor driver for Linux 3.4,
++ * Copyright (c) 2011-2012, Code Aurora Forum. All rights reserved.
+  */
+ 
++#include <linux/bitfield.h>
++#include <linux/clk.h>
++#include <linux/debugfs.h>
+ #include <linux/delay.h>
+ #include <linux/gpio/consumer.h>
++#include <linux/iopoll.h>
+ #include <linux/module.h>
++#include <linux/of.h>
++#include <linux/regmap.h>
+ #include <linux/slimbus.h>
++#include <linux/uaccess.h>
++#include <sound/pcm.h>
++#include <sound/pcm_params.h>
++#include <sound/soc.h>
++#include <sound/tlv.h>
++
++#include "wcd9310.h"
+ 
+ #define WCD9310_SLIM_MANF_ID		0x217
+ #define WCD9310_SLIM_PROD_CODE		0x60
+-/* The Nexus 4's codec reports present with this product code (seen 22/12/2026) */
+-#define WCD9310_SLIM_PROD_CODE_MAKO	0x50
+-#define WCD9310_SLIM_IFD		0	/* interface device */
+-#define WCD9310_SLIM_GEN		1	/* generic device: the codec */
++#define WCD9310_SLIM_GEN		1	/* the codec; 0 is the interface */
++
++/* Registers are value elements of the SLIMbus devices from this address on */
++#define WCD9310_REG_BASE		0x800
++
++#define WCD9310_MCLK_RATE		12288000
++
++/*
++ * Registers of the interface device. Codec ports 0-9 send samples to the bus
++ * (SLIM TX1-TX10), 10-16 receive them (SLIM RX1-RX7).
++ */
++#define WCD9310_IFD_PORT_CFG(port)	(0x040 + (port))
++#define  WCD9310_IFD_PORT_ENABLE	0x05	/* water mark 2, enabled */
++#define WCD9310_IFD_TX_CHANNELS_0(port)	(0x100 + 4 * (port))
++#define WCD9310_IFD_TX_CHANNELS_1(port)	(0x101 + 4 * (port))
++#define WCD9310_IFD_RX_CHANNELS(port)	(0x180 + 4 * (port))
++#define WCD9310_FIRST_RX_PORT		10
++
++/* Data channel of a port, by the convention of the vendor drivers */
++#define WCD9310_SLIM_CH(port)		(128 + (port))
++
++#define WCD9310_AIF_CHANNELS		2
++#define WCD9310_NUM_DEC			10
++
++/* Codec port of each channel: SLIM TX7 and TX8, SLIM RX1 and RX2 */
++static const u8 wcd9310_tx_port[WCD9310_AIF_CHANNELS] = { 6, 7 };
++static const u8 wcd9310_rx_port[WCD9310_AIF_CHANNELS] = { 10, 11 };
++
++struct wcd9310_stream {
++	struct slim_stream_runtime *rt;
++	struct slim_stream_config cfg;
++	unsigned int ch[WCD9310_AIF_CHANNELS];
++};
++
++struct wcd9310_dec {
++	struct regmap *regmap;
++	struct delayed_work hpf_work;
++	unsigned int mux_ctl;
++	u8 hpf;
++};
++
++struct wcd9310 {
++	struct device *dev;
++	struct slim_device *slim;
++	struct slim_device *ifd;
++	struct regmap *regmap;
++	struct clk *mclk;
++	struct wcd9310_stream stream[2];
++	struct wcd9310_dec dec[WCD9310_NUM_DEC];
++};
+ 
+-#define WCD9310_REG_OFFSET		0x800
+-#define WCD9310_A_CHIP_ID_BYTE_0	0x04
+-#define WCD9310_A_CHIP_VERSION		0x08
++/* Values that suit version 2.x better than those after reset */
++static const struct reg_sequence wcd9310_defaults[] = {
++	{ WCD9310_MICB_INT_RBIAS(1), 0x24 },
++	{ WCD9310_MICB_INT_RBIAS(2), 0x24 },
++	{ WCD9310_MICB_INT_RBIAS(3), 0x24 },
++	{ WCD9310_RX_HPH_BIAS_PA, 0x57 },
++	{ WCD9310_RX_HPH_BIAS_LDO, 0x56 },
++	{ WCD9310_RX_EAR_BIAS_PA, 0xa6 },
++	{ WCD9310_RX_EAR_GAIN, 0x02 },
++	{ WCD9310_RX_EAR_VCM, 0x03 },
++	{ WCD9310_RX_LINE_GAIN(5), 0x10 },
++	/* bits 7:5 are the sample rate: 3 is 48 kHz, the only one for now */
++	{ WCD9310_CDC_RX_B5_CTL(1), 0x78 },
++	{ WCD9310_CDC_RX_B5_CTL(2), 0x78 },
++	{ WCD9310_CDC_RX_B5_CTL(3), 0x78 },
++	{ WCD9310_CDC_RX_B5_CTL(4), 0x78 },
++	{ WCD9310_CDC_RX_B5_CTL(5), 0x78 },
++	{ WCD9310_CDC_RX_B5_CTL(6), 0x78 },
++	{ WCD9310_CDC_RX_B5_CTL(7), 0x78 },
++	{ WCD9310_CDC_RX_B6_CTL(1), 0xa0 },
++	{ WCD9310_CDC_RX_B6_CTL(2), 0xa0 },
++	{ WCD9310_CDC_RX_B6_CTL(3), 0x80 },
++	{ WCD9310_CDC_RX_B6_CTL(4), 0x80 },
++	{ WCD9310_CDC_RX_B6_CTL(5), 0x80 },
++	{ WCD9310_CDC_RX_B6_CTL(6), 0x80 },
++	{ WCD9310_CDC_RX_B6_CTL(7), 0x80 },
++	{ WCD9310_CDC_CLSG_FREQ_THRESH_B3_CTL, 0x1b },
++	{ WCD9310_MICB_2_MBHC, 0x02 },
++	{ WCD9310_MICB_INT_RBIAS(4), 0x24 },
++	/* analog receive supply at 1.8 V */
++	{ WCD9310_BIAS_REF_CTL, 0x1c },
++};
+ 
+-/* The reset pulse is given once: a deferred probe must not reset again */
+-static bool wcd9310_reset_done;
++struct wcd9310_reg_field {
++	u16 reg;
++	u8 mask;
++	u8 val;
++};
+ 
+-static void wcd9310_identify(struct slim_device *sdev)
++static const struct wcd9310_reg_field wcd9310_init[] = {
++	/* headphone overcurrent protection: 350 mA, 4096 wait and run cycles */
++	{ WCD9310_RX_HPH_OCP_CTL, 0xe0, 0x60 },
++	{ WCD9310_RX_COM_OCP_COUNT, 0xff, 0xff },
++	{ WCD9310_QFUSE_CTL, 0xff, 0x03 },
++	/* gains from the registers */
++	{ WCD9310_RX_HPH_L_GAIN, 0x10, 0x10 },
++	{ WCD9310_RX_HPH_R_GAIN, 0x10, 0x10 },
++	{ WCD9310_RX_LINE_GAIN(1), 0x10, 0x10 },
++	{ WCD9310_RX_LINE_GAIN(2), 0x10, 0x10 },
++	{ WCD9310_RX_LINE_GAIN(3), 0x10, 0x10 },
++	{ WCD9310_RX_LINE_GAIN(4), 0x10, 0x10 },
++	/* microphone bias outputs pulled down when off, differential */
++	{ WCD9310_MICB_CTL(1), 0x01, 0x01 },
++	{ WCD9310_MICB_CTL(2), 0x01, 0x01 },
++	{ WCD9310_MICB_CTL(3), 0x01, 0x01 },
++	{ WCD9310_MICB_CTL(4), 0x01, 0x01 },
++	{ WCD9310_MICB_INT_RBIAS(1), 0x24, 0x24 },
++	{ WCD9310_MICB_INT_RBIAS(2), 0x24, 0x24 },
++	{ WCD9310_MICB_INT_RBIAS(3), 0x24, 0x24 },
++	{ WCD9310_MICB_INT_RBIAS(4), 0x24, 0x24 },
++	/*
++	 * Microphone bias: 1.8 V through the filters, from the regulator at
++	 * 2.85 V. Each bias has its own filter, 3 and 4 share the third.
++	 */
++	{ WCD9310_LDO_H_MODE_1, 0x0c, 0x0c },
++	{ WCD9310_MICB_CFILT_VAL(1), 0xfc, 26 << 2 },
++	{ WCD9310_MICB_CFILT_VAL(2), 0xfc, 26 << 2 },
++	{ WCD9310_MICB_CFILT_VAL(3), 0xfc, 26 << 2 },
++	{ WCD9310_MICB_CTL(1), 0x60, 0 << 5 },
++	{ WCD9310_MICB_CTL(2), 0x60, 1 << 5 },
++	{ WCD9310_MICB_CTL(3), 0x60, 2 << 5 },
++	{ WCD9310_MICB_CTL(4), 0x60, 2 << 5 },
++	{ WCD9310_CDC_CONN_CLSG_CTL, 0x3c, 0x14 },
++	/* 16 bit samples on the bus */
++	{ WCD9310_CDC_CONN_TX_SB_CTL(1), 0x30, 0x20 },
++	{ WCD9310_CDC_CONN_TX_SB_CTL(2), 0x30, 0x20 },
++	{ WCD9310_CDC_CONN_TX_SB_CTL(3), 0x30, 0x20 },
++	{ WCD9310_CDC_CONN_TX_SB_CTL(4), 0x30, 0x20 },
++	{ WCD9310_CDC_CONN_TX_SB_CTL(5), 0x30, 0x20 },
++	{ WCD9310_CDC_CONN_TX_SB_CTL(6), 0x30, 0x20 },
++	{ WCD9310_CDC_CONN_TX_SB_CTL(7), 0x60, 0x40 },
++	{ WCD9310_CDC_CONN_TX_SB_CTL(8), 0x60, 0x40 },
++	{ WCD9310_CDC_CONN_TX_SB_CTL(9), 0x60, 0x40 },
++	{ WCD9310_CDC_CONN_TX_SB_CTL(10), 0x60, 0x40 },
++	{ WCD9310_CDC_CONN_RX_SB_B1_CTL, 0xff, 0xaa },
++	{ WCD9310_CDC_CONN_RX_SB_B2_CTL, 0xff, 0xaa },
++	/* digital microphone clocks at a quarter of MCLK */
++	{ WCD9310_CDC_CLK_DMIC_CTL, 0x2a, 0x2a },
++};
++
++static bool wcd9310_volatile_reg(struct device *dev, unsigned int reg)
+ {
+-	struct device *dev = &sdev->dev;
+-	u8 id[4];
+-	int i, ret;
++	unsigned int i;
+ 
+-	for (i = 0; i < ARRAY_SIZE(id); i++) {
+-		ret = slim_readb(sdev, WCD9310_REG_OFFSET +
+-				 WCD9310_A_CHIP_ID_BYTE_0 + i);
+-		if (ret < 0) {
+-			dev_err(dev, "reading chip id byte %d: %d\n", i, ret);
+-			return;
++	/* chip level registers below, headset detection above */
++	if (reg < 0x100 || reg >= WCD9310_CDC_MBHC_EN_CTL)
++		return true;
++
++	/* coefficients, read and written through a window */
++	if (reg >= WCD9310_CDC_IIR1_COEF_B1_CTL &&
++	    reg <= WCD9310_CDC_IIR2_COEF_B5_CTL)
++		return true;
++	if (reg >= WCD9310_CDC_ANC1_FILT1_B1_CTL &&
++	    reg <= WCD9310_CDC_ANC1_FILT2_B3_CTL)
++		return true;
++	if (reg >= WCD9310_CDC_ANC2_FILT1_B1_CTL &&
++	    reg <= WCD9310_CDC_ANC2_FILT2_B3_CTL)
++		return true;
++
++	/* digital gains: writing the same value again has an effect */
++	for (i = 1; i <= WCD9310_NUM_DEC; i++)
++		if (reg == WCD9310_CDC_TX_GAIN(i))
++			return true;
++	for (i = 1; i <= 7; i++)
++		if (reg == WCD9310_CDC_RX_VOL_B2_CTL(i))
++			return true;
++
++	switch (reg) {
++	case WCD9310_RX_HPH_L_STATUS:
++	case WCD9310_RX_HPH_R_STATUS:
++	case WCD9310_CDC_COMP1_SHUT_DOWN_STATUS:
++	case WCD9310_CDC_COMP2_SHUT_DOWN_STATUS:
++		return true;
++	default:
++		return false;
++	}
++}
++
++static const struct regmap_config wcd9310_regmap_config = {
++	.reg_bits = 16,
++	.val_bits = 8,
++	.reg_base = WCD9310_REG_BASE,
++	.max_register = WCD9310_MAX_REGISTER,
++	.cache_type = REGCACHE_MAPLE,
++	.volatile_reg = wcd9310_volatile_reg,
++	.use_single_read = true,
++	.use_single_write = true,
++};
++
++/* Writing back a digital gain applies it to a path that was just enabled */
++static void wcd9310_rewrite(struct snd_soc_component *component,
++			    unsigned int reg)
++{
++	snd_soc_component_write(component, reg,
++				snd_soc_component_read(component, reg));
++}
++
++static void wcd9310_clock_off(struct snd_soc_component *component)
++{
++	snd_soc_component_update_bits(component, WCD9310_CLK_BUFF_EN2, 0x04, 0x00);
++	usleep_range(50, 100);
++	snd_soc_component_update_bits(component, WCD9310_CLK_BUFF_EN2, 0x02, 0x02);
++	snd_soc_component_update_bits(component, WCD9310_CLK_BUFF_EN1, 0x05, 0x00);
++	usleep_range(50, 100);
++}
++
++/* The clock input needs the central bandgap for its reference */
++static int wcd9310_mclk_event(struct snd_soc_dapm_widget *w,
++			      struct snd_kcontrol *kcontrol, int event)
++{
++	struct snd_soc_component *component = snd_soc_dapm_to_component(w->dapm);
++	struct wcd9310 *wcd = snd_soc_component_get_drvdata(component);
++	int ret;
++
++	switch (event) {
++	case SND_SOC_DAPM_PRE_PMU:
++		ret = clk_prepare_enable(wcd->mclk);
++		if (ret)
++			return ret;
++
++		wcd9310_clock_off(component);
++
++		snd_soc_component_update_bits(component,
++					      WCD9310_BIAS_CENTRAL_BG_CTL, 0x80, 0x80);
++		snd_soc_component_update_bits(component,
++					      WCD9310_BIAS_CENTRAL_BG_CTL, 0x04, 0x04);
++		snd_soc_component_update_bits(component,
++					      WCD9310_BIAS_CENTRAL_BG_CTL, 0x01, 0x01);
++		usleep_range(1000, 1100);
++		snd_soc_component_update_bits(component,
++					      WCD9310_BIAS_CENTRAL_BG_CTL, 0x80, 0x00);
++
++		snd_soc_component_update_bits(component, WCD9310_CLK_BUFF_EN1,
++					      0x08, 0x00);
++		snd_soc_component_update_bits(component, WCD9310_CLK_BUFF_EN1,
++					      0x01, 0x01);
++		snd_soc_component_update_bits(component, WCD9310_CLK_BUFF_EN2,
++					      0x02, 0x00);
++		snd_soc_component_update_bits(component, WCD9310_CLK_BUFF_EN2,
++					      0x04, 0x04);
++		snd_soc_component_update_bits(component, WCD9310_CDC_CLK_MCLK_CTL,
++					      0x01, 0x01);
++		usleep_range(50, 100);
++		break;
++	case SND_SOC_DAPM_POST_PMD:
++		wcd9310_clock_off(component);
++		snd_soc_component_write(component, WCD9310_BIAS_CENTRAL_BG_CTL, 0x50);
++		clk_disable_unprepare(wcd->mclk);
++		break;
++	}
++
++	return 0;
++}
++
++/* Negative supply of the headphone and earpiece amplifiers */
++static int wcd9310_charge_pump_event(struct snd_soc_dapm_widget *w,
++				     struct snd_kcontrol *kcontrol, int event)
++{
++	struct snd_soc_component *component = snd_soc_dapm_to_component(w->dapm);
++
++	switch (event) {
++	case SND_SOC_DAPM_POST_PMU:
++		msleep(15);
++		snd_soc_component_update_bits(component, WCD9310_CDC_CLK_OTHR_CTL,
++					      0x01, 0x01);
++		snd_soc_component_update_bits(component, WCD9310_CDC_CLSG_CTL,
++					      0x08, 0x08);
++		usleep_range(200, 250);
++		snd_soc_component_update_bits(component, WCD9310_CP_STATIC,
++					      0x10, 0x00);
++		break;
++	case SND_SOC_DAPM_PRE_PMD:
++		snd_soc_component_update_bits(component,
++					      WCD9310_CDC_CLK_OTHR_RESET_CTL,
++					      0x10, 0x10);
++		usleep_range(20, 40);
++		snd_soc_component_update_bits(component, WCD9310_CP_STATIC,
++					      0x08, 0x08);
++		snd_soc_component_update_bits(component, WCD9310_CP_STATIC,
++					      0x10, 0x10);
++		snd_soc_component_update_bits(component, WCD9310_CDC_CLSG_CTL,
++					      0x08, 0x00);
++		snd_soc_component_update_bits(component, WCD9310_CDC_CLK_OTHR_CTL,
++					      0x01, 0x00);
++		snd_soc_component_update_bits(component,
++					      WCD9310_CDC_CLK_OTHR_RESET_CTL,
++					      0x10, 0x00);
++		snd_soc_component_update_bits(component, WCD9310_CP_STATIC,
++					      0x08, 0x00);
++		break;
++	}
++
++	return 0;
++}
++
++static int wcd9310_ldo_h_event(struct snd_soc_dapm_widget *w,
++			       struct snd_kcontrol *kcontrol, int event)
++{
++	usleep_range(1000, 1100);
++
++	return 0;
++}
++
++static int wcd9310_micbias_event(struct snd_soc_dapm_widget *w,
++				 struct snd_kcontrol *kcontrol, int event)
++{
++	struct snd_soc_component *component = snd_soc_dapm_to_component(w->dapm);
++
++	switch (event) {
++	case SND_SOC_DAPM_PRE_PMU:
++		snd_soc_component_update_bits(component, w->reg, 0x0e, 0x0a);
++		break;
++	case SND_SOC_DAPM_POST_PMU:
++		msleep(20);
++		break;
++	}
++
++	return 0;
++}
++
++static int wcd9310_adc_event(struct snd_soc_dapm_widget *w,
++			     struct snd_kcontrol *kcontrol, int event)
++{
++	struct snd_soc_component *component = snd_soc_dapm_to_component(w->dapm);
++	/* the converters come in pairs: enable bits 7 and 3, init bits 7 and 6 */
++	unsigned int test_ctl = WCD9310_TX_TEST_CTL_OF_EN(w->reg);
++	unsigned int init = w->shift == 7 ? BIT(7) : BIT(6);
++
++	switch (event) {
++	case SND_SOC_DAPM_PRE_PMU:
++		snd_soc_component_update_bits(component, test_ctl, init, init);
++		break;
++	case SND_SOC_DAPM_POST_PMU:
++		snd_soc_component_update_bits(component, test_ctl, init, 0);
++		break;
++	}
++
++	return 0;
++}
++
++/* Decimator of a DECn MUX widget, from the clock bit that enables it */
++static unsigned int wcd9310_widget_dec(struct snd_soc_dapm_widget *w)
++{
++	return w->shift + 1 + (w->reg == WCD9310_CDC_CLK_TX_CLK_EN_B2_CTL ? 8 : 0);
++}
++
++static void wcd9310_hpf_work(struct work_struct *work)
++{
++	struct wcd9310_dec *dec = container_of(to_delayed_work(work),
++					       struct wcd9310_dec, hpf_work);
++
++	regmap_update_bits(dec->regmap, dec->mux_ctl, WCD9310_TX_MUX_HPF_CUTOFF,
++			   dec->hpf);
++}
++
++static int wcd9310_dec_event(struct snd_soc_dapm_widget *w,
++			     struct snd_kcontrol *kcontrol, int event)
++{
++	struct snd_soc_component *component = snd_soc_dapm_to_component(w->dapm);
++	struct wcd9310 *wcd = snd_soc_component_get_drvdata(component);
++	unsigned int n = wcd9310_widget_dec(w);
++	struct wcd9310_dec *dec = &wcd->dec[n - 1];
++	unsigned int reset = w->reg == WCD9310_CDC_CLK_TX_CLK_EN_B2_CTL ?
++			     WCD9310_CDC_CLK_TX_RESET_B2_CTL :
++			     WCD9310_CDC_CLK_TX_RESET_B1_CTL;
++
++	switch (event) {
++	case SND_SOC_DAPM_PRE_PMU:
++		/* start muted, with the high pass filter at 150 Hz: it settles sooner */
++		snd_soc_component_update_bits(component, WCD9310_CDC_TX_VOL_CFG(n),
++					      WCD9310_TX_VOL_MUTE,
++					      WCD9310_TX_VOL_MUTE);
++		snd_soc_component_update_bits(component, reset, BIT(w->shift),
++					      BIT(w->shift));
++		snd_soc_component_update_bits(component, reset, BIT(w->shift), 0);
++		dec->hpf = snd_soc_component_read(component, dec->mux_ctl) &
++			   WCD9310_TX_MUX_HPF_CUTOFF;
++		snd_soc_component_update_bits(component, dec->mux_ctl,
++					      WCD9310_TX_MUX_HPF_CUTOFF |
++					      WCD9310_TX_MUX_HPF_BYPASS,
++					      WCD9310_TX_MUX_HPF_150HZ);
++		break;
++	case SND_SOC_DAPM_POST_PMU:
++		snd_soc_component_update_bits(component, WCD9310_CDC_TX_VOL_CFG(n),
++					      WCD9310_TX_VOL_MUTE, 0);
++		if (dec->hpf != WCD9310_TX_MUX_HPF_150HZ)
++			schedule_delayed_work(&dec->hpf_work,
++					      msecs_to_jiffies(300));
++		wcd9310_rewrite(component, WCD9310_CDC_TX_GAIN(n));
++		break;
++	case SND_SOC_DAPM_PRE_PMD:
++		snd_soc_component_update_bits(component, WCD9310_CDC_TX_VOL_CFG(n),
++					      WCD9310_TX_VOL_MUTE,
++					      WCD9310_TX_VOL_MUTE);
++		cancel_delayed_work_sync(&dec->hpf_work);
++		break;
++	case SND_SOC_DAPM_POST_PMD:
++		snd_soc_component_update_bits(component, dec->mux_ctl,
++					      WCD9310_TX_MUX_HPF_CUTOFF |
++					      WCD9310_TX_MUX_HPF_BYPASS,
++					      WCD9310_TX_MUX_HPF_BYPASS | dec->hpf);
++		break;
++	}
++
++	return 0;
++}
++
++/* A decimator also has to know whether its source is a digital microphone */
++static int wcd9310_put_dec_enum(struct snd_kcontrol *kcontrol,
++				struct snd_ctl_elem_value *ucontrol)
++{
++	struct snd_soc_dapm_widget *w = snd_soc_dapm_kcontrol_to_widget(kcontrol);
++	struct snd_soc_component *component = snd_soc_dapm_to_component(w->dapm);
++	struct soc_enum *e = (struct soc_enum *)kcontrol->private_value;
++	unsigned int item = ucontrol->value.enumerated.item[0];
++	bool dmic;
++
++	if (item >= e->items)
++		return -EINVAL;
++
++	dmic = !strncmp(e->texts[item], "DMIC", 4);
++	snd_soc_component_update_bits(component,
++				      WCD9310_CDC_TX_MUX_CTL(wcd9310_widget_dec(w)),
++				      WCD9310_TX_MUX_DMIC,
++				      dmic ? WCD9310_TX_MUX_DMIC : 0);
++
++	return snd_soc_dapm_put_enum_double(kcontrol, ucontrol);
++}
++
++static int wcd9310_interpolator_event(struct snd_soc_dapm_widget *w,
++				      struct snd_kcontrol *kcontrol, int event)
++{
++	struct snd_soc_component *component = snd_soc_dapm_to_component(w->dapm);
++
++	switch (event) {
++	case SND_SOC_DAPM_PRE_PMU:
++		snd_soc_component_update_bits(component,
++					      WCD9310_CDC_CLK_RX_RESET_CTL,
++					      BIT(w->shift), BIT(w->shift));
++		snd_soc_component_update_bits(component,
++					      WCD9310_CDC_CLK_RX_RESET_CTL,
++					      BIT(w->shift), 0);
++		break;
++	case SND_SOC_DAPM_POST_PMU:
++		wcd9310_rewrite(component, WCD9310_CDC_RX_VOL_B2_CTL(w->shift + 1));
++		break;
++	}
++
++	return 0;
++}
++
++/* Converters of the right headphone and of the line outputs */
++static int wcd9310_dac_event(struct snd_soc_dapm_widget *w,
++			     struct snd_kcontrol *kcontrol, int event)
++{
++	struct snd_soc_component *component = snd_soc_dapm_to_component(w->dapm);
++
++	snd_soc_component_update_bits(component, w->reg, 0x40,
++				      event == SND_SOC_DAPM_PRE_PMU ? 0x40 : 0);
++
++	return 0;
++}
++
++static int wcd9310_hph_pa_event(struct snd_soc_dapm_widget *w,
++				struct snd_kcontrol *kcontrol, int event)
++{
++	/* let the output discharge before its converter goes off */
++	usleep_range(10000, 11000);
++
++	return 0;
++}
++
++static int wcd9310_ear_pa_event(struct snd_soc_dapm_widget *w,
++				struct snd_kcontrol *kcontrol, int event)
++{
++	struct snd_soc_component *component = snd_soc_dapm_to_component(w->dapm);
++
++	switch (event) {
++	case SND_SOC_DAPM_PRE_PMU:
++		snd_soc_component_update_bits(component, WCD9310_RX_EAR_EN,
++					      0x50, 0x50);
++		break;
++	case SND_SOC_DAPM_PRE_PMD:
++		snd_soc_component_update_bits(component, WCD9310_RX_EAR_EN,
++					      0x10, 0x00);
++		snd_soc_component_update_bits(component, WCD9310_RX_EAR_EN,
++					      0x40, 0x00);
++		break;
++	}
++
++	return 0;
++}
++
++static int wcd9310_lineout_pa_event(struct snd_soc_dapm_widget *w,
++				    struct snd_kcontrol *kcontrol, int event)
++{
++	struct snd_soc_component *component = snd_soc_dapm_to_component(w->dapm);
++	unsigned int gain = WCD9310_RX_LINE_GAIN(w->shift + 1);
++
++	switch (event) {
++	case SND_SOC_DAPM_PRE_PMU:
++		snd_soc_component_update_bits(component, gain, 0x40, 0x40);
++		break;
++	case SND_SOC_DAPM_POST_PMU:
++		usleep_range(16, 30);
++		break;
++	case SND_SOC_DAPM_POST_PMD:
++		snd_soc_component_update_bits(component, gain, 0x40, 0x00);
++		break;
++	}
++
++	return 0;
++}
++
++static const DECLARE_TLV_DB_SCALE(digital_gain, -8400, 100, 0);
++
++static const char * const ear_pa_gain_text[] = { "POS_6_DB", "POS_2_DB" };
++static SOC_ENUM_SINGLE_DECL(ear_pa_gain_enum, WCD9310_RX_EAR_GAIN, 7,
++			    ear_pa_gain_text);
++
++#define WCD9310_RX_VOLUME(n)						\
++	SOC_SINGLE_S8_TLV("RX" #n " Digital Volume",			\
++			  WCD9310_CDC_RX_VOL_B2_CTL(n), -84, 40, digital_gain)
++#define WCD9310_DEC_VOLUME(n)						\
++	SOC_SINGLE_S8_TLV("DEC" #n " Volume", WCD9310_CDC_TX_GAIN(n),	\
++			  -84, 40, digital_gain)
++
++/* Names and ranges as in the vendor driver, for its mixer settings to apply */
++static const struct snd_kcontrol_new wcd9310_controls[] = {
++	SOC_ENUM("EAR PA Gain", ear_pa_gain_enum),
++
++	SOC_SINGLE("LINEOUT1 Volume", WCD9310_RX_LINE_GAIN(1), 0, 12, 1),
++	SOC_SINGLE("LINEOUT2 Volume", WCD9310_RX_LINE_GAIN(2), 0, 12, 1),
++	SOC_SINGLE("LINEOUT3 Volume", WCD9310_RX_LINE_GAIN(3), 0, 12, 1),
++	SOC_SINGLE("LINEOUT4 Volume", WCD9310_RX_LINE_GAIN(4), 0, 12, 1),
++	SOC_SINGLE("LINEOUT5 Volume", WCD9310_RX_LINE_GAIN(5), 0, 12, 1),
++	SOC_SINGLE("HPHL Volume", WCD9310_RX_HPH_L_GAIN, 0, 12, 1),
++	SOC_SINGLE("HPHR Volume", WCD9310_RX_HPH_R_GAIN, 0, 12, 1),
++
++	WCD9310_RX_VOLUME(1),
++	WCD9310_RX_VOLUME(2),
++	WCD9310_RX_VOLUME(3),
++	WCD9310_RX_VOLUME(4),
++	WCD9310_RX_VOLUME(5),
++	WCD9310_RX_VOLUME(6),
++	WCD9310_RX_VOLUME(7),
++
++	WCD9310_DEC_VOLUME(1),
++	WCD9310_DEC_VOLUME(2),
++	WCD9310_DEC_VOLUME(3),
++	WCD9310_DEC_VOLUME(4),
++	WCD9310_DEC_VOLUME(5),
++	WCD9310_DEC_VOLUME(6),
++	WCD9310_DEC_VOLUME(7),
++	WCD9310_DEC_VOLUME(8),
++	WCD9310_DEC_VOLUME(9),
++	WCD9310_DEC_VOLUME(10),
++
++	SOC_SINGLE("ADC1 Volume", WCD9310_TX_EN(1), 5, 3, 0),
++	SOC_SINGLE("ADC2 Volume", WCD9310_TX_EN(1), 1, 3, 0),
++	SOC_SINGLE("ADC3 Volume", WCD9310_TX_EN(3), 5, 3, 0),
++	SOC_SINGLE("ADC4 Volume", WCD9310_TX_EN(3), 1, 3, 0),
++	SOC_SINGLE("ADC5 Volume", WCD9310_TX_EN(5), 5, 3, 0),
++	SOC_SINGLE("ADC6 Volume", WCD9310_TX_EN(5), 1, 3, 0),
++
++	SOC_SINGLE("MICBIAS1 CAPLESS Switch", WCD9310_MICB_CTL(1), 4, 1, 1),
++	SOC_SINGLE("MICBIAS2 CAPLESS Switch", WCD9310_MICB_CTL(2), 4, 1, 1),
++	SOC_SINGLE("MICBIAS3 CAPLESS Switch", WCD9310_MICB_CTL(3), 4, 1, 1),
++};
++
++/* Inputs of the receive mixers */
++static const char * const rx_mix_text[] = {
++	"ZERO", "SRC1", "SRC2", "IIR1", "IIR2",
++	"RX1", "RX2", "RX3", "RX4", "RX5", "RX6", "RX7",
++};
++
++#define WCD9310_RX_MIX_MUX(n, i, xshift)				\
++	static SOC_ENUM_SINGLE_DECL(rx##n##_inp##i##_enum,		\
++				    WCD9310_CDC_CONN_RX##n##_B1_CTL,	\
++				    xshift, rx_mix_text);		\
++	static const struct snd_kcontrol_new rx##n##_inp##i##_mux =	\
++		SOC_DAPM_ENUM("Mux", rx##n##_inp##i##_enum)
++
++WCD9310_RX_MIX_MUX(1, 1, 0);
++WCD9310_RX_MIX_MUX(1, 2, 4);
++WCD9310_RX_MIX_MUX(2, 1, 0);
++WCD9310_RX_MIX_MUX(2, 2, 4);
++WCD9310_RX_MIX_MUX(3, 1, 0);
++WCD9310_RX_MIX_MUX(3, 2, 4);
++WCD9310_RX_MIX_MUX(4, 1, 0);
++WCD9310_RX_MIX_MUX(4, 2, 4);
++WCD9310_RX_MIX_MUX(5, 1, 0);
++WCD9310_RX_MIX_MUX(5, 2, 4);
++WCD9310_RX_MIX_MUX(6, 1, 0);
++WCD9310_RX_MIX_MUX(6, 2, 4);
++WCD9310_RX_MIX_MUX(7, 1, 0);
++WCD9310_RX_MIX_MUX(7, 2, 4);
++
++/* Line outputs 3 and 4 can be the opposite of 1 and 2, for a differential load */
++static const char * const dsm_text[] = { "CIC_OUT", "DSM_INV" };
++static SOC_ENUM_SINGLE_DECL(rx4_dsm_enum, WCD9310_CDC_RX_B6_CTL(4), 4, dsm_text);
++static SOC_ENUM_SINGLE_DECL(rx6_dsm_enum, WCD9310_CDC_RX_B6_CTL(6), 4, dsm_text);
++static const struct snd_kcontrol_new rx4_dsm_mux = SOC_DAPM_ENUM("Mux", rx4_dsm_enum);
++static const struct snd_kcontrol_new rx6_dsm_mux = SOC_DAPM_ENUM("Mux", rx6_dsm_enum);
++
++static const char * const dec1_text[] = { "ZERO", "DMIC1", "ADC6" };
++static const char * const dec2_text[] = { "ZERO", "DMIC2", "ADC5" };
++static const char * const dec3_text[] = { "ZERO", "DMIC3", "ADC4" };
++static const char * const dec4_text[] = { "ZERO", "DMIC4", "ADC3" };
++static const char * const dec5_text[] = { "ZERO", "DMIC5", "ADC2" };
++static const char * const dec6_text[] = { "ZERO", "DMIC6", "ADC1" };
++static const char * const dec7_text[] = {
++	"ZERO", "DMIC1", "DMIC6", "ADC1", "ADC6", "ANC1_FB", "ANC2_FB",
++};
++static const char * const dec8_text[] = {
++	"ZERO", "DMIC2", "DMIC5", "ADC2", "ADC5",
++};
++static const char * const dec9_text[] = {
++	"ZERO", "DMIC4", "DMIC5", "ADC2", "ADC3", "ADCMB", "ANC1_FB", "ANC2_FB",
++};
++static const char * const dec10_text[] = {
++	"ZERO", "DMIC3", "DMIC6", "ADC1", "ADC4", "ADCMB", "ANC1_FB", "ANC2_FB",
++};
++
++#define WCD9310_DEC_MUX(n, xreg, xshift)				\
++	static SOC_ENUM_SINGLE_DECL(dec##n##_enum, xreg, xshift, dec##n##_text); \
++	static const struct snd_kcontrol_new dec##n##_mux =		\
++		SOC_DAPM_ENUM_EXT("Mux", dec##n##_enum,			\
++				  snd_soc_dapm_get_enum_double,		\
++				  wcd9310_put_dec_enum)
++
++WCD9310_DEC_MUX(1, WCD9310_CDC_CONN_TX_B1_CTL, 0);
++WCD9310_DEC_MUX(2, WCD9310_CDC_CONN_TX_B1_CTL, 2);
++WCD9310_DEC_MUX(3, WCD9310_CDC_CONN_TX_B1_CTL, 4);
++WCD9310_DEC_MUX(4, WCD9310_CDC_CONN_TX_B1_CTL, 6);
++WCD9310_DEC_MUX(5, WCD9310_CDC_CONN_TX_B2_CTL, 0);
++WCD9310_DEC_MUX(6, WCD9310_CDC_CONN_TX_B2_CTL, 2);
++WCD9310_DEC_MUX(7, WCD9310_CDC_CONN_TX_B2_CTL, 4);
++WCD9310_DEC_MUX(8, WCD9310_CDC_CONN_TX_B3_CTL, 0);
++WCD9310_DEC_MUX(9, WCD9310_CDC_CONN_TX_B3_CTL, 3);
++WCD9310_DEC_MUX(10, WCD9310_CDC_CONN_TX_B4_CTL, 0);
++
++/* What the last ports send: a decimator, or what a receive mixer plays */
++static const char * const slim_tx_text[] = {
++	"ZERO", "RMIX1", "RMIX2", "RMIX3", "RMIX4", "RMIX5", "RMIX6", "RMIX7",
++	"DEC1", "DEC2", "DEC3", "DEC4", "DEC5", "DEC6", "DEC7", "DEC8", "DEC9",
++	"DEC10",
++};
++static SOC_ENUM_SINGLE_DECL(slim_tx7_enum, WCD9310_CDC_CONN_TX_SB_CTL(7), 0,
++			    slim_tx_text);
++static SOC_ENUM_SINGLE_DECL(slim_tx8_enum, WCD9310_CDC_CONN_TX_SB_CTL(8), 0,
++			    slim_tx_text);
++static const struct snd_kcontrol_new slim_tx7_mux = SOC_DAPM_ENUM("Mux", slim_tx7_enum);
++static const struct snd_kcontrol_new slim_tx8_mux = SOC_DAPM_ENUM("Mux", slim_tx8_enum);
++
++static const struct snd_kcontrol_new dac1_switch[] = {
++	SOC_DAPM_SINGLE("Switch", WCD9310_RX_EAR_EN, 5, 1, 0),
++};
++
++static const struct snd_kcontrol_new hphl_switch[] = {
++	SOC_DAPM_SINGLE("Switch", WCD9310_RX_HPH_L_DAC_CTL, 6, 1, 0),
++};
++
++#define WCD9310_ADC(n, xshift)						\
++	SND_SOC_DAPM_ADC_E("ADC" #n, NULL, WCD9310_TX_EN(n), xshift, 0,	\
++			   wcd9310_adc_event,				\
++			   SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMU)
++
++#define WCD9310_DEC(n, xreg, xshift)					\
++	SND_SOC_DAPM_MUX_E("DEC" #n " MUX", xreg, xshift, 0, &dec##n##_mux, \
++			   wcd9310_dec_event,				\
++			   SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMU | \
++			   SND_SOC_DAPM_PRE_PMD | SND_SOC_DAPM_POST_PMD)
++
++#define WCD9310_MICBIAS(n)						\
++	SND_SOC_DAPM_SUPPLY_S("MIC BIAS" #n, 3, WCD9310_MICB_CTL(n), 7, 0, \
++			      wcd9310_micbias_event,			\
++			      SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMU)
++
++#define WCD9310_INTERPOLATOR(wname, n)					\
++	SND_SOC_DAPM_MIXER_E(wname, WCD9310_CDC_CLK_RX_B1_CTL, (n) - 1, 0, \
++			     NULL, 0, wcd9310_interpolator_event,	\
++			     SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMU)
++
++#define WCD9310_LINEOUT(n)						\
++	SND_SOC_DAPM_OUTPUT("LINEOUT" #n),				\
++	SND_SOC_DAPM_PGA_E("LINEOUT" #n " PA", WCD9310_RX_LINE_CNP_EN,	\
++			   (n) - 1, 0, NULL, 0, wcd9310_lineout_pa_event, \
++			   SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMU | \
++			   SND_SOC_DAPM_POST_PMD),			\
++	SND_SOC_DAPM_DAC_E("LINEOUT" #n " DAC", NULL,			\
++			   WCD9310_RX_LINE_DAC_CTL(n), 7, 0, wcd9310_dac_event, \
++			   SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD)
++
++/* Supplies turn on by the number after their name: each may need those before */
++static const struct snd_soc_dapm_widget wcd9310_widgets[] = {
++	SND_SOC_DAPM_SUPPLY_S("MCLK", 0, SND_SOC_NOPM, 0, 0, wcd9310_mclk_event,
++			      SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
++	SND_SOC_DAPM_SUPPLY_S("CDC_CONN", 1, WCD9310_CDC_CLK_OTHR_CTL, 2, 0,
++			      NULL, 0),
++	SND_SOC_DAPM_SUPPLY_S("ADC_CLK", 1, WCD9310_CDC_CLK_OTHR_CTL, 1, 0,
++			      NULL, 0),
++	SND_SOC_DAPM_SUPPLY_S("RX_BIAS", 1, WCD9310_RX_COM_BIAS, 7, 0, NULL, 0),
++	SND_SOC_DAPM_SUPPLY_S("CP", 2, WCD9310_CP_EN, 0, 0,
++			      wcd9310_charge_pump_event,
++			      SND_SOC_DAPM_POST_PMU | SND_SOC_DAPM_PRE_PMD),
++	SND_SOC_DAPM_SUPPLY_S("LDO_H", 1, WCD9310_LDO_H_MODE_1, 7, 0,
++			      wcd9310_ldo_h_event,
++			      SND_SOC_DAPM_POST_PMU | SND_SOC_DAPM_POST_PMD),
++	SND_SOC_DAPM_SUPPLY_S("MIC CFILT1", 2, WCD9310_MICB_CFILT_CTL(1), 7, 0,
++			      NULL, 0),
++	SND_SOC_DAPM_SUPPLY_S("MIC CFILT2", 2, WCD9310_MICB_CFILT_CTL(2), 7, 0,
++			      NULL, 0),
++	SND_SOC_DAPM_SUPPLY_S("MIC CFILT3", 2, WCD9310_MICB_CFILT_CTL(3), 7, 0,
++			      NULL, 0),
++	WCD9310_MICBIAS(1),
++	WCD9310_MICBIAS(2),
++	WCD9310_MICBIAS(3),
++	WCD9310_MICBIAS(4),
++
++	/* from the bus to the outputs */
++	SND_SOC_DAPM_AIF_IN("SLIM RX1", "AIF1 Playback", 0, SND_SOC_NOPM, 0, 0),
++	SND_SOC_DAPM_AIF_IN("SLIM RX2", "AIF1 Playback", 1, SND_SOC_NOPM, 0, 0),
++
++	SND_SOC_DAPM_MUX("RX1 MIX1 INP1", SND_SOC_NOPM, 0, 0, &rx1_inp1_mux),
++	SND_SOC_DAPM_MUX("RX1 MIX1 INP2", SND_SOC_NOPM, 0, 0, &rx1_inp2_mux),
++	SND_SOC_DAPM_MUX("RX2 MIX1 INP1", SND_SOC_NOPM, 0, 0, &rx2_inp1_mux),
++	SND_SOC_DAPM_MUX("RX2 MIX1 INP2", SND_SOC_NOPM, 0, 0, &rx2_inp2_mux),
++	SND_SOC_DAPM_MUX("RX3 MIX1 INP1", SND_SOC_NOPM, 0, 0, &rx3_inp1_mux),
++	SND_SOC_DAPM_MUX("RX3 MIX1 INP2", SND_SOC_NOPM, 0, 0, &rx3_inp2_mux),
++	SND_SOC_DAPM_MUX("RX4 MIX1 INP1", SND_SOC_NOPM, 0, 0, &rx4_inp1_mux),
++	SND_SOC_DAPM_MUX("RX4 MIX1 INP2", SND_SOC_NOPM, 0, 0, &rx4_inp2_mux),
++	SND_SOC_DAPM_MUX("RX5 MIX1 INP1", SND_SOC_NOPM, 0, 0, &rx5_inp1_mux),
++	SND_SOC_DAPM_MUX("RX5 MIX1 INP2", SND_SOC_NOPM, 0, 0, &rx5_inp2_mux),
++	SND_SOC_DAPM_MUX("RX6 MIX1 INP1", SND_SOC_NOPM, 0, 0, &rx6_inp1_mux),
++	SND_SOC_DAPM_MUX("RX6 MIX1 INP2", SND_SOC_NOPM, 0, 0, &rx6_inp2_mux),
++	SND_SOC_DAPM_MUX("RX7 MIX1 INP1", SND_SOC_NOPM, 0, 0, &rx7_inp1_mux),
++	SND_SOC_DAPM_MUX("RX7 MIX1 INP2", SND_SOC_NOPM, 0, 0, &rx7_inp2_mux),
++
++	SND_SOC_DAPM_MIXER("RX1 MIX1", SND_SOC_NOPM, 0, 0, NULL, 0),
++	SND_SOC_DAPM_MIXER("RX2 MIX1", SND_SOC_NOPM, 0, 0, NULL, 0),
++	SND_SOC_DAPM_MIXER("RX3 MIX1", SND_SOC_NOPM, 0, 0, NULL, 0),
++	WCD9310_INTERPOLATOR("RX1 MIX2", 1),
++	WCD9310_INTERPOLATOR("RX2 MIX2", 2),
++	WCD9310_INTERPOLATOR("RX3 MIX2", 3),
++	WCD9310_INTERPOLATOR("RX4 MIX1", 4),
++	WCD9310_INTERPOLATOR("RX5 MIX1", 5),
++	WCD9310_INTERPOLATOR("RX6 MIX1", 6),
++	WCD9310_INTERPOLATOR("RX7 MIX1", 7),
++
++	SND_SOC_DAPM_MUX_E("RX4 DSM MUX", WCD9310_CDC_CLK_RX_B1_CTL, 3, 0,
++			   &rx4_dsm_mux, wcd9310_interpolator_event,
++			   SND_SOC_DAPM_PRE_PMU),
++	SND_SOC_DAPM_MUX_E("RX6 DSM MUX", WCD9310_CDC_CLK_RX_B1_CTL, 5, 0,
++			   &rx6_dsm_mux, wcd9310_interpolator_event,
++			   SND_SOC_DAPM_PRE_PMU),
++
++	SND_SOC_DAPM_MIXER("RX1 CHAIN", WCD9310_CDC_RX_B6_CTL(1), 5, 0, NULL, 0),
++	SND_SOC_DAPM_MIXER("RX2 CHAIN", WCD9310_CDC_RX_B6_CTL(2), 5, 0, NULL, 0),
++
++	SND_SOC_DAPM_OUTPUT("EAR"),
++	SND_SOC_DAPM_PGA_E("EAR PA", SND_SOC_NOPM, 0, 0, NULL, 0,
++			   wcd9310_ear_pa_event,
++			   SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_PRE_PMD),
++	SND_SOC_DAPM_MIXER("DAC1", SND_SOC_NOPM, 0, 0, dac1_switch,
++			   ARRAY_SIZE(dac1_switch)),
++
++	SND_SOC_DAPM_OUTPUT("HEADPHONE"),
++	SND_SOC_DAPM_PGA_E("HPHL", WCD9310_RX_HPH_CNP_EN, 5, 0, NULL, 0,
++			   wcd9310_hph_pa_event, SND_SOC_DAPM_POST_PMD),
++	SND_SOC_DAPM_MIXER("HPHL DAC", WCD9310_RX_HPH_L_DAC_CTL, 7, 0,
++			   hphl_switch, ARRAY_SIZE(hphl_switch)),
++	SND_SOC_DAPM_PGA_E("HPHR", WCD9310_RX_HPH_CNP_EN, 4, 0, NULL, 0,
++			   wcd9310_hph_pa_event, SND_SOC_DAPM_POST_PMD),
++	SND_SOC_DAPM_DAC_E("HPHR DAC", NULL, WCD9310_RX_HPH_R_DAC_CTL, 7, 0,
++			   wcd9310_dac_event,
++			   SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
++
++	WCD9310_LINEOUT(1),
++	WCD9310_LINEOUT(2),
++	WCD9310_LINEOUT(3),
++	WCD9310_LINEOUT(4),
++	WCD9310_LINEOUT(5),
++
++	/* from the microphones to the bus */
++	SND_SOC_DAPM_INPUT("AMIC1"),
++	SND_SOC_DAPM_INPUT("AMIC2"),
++	SND_SOC_DAPM_INPUT("AMIC3"),
++	SND_SOC_DAPM_INPUT("AMIC4"),
++	SND_SOC_DAPM_INPUT("AMIC5"),
++	SND_SOC_DAPM_INPUT("AMIC6"),
++
++	WCD9310_ADC(1, 7),
++	WCD9310_ADC(2, 3),
++	WCD9310_ADC(3, 7),
++	WCD9310_ADC(4, 3),
++	WCD9310_ADC(5, 7),
++	WCD9310_ADC(6, 3),
++
++	WCD9310_DEC(1, WCD9310_CDC_CLK_TX_CLK_EN_B1_CTL, 0),
++	WCD9310_DEC(2, WCD9310_CDC_CLK_TX_CLK_EN_B1_CTL, 1),
++	WCD9310_DEC(3, WCD9310_CDC_CLK_TX_CLK_EN_B1_CTL, 2),
++	WCD9310_DEC(4, WCD9310_CDC_CLK_TX_CLK_EN_B1_CTL, 3),
++	WCD9310_DEC(5, WCD9310_CDC_CLK_TX_CLK_EN_B1_CTL, 4),
++	WCD9310_DEC(6, WCD9310_CDC_CLK_TX_CLK_EN_B1_CTL, 5),
++	WCD9310_DEC(7, WCD9310_CDC_CLK_TX_CLK_EN_B1_CTL, 6),
++	WCD9310_DEC(8, WCD9310_CDC_CLK_TX_CLK_EN_B1_CTL, 7),
++	WCD9310_DEC(9, WCD9310_CDC_CLK_TX_CLK_EN_B2_CTL, 0),
++	WCD9310_DEC(10, WCD9310_CDC_CLK_TX_CLK_EN_B2_CTL, 1),
++
++	SND_SOC_DAPM_MUX("SLIM TX7 MUX", SND_SOC_NOPM, 0, 0, &slim_tx7_mux),
++	SND_SOC_DAPM_MUX("SLIM TX8 MUX", SND_SOC_NOPM, 0, 0, &slim_tx8_mux),
++	SND_SOC_DAPM_AIF_OUT("SLIM TX7", "AIF1 Capture", 0, SND_SOC_NOPM, 0, 0),
++	SND_SOC_DAPM_AIF_OUT("SLIM TX8", "AIF1 Capture", 1, SND_SOC_NOPM, 0, 0),
++};
++
++#define WCD9310_RX_MIX_ROUTES(rx, inp)					\
++	{ "RX" #rx " MIX1 INP" #inp, "RX1", "SLIM RX1" },		\
++	{ "RX" #rx " MIX1 INP" #inp, "RX2", "SLIM RX2" },		\
++	{ "RX" #rx " MIX1", NULL, "RX" #rx " MIX1 INP" #inp }
++
++#define WCD9310_LINEOUT_ROUTES(n, source)				\
++	{ "LINEOUT" #n, NULL, "LINEOUT" #n " PA" },			\
++	{ "LINEOUT" #n " PA", NULL, "LINEOUT" #n " DAC" },		\
++	{ "LINEOUT" #n " DAC", NULL, "RX_BIAS" },			\
++	{ "LINEOUT" #n " DAC", NULL, source }
++
++#define WCD9310_SLIM_TX_ROUTES(n)					\
++	{ "SLIM TX" #n, NULL, "MCLK" },					\
++	{ "SLIM TX" #n, NULL, "SLIM TX" #n " MUX" },			\
++	{ "SLIM TX" #n " MUX", NULL, "CDC_CONN" },			\
++	{ "SLIM TX" #n " MUX", "RMIX1", "RX1 MIX1" },			\
++	{ "SLIM TX" #n " MUX", "RMIX2", "RX2 MIX1" },			\
++	{ "SLIM TX" #n " MUX", "RMIX3", "RX3 MIX1" },			\
++	{ "SLIM TX" #n " MUX", "RMIX4", "RX4 MIX1" },			\
++	{ "SLIM TX" #n " MUX", "RMIX5", "RX5 MIX1" },			\
++	{ "SLIM TX" #n " MUX", "RMIX6", "RX6 MIX1" },			\
++	{ "SLIM TX" #n " MUX", "RMIX7", "RX7 MIX1" },			\
++	{ "SLIM TX" #n " MUX", "DEC1", "DEC1 MUX" },			\
++	{ "SLIM TX" #n " MUX", "DEC2", "DEC2 MUX" },			\
++	{ "SLIM TX" #n " MUX", "DEC3", "DEC3 MUX" },			\
++	{ "SLIM TX" #n " MUX", "DEC4", "DEC4 MUX" },			\
++	{ "SLIM TX" #n " MUX", "DEC5", "DEC5 MUX" },			\
++	{ "SLIM TX" #n " MUX", "DEC6", "DEC6 MUX" },			\
++	{ "SLIM TX" #n " MUX", "DEC7", "DEC7 MUX" },			\
++	{ "SLIM TX" #n " MUX", "DEC8", "DEC8 MUX" },			\
++	{ "SLIM TX" #n " MUX", "DEC9", "DEC9 MUX" },			\
++	{ "SLIM TX" #n " MUX", "DEC10", "DEC10 MUX" }
++
++static const struct snd_soc_dapm_route wcd9310_routes[] = {
++	{ "CDC_CONN", NULL, "MCLK" },
++	{ "ADC_CLK", NULL, "MCLK" },
++	{ "RX_BIAS", NULL, "MCLK" },
++	{ "CP", NULL, "RX_BIAS" },
++	{ "LDO_H", NULL, "MCLK" },
++	{ "MIC CFILT1", NULL, "LDO_H" },
++	{ "MIC CFILT2", NULL, "LDO_H" },
++	{ "MIC CFILT3", NULL, "LDO_H" },
++	{ "MIC BIAS1", NULL, "MIC CFILT1" },
++	{ "MIC BIAS2", NULL, "MIC CFILT2" },
++	{ "MIC BIAS3", NULL, "MIC CFILT3" },
++	{ "MIC BIAS4", NULL, "MIC CFILT3" },
++
++	{ "SLIM RX1", NULL, "MCLK" },
++	{ "SLIM RX2", NULL, "MCLK" },
++
++	WCD9310_RX_MIX_ROUTES(1, 1),
++	WCD9310_RX_MIX_ROUTES(1, 2),
++	WCD9310_RX_MIX_ROUTES(2, 1),
++	WCD9310_RX_MIX_ROUTES(2, 2),
++	WCD9310_RX_MIX_ROUTES(3, 1),
++	WCD9310_RX_MIX_ROUTES(3, 2),
++	WCD9310_RX_MIX_ROUTES(4, 1),
++	WCD9310_RX_MIX_ROUTES(4, 2),
++	WCD9310_RX_MIX_ROUTES(5, 1),
++	WCD9310_RX_MIX_ROUTES(5, 2),
++	WCD9310_RX_MIX_ROUTES(6, 1),
++	WCD9310_RX_MIX_ROUTES(6, 2),
++	WCD9310_RX_MIX_ROUTES(7, 1),
++	WCD9310_RX_MIX_ROUTES(7, 2),
++
++	{ "RX1 MIX2", NULL, "RX1 MIX1" },
++	{ "RX2 MIX2", NULL, "RX2 MIX1" },
++	{ "RX3 MIX2", NULL, "RX3 MIX1" },
++	{ "RX1 CHAIN", NULL, "RX1 MIX2" },
++	{ "RX2 CHAIN", NULL, "RX2 MIX2" },
++	{ "RX4 DSM MUX", "CIC_OUT", "RX4 MIX1" },
++	{ "RX4 DSM MUX", "DSM_INV", "RX3 MIX2" },
++	{ "RX6 DSM MUX", "CIC_OUT", "RX6 MIX1" },
++	{ "RX6 DSM MUX", "DSM_INV", "RX5 MIX1" },
++
++	{ "EAR", NULL, "EAR PA" },
++	{ "EAR PA", NULL, "DAC1" },
++	{ "DAC1", NULL, "CP" },
++	{ "DAC1", "Switch", "RX1 CHAIN" },
++
++	{ "HEADPHONE", NULL, "HPHL" },
++	{ "HEADPHONE", NULL, "HPHR" },
++	{ "HPHL", NULL, "HPHL DAC" },
++	{ "HPHR", NULL, "HPHR DAC" },
++	{ "HPHL DAC", NULL, "CP" },
++	{ "HPHR DAC", NULL, "CP" },
++	{ "HPHL DAC", "Switch", "RX1 CHAIN" },
++	{ "HPHR DAC", NULL, "RX2 CHAIN" },
++
++	WCD9310_LINEOUT_ROUTES(1, "RX3 MIX2"),
++	WCD9310_LINEOUT_ROUTES(2, "RX5 MIX1"),
++	WCD9310_LINEOUT_ROUTES(3, "RX4 DSM MUX"),
++	WCD9310_LINEOUT_ROUTES(4, "RX6 DSM MUX"),
++	WCD9310_LINEOUT_ROUTES(5, "RX7 MIX1"),
++
++	{ "ADC1", NULL, "AMIC1" },
++	{ "ADC2", NULL, "AMIC2" },
++	{ "ADC3", NULL, "AMIC3" },
++	{ "ADC4", NULL, "AMIC4" },
++	{ "ADC5", NULL, "AMIC5" },
++	{ "ADC6", NULL, "AMIC6" },
++	{ "ADC1", NULL, "ADC_CLK" },
++	{ "ADC2", NULL, "ADC_CLK" },
++	{ "ADC3", NULL, "ADC_CLK" },
++	{ "ADC4", NULL, "ADC_CLK" },
++	{ "ADC5", NULL, "ADC_CLK" },
++	{ "ADC6", NULL, "ADC_CLK" },
++
++	{ "DEC1 MUX", "ADC6", "ADC6" },
++	{ "DEC2 MUX", "ADC5", "ADC5" },
++	{ "DEC3 MUX", "ADC4", "ADC4" },
++	{ "DEC4 MUX", "ADC3", "ADC3" },
++	{ "DEC5 MUX", "ADC2", "ADC2" },
++	{ "DEC6 MUX", "ADC1", "ADC1" },
++	{ "DEC7 MUX", "ADC1", "ADC1" },
++	{ "DEC7 MUX", "ADC6", "ADC6" },
++	{ "DEC8 MUX", "ADC2", "ADC2" },
++	{ "DEC8 MUX", "ADC5", "ADC5" },
++	{ "DEC9 MUX", "ADC2", "ADC2" },
++	{ "DEC9 MUX", "ADC3", "ADC3" },
++	{ "DEC10 MUX", "ADC1", "ADC1" },
++	{ "DEC10 MUX", "ADC4", "ADC4" },
++	{ "DEC1 MUX", NULL, "CDC_CONN" },
++	{ "DEC2 MUX", NULL, "CDC_CONN" },
++	{ "DEC3 MUX", NULL, "CDC_CONN" },
++	{ "DEC4 MUX", NULL, "CDC_CONN" },
++	{ "DEC5 MUX", NULL, "CDC_CONN" },
++	{ "DEC6 MUX", NULL, "CDC_CONN" },
++	{ "DEC7 MUX", NULL, "CDC_CONN" },
++	{ "DEC8 MUX", NULL, "CDC_CONN" },
++	{ "DEC9 MUX", NULL, "CDC_CONN" },
++	{ "DEC10 MUX", NULL, "CDC_CONN" },
++
++	WCD9310_SLIM_TX_ROUTES(7),
++	WCD9310_SLIM_TX_ROUTES(8),
++};
++
++static int wcd9310_ifd_write(struct wcd9310 *wcd, unsigned int reg, u8 val)
++{
++	return slim_writeb(wcd->ifd, WCD9310_REG_BASE + reg, val);
++}
++
++/* Tell each port of the stream which ports go with it, and turn it on */
++static int wcd9310_setup_port(struct wcd9310 *wcd, bool capture, u8 port,
++			      unsigned long port_mask)
++{
++	int ret;
++
++	if (capture) {
++		ret = wcd9310_ifd_write(wcd, WCD9310_IFD_TX_CHANNELS_0(port),
++					port_mask & 0xff);
++		if (!ret)
++			ret = wcd9310_ifd_write(wcd,
++						WCD9310_IFD_TX_CHANNELS_1(port),
++						port_mask >> 8);
++	} else {
++		ret = wcd9310_ifd_write(wcd, WCD9310_IFD_RX_CHANNELS(port),
++					port_mask >> WCD9310_FIRST_RX_PORT);
++	}
++	if (ret)
++		return ret;
++
++	return wcd9310_ifd_write(wcd, WCD9310_IFD_PORT_CFG(port),
++				 WCD9310_IFD_PORT_ENABLE);
++}
++
++static int wcd9310_hw_params(struct snd_pcm_substream *substream,
++			     struct snd_pcm_hw_params *params,
++			     struct snd_soc_dai *dai)
++{
++	struct wcd9310 *wcd = snd_soc_dai_get_drvdata(dai);
++	struct wcd9310_stream *s = &wcd->stream[substream->stream];
++	bool capture = substream->stream == SNDRV_PCM_STREAM_CAPTURE;
++	const u8 *port = capture ? wcd9310_tx_port : wcd9310_rx_port;
++	unsigned int i;
++	int ret;
++
++	s->cfg.rate = params_rate(params);
++	s->cfg.bps = params_width(params);
++	s->cfg.ch_count = params_channels(params);
++	s->cfg.chs = s->ch;
++	s->cfg.direction = substream->stream;
++	s->cfg.port_mask = 0;
++	for (i = 0; i < s->cfg.ch_count; i++) {
++		s->ch[i] = WCD9310_SLIM_CH(port[i]);
++		s->cfg.port_mask |= BIT(port[i]);
++	}
++
++	for (i = 0; i < s->cfg.ch_count; i++) {
++		ret = wcd9310_setup_port(wcd, capture, port[i], s->cfg.port_mask);
++		if (ret) {
++			dev_err(wcd->dev, "port %u: %d\n", port[i], ret);
++			return ret;
+ 		}
+-		id[i] = ret;
+ 	}
+ 
+-	ret = slim_readb(sdev, WCD9310_REG_OFFSET + WCD9310_A_CHIP_VERSION);
+-	if (ret < 0) {
+-		dev_err(dev, "reading chip version: %d\n", ret);
+-		return;
++	return 0;
++}
++
++static int wcd9310_trigger(struct snd_pcm_substream *substream, int cmd,
++			   struct snd_soc_dai *dai)
++{
++	struct wcd9310 *wcd = snd_soc_dai_get_drvdata(dai);
++	struct wcd9310_stream *s = &wcd->stream[substream->stream];
++	int ret;
++
++	switch (cmd) {
++	case SNDRV_PCM_TRIGGER_START:
++		ret = slim_stream_prepare(s->rt, &s->cfg);
++		if (!ret)
++			ret = slim_stream_enable(s->rt);
++		if (ret)
++			slim_stream_unprepare(s->rt);
++		return ret;
++	case SNDRV_PCM_TRIGGER_STOP:
++	case SNDRV_PCM_TRIGGER_SUSPEND:
++		slim_stream_disable(s->rt);
++		slim_stream_unprepare(s->rt);
++		return 0;
++	default:
++		return -EINVAL;
++	}
++}
++
++static int wcd9310_get_channel_map(const struct snd_soc_dai *dai,
++				   unsigned int *tx_num, unsigned int *tx_slot,
++				   unsigned int *rx_num, unsigned int *rx_slot)
++{
++	unsigned int i;
++
++	for (i = 0; i < WCD9310_AIF_CHANNELS; i++) {
++		tx_slot[i] = WCD9310_SLIM_CH(wcd9310_tx_port[i]);
++		rx_slot[i] = WCD9310_SLIM_CH(wcd9310_rx_port[i]);
+ 	}
++	*tx_num = WCD9310_AIF_CHANNELS;
++	*rx_num = WCD9310_AIF_CHANNELS;
+ 
+-	dev_info(dev, "chip id %02x %02x %02x %02x, version %d%s\n",
+-		 id[0], id[1], id[2], id[3], ret & 0x1f,
+-		 (id[0] == 2 && !id[1] && !id[2] && id[3] == 1) ?
+-		 ": WCD9310 tabla 2.x" : "");
++	return 0;
+ }
+ 
+-static int wcd9310_probe(struct slim_device *sdev)
++static const struct snd_soc_dai_ops wcd9310_dai_ops = {
++	.hw_params = wcd9310_hw_params,
++	.trigger = wcd9310_trigger,
++	.get_channel_map = wcd9310_get_channel_map,
++};
++
++static struct snd_soc_dai_driver wcd9310_dai = {
++	.name = "wcd9310-aif1",
++	.playback = {
++		.stream_name = "AIF1 Playback",
++		.channels_min = 1,
++		.channels_max = WCD9310_AIF_CHANNELS,
++		.rates = SNDRV_PCM_RATE_48000,
++		.formats = SNDRV_PCM_FMTBIT_S16_LE,
++	},
++	.capture = {
++		.stream_name = "AIF1 Capture",
++		.channels_min = 1,
++		.channels_max = WCD9310_AIF_CHANNELS,
++		.rates = SNDRV_PCM_RATE_48000,
++		.formats = SNDRV_PCM_FMTBIT_S16_LE,
++	},
++	.ops = &wcd9310_dai_ops,
++};
++
++#ifdef CONFIG_DEBUG_FS
++/*
++ * "reg value", both hexadecimal, to try a setting while a stream runs. From
++ * 0x1000 on, the registers of the interface device.
++ */
++static ssize_t wcd9310_debugfs_write(struct file *file, const char __user *ubuf,
++				     size_t count, loff_t *ppos)
+ {
+-	struct device *dev = &sdev->dev;
++	struct wcd9310 *wcd = file->private_data;
++	unsigned int reg, val;
++	char buf[32];
++	int ret;
++
++	if (*ppos || count >= sizeof(buf))
++		return -EINVAL;
++	if (copy_from_user(buf, ubuf, count))
++		return -EFAULT;
++	buf[count] = '\0';
++	if (sscanf(buf, "%x %x", &reg, &val) != 2 || val > 0xff)
++		return -EINVAL;
++
++	if (reg >= 0x1000 && reg <= 0x1000 + WCD9310_MAX_REGISTER)
++		ret = wcd9310_ifd_write(wcd, reg - 0x1000, val);
++	else if (reg <= WCD9310_MAX_REGISTER)
++		ret = regmap_write(wcd->regmap, reg, val);
++	else
++		ret = -EINVAL;
++
++	return ret ?: count;
++}
++
++static const struct file_operations wcd9310_debugfs_write_fops = {
++	.owner = THIS_MODULE,
++	.open = simple_open,
++	.write = wcd9310_debugfs_write,
++};
++
++/* Ports of the interface device that carry our streams */
++static int wcd9310_ports_show(struct seq_file *m, void *unused)
++{
++	static const struct {
++		u16 reg;
++		const char *name;
++	} regs[] = {
++		{ 0x030, "int en0" }, { 0x031, "int en1" }, { 0x032, "int en2" },
++		{ 0x034, "int status0" }, { 0x035, "int status1" },
++		{ 0x036, "int status2" },
++		{ WCD9310_IFD_PORT_CFG(6), "tx7 cfg" },
++		{ WCD9310_IFD_PORT_CFG(7), "tx8 cfg" },
++		{ WCD9310_IFD_PORT_CFG(10), "rx1 cfg" },
++		{ WCD9310_IFD_PORT_CFG(11), "rx2 cfg" },
++		{ 0x060 + 6, "tx7 int source" }, { 0x060 + 7, "tx8 int source" },
++		{ 0x060 + 10, "rx1 int source" }, { 0x060 + 11, "rx2 int source" },
++	};
++	struct wcd9310 *wcd = m->private;
++	int i, ret;
++
++	for (i = 0; i < ARRAY_SIZE(regs); i++) {
++		ret = slim_readb(wcd->ifd, WCD9310_REG_BASE + regs[i].reg);
++		if (ret < 0)
++			seq_printf(m, "%03x %s: error %d\n", regs[i].reg,
++				   regs[i].name, ret);
++		else
++			seq_printf(m, "%03x %s: %02x\n", regs[i].reg,
++				   regs[i].name, ret);
++	}
++
++	return 0;
++}
++DEFINE_SHOW_ATTRIBUTE(wcd9310_ports);
++
++static void wcd9310_debugfs_init(struct snd_soc_component *component)
++{
++	struct wcd9310 *wcd = snd_soc_component_get_drvdata(component);
++
++	debugfs_create_file("reg_write", 0200, component->debugfs_root, wcd,
++			    &wcd9310_debugfs_write_fops);
++	debugfs_create_file("ports", 0400, component->debugfs_root, wcd,
++			    &wcd9310_ports_fops);
++}
++#else
++static inline void wcd9310_debugfs_init(struct snd_soc_component *component)
++{
++}
++#endif
++
++static int wcd9310_component_probe(struct snd_soc_component *component)
++{
++	struct wcd9310 *wcd = snd_soc_component_get_drvdata(component);
++
++	snd_soc_component_init_regmap(component, wcd->regmap);
++	wcd9310_debugfs_init(component);
++
++	return 0;
++}
++
++static void wcd9310_component_remove(struct snd_soc_component *component)
++{
++	struct wcd9310 *wcd = snd_soc_component_get_drvdata(component);
++	unsigned int i;
++
++	for (i = 0; i < WCD9310_NUM_DEC; i++)
++		cancel_delayed_work_sync(&wcd->dec[i].hpf_work);
++}
++
++static const struct snd_soc_component_driver wcd9310_component = {
++	.name			= "wcd9310",
++	.probe			= wcd9310_component_probe,
++	.remove			= wcd9310_component_remove,
++	.controls		= wcd9310_controls,
++	.num_controls		= ARRAY_SIZE(wcd9310_controls),
++	.dapm_widgets		= wcd9310_widgets,
++	.num_dapm_widgets	= ARRAY_SIZE(wcd9310_widgets),
++	.dapm_routes		= wcd9310_routes,
++	.num_dapm_routes	= ARRAY_SIZE(wcd9310_routes),
++	.endianness		= 1,
++};
++
++static void wcd9310_bring_down(void *data)
++{
++	struct wcd9310 *wcd = data;
++
++	regmap_write(wcd->regmap, WCD9310_LEAKAGE_CTL, 0x7);
++	regmap_write(wcd->regmap, WCD9310_LEAKAGE_CTL, 0x6);
++	regmap_write(wcd->regmap, WCD9310_LEAKAGE_CTL, 0xe);
++	regmap_write(wcd->regmap, WCD9310_LEAKAGE_CTL, 0x8);
++}
++
++/* Digital part out of reset, then the registers */
++static int wcd9310_bring_up(struct wcd9310 *wcd)
++{
++	unsigned int i;
++	int ret;
++
++	regmap_write(wcd->regmap, WCD9310_LEAKAGE_CTL, 0x4);
++	regmap_write(wcd->regmap, WCD9310_CDC_CTL, 0);
++	usleep_range(5000, 5500);
++	regmap_write(wcd->regmap, WCD9310_CDC_CTL, 3);
++	regmap_write(wcd->regmap, WCD9310_LEAKAGE_CTL, 3);
++
++	ret = devm_add_action_or_reset(wcd->dev, wcd9310_bring_down, wcd);
++	if (ret)
++		return ret;
++
++	ret = regmap_multi_reg_write(wcd->regmap, wcd9310_defaults,
++				     ARRAY_SIZE(wcd9310_defaults));
++	if (ret)
++		return ret;
++
++	for (i = 0; i < ARRAY_SIZE(wcd9310_init); i++) {
++		ret = regmap_update_bits(wcd->regmap, wcd9310_init[i].reg,
++					 wcd9310_init[i].mask,
++					 wcd9310_init[i].val);
++		if (ret)
++			return ret;
++	}
++
++	/* transmit paths: 48 kHz, high pass filter on, clock for digital microphones */
++	for (i = 1; i <= WCD9310_NUM_DEC; i++) {
++		ret = regmap_update_bits(wcd->regmap, WCD9310_CDC_TX_CLK_FS_CTL(i),
++					 0x07, 0x03);
++		if (!ret)
++			ret = regmap_update_bits(wcd->regmap,
++						 WCD9310_CDC_TX_MUX_CTL(i),
++						 WCD9310_TX_MUX_HPF_BYPASS, 0);
++		if (!ret)
++			ret = regmap_update_bits(wcd->regmap,
++						 WCD9310_CDC_TX_DMIC_CTL(i),
++						 0x01, 0x01);
++		if (ret)
++			return ret;
++	}
++
++	return 0;
++}
++
++static int wcd9310_identify(struct wcd9310 *wcd)
++{
++	unsigned int id[4], version;
++	int i, ret;
++
++	for (i = 0; i < ARRAY_SIZE(id); i++) {
++		ret = regmap_read(wcd->regmap, WCD9310_CHIP_ID_BYTE(i), &id[i]);
++		if (ret)
++			return dev_err_probe(wcd->dev, ret, "chip id\n");
++	}
++	ret = regmap_read(wcd->regmap, WCD9310_CHIP_VERSION, &version);
++	if (ret)
++		return dev_err_probe(wcd->dev, ret, "chip version\n");
++
++	version &= WCD9310_CHIP_VERSION_MASK;
++	if (id[0] != 2 || id[1] || id[2] || id[3] != 1 || version < 2)
++		return dev_err_probe(wcd->dev, -ENODEV,
++				     "unknown chip %02x %02x %02x %02x, version %u\n",
++				     id[0], id[1], id[2], id[3], version);
++
++	dev_info(wcd->dev, "WCD9310, version %u\n", version);
++
++	return 0;
++}
++
++/* Both devices have announced themselves and got an address */
++static int wcd9310_present(struct wcd9310 *wcd)
++{
++	return slim_get_logical_addr(wcd->slim) ?:
++	       slim_get_logical_addr(wcd->ifd);
++}
++
++static void wcd9310_put_ifd(void *data)
++{
++	struct slim_device *ifd = data;
++
++	put_device(&ifd->dev);
++}
++
++static void wcd9310_free_stream(void *data)
++{
++	slim_stream_free(data);
++}
++
++static int wcd9310_probe(struct slim_device *slim)
++{
++	static const char * const stream_name[] = {
++		[SNDRV_PCM_STREAM_PLAYBACK] = "WCD9310 playback",
++		[SNDRV_PCM_STREAM_CAPTURE] = "WCD9310 capture",
++	};
++	struct device *dev = &slim->dev;
++	struct device_node *np __free(device_node) =
++		of_parse_phandle(dev->of_node, "slim-ifc-dev", 0);
+ 	struct gpio_desc *reset;
++	struct wcd9310 *wcd;
++	int i, ret;
+ 
+-	if (sdev->e_addr.dev_index != WCD9310_SLIM_GEN)
+-		return 0;
++	if (!np)
++		return dev_err_probe(dev, -EINVAL, "no slim-ifc-dev\n");
++
++	wcd = devm_kzalloc(dev, sizeof(*wcd), GFP_KERNEL);
++	if (!wcd)
++		return -ENOMEM;
++
++	wcd->dev = dev;
++	wcd->slim = slim;
++	dev_set_drvdata(dev, wcd);
++
++	wcd->mclk = devm_clk_get(dev, "mclk");
++	if (IS_ERR(wcd->mclk))
++		return dev_err_probe(dev, PTR_ERR(wcd->mclk), "mclk\n");
++	ret = clk_set_rate(wcd->mclk, WCD9310_MCLK_RATE);
++	if (ret)
++		return dev_err_probe(dev, ret, "mclk rate\n");
+ 
+ 	reset = devm_gpiod_get_optional(dev, "reset", GPIOD_ASIS);
+ 	if (IS_ERR(reset))
+ 		return dev_err_probe(dev, PTR_ERR(reset), "reset gpio\n");
+ 
+-	if (reset && !wcd9310_reset_done && !sdev->is_laddr_valid) {
+-		/* Same timing as the vendor driver: 20 ms in reset, 20 ms after */
++	wcd->ifd = of_slim_get_device(slim->ctrl, np);
++	if (!wcd->ifd)
++		return -EPROBE_DEFER;
++	ret = devm_add_action_or_reset(dev, wcd9310_put_ifd, wcd->ifd);
++	if (ret)
++		return ret;
++
++	/* A codec that is on the bus already must keep its address: no reset */
++	if (reset && !slim->is_laddr_valid) {
+ 		gpiod_direction_output(reset, 1);
+ 		msleep(20);
+ 		gpiod_set_value_cansleep(reset, 0);
+ 		msleep(20);
+-		wcd9310_reset_done = true;
+-		dev_info(dev, "out of reset, waiting for the codec on the bus\n");
+ 	}
+ 
+ 	/*
+-	 * The core calls device_status() only on a change. A codec that announced
+-	 * itself while no driver was bound is up already: no call will come.
++	 * It announces itself when it finds the bus running. That may take the
++	 * controller, which has created us and may still be starting up: we are
++	 * probed asynchronously, and wait for it here.
+ 	 */
+-	if (sdev->status == SLIM_DEVICE_STATUS_UP)
+-		wcd9310_identify(sdev);
++	if (read_poll_timeout(wcd9310_present, ret, !ret, 5000, USEC_PER_SEC,
++			      false, wcd))
++		return dev_err_probe(dev, -EPROBE_DEFER, "not on the bus\n");
+ 
+-	return 0;
+-}
++	wcd->regmap = devm_regmap_init_slimbus(slim, &wcd9310_regmap_config);
++	if (IS_ERR(wcd->regmap))
++		return dev_err_probe(dev, PTR_ERR(wcd->regmap), "register map\n");
+ 
+-static int wcd9310_status(struct slim_device *sdev,
+-			  enum slim_device_status status)
+-{
+-	dev_info(&sdev->dev, "device %u %s, logical address 0x%02x\n",
+-		 sdev->e_addr.dev_index,
+-		 status == SLIM_DEVICE_STATUS_UP ? "up" : "down", sdev->laddr);
++	ret = wcd9310_identify(wcd);
++	if (ret)
++		return ret;
+ 
+-	if (status == SLIM_DEVICE_STATUS_UP &&
+-	    sdev->e_addr.dev_index == WCD9310_SLIM_GEN)
+-		wcd9310_identify(sdev);
++	ret = wcd9310_bring_up(wcd);
++	if (ret)
++		return dev_err_probe(dev, ret, "registers\n");
+ 
+-	return 0;
++	for (i = 0; i < WCD9310_NUM_DEC; i++) {
++		wcd->dec[i].regmap = wcd->regmap;
++		wcd->dec[i].mux_ctl = WCD9310_CDC_TX_MUX_CTL(i + 1);
++		INIT_DELAYED_WORK(&wcd->dec[i].hpf_work, wcd9310_hpf_work);
++	}
++
++	for (i = 0; i < ARRAY_SIZE(wcd->stream); i++) {
++		struct slim_stream_runtime *rt;
++
++		rt = slim_stream_allocate(slim, stream_name[i]);
++		if (IS_ERR(rt))
++			return PTR_ERR(rt);
++		ret = devm_add_action_or_reset(dev, wcd9310_free_stream, rt);
++		if (ret)
++			return ret;
++		wcd->stream[i].rt = rt;
++	}
++
++	return devm_snd_soc_register_component(dev, &wcd9310_component,
++					       &wcd9310_dai, 1);
+ }
+ 
+ static const struct slim_device_id wcd9310_slim_id[] = {
+ 	{ WCD9310_SLIM_MANF_ID, WCD9310_SLIM_PROD_CODE, WCD9310_SLIM_GEN, 0 },
+-	{ WCD9310_SLIM_MANF_ID, WCD9310_SLIM_PROD_CODE, WCD9310_SLIM_IFD, 0 },
+-	{ WCD9310_SLIM_MANF_ID, WCD9310_SLIM_PROD_CODE_MAKO, WCD9310_SLIM_GEN, 0 },
+-	{ WCD9310_SLIM_MANF_ID, WCD9310_SLIM_PROD_CODE_MAKO, WCD9310_SLIM_IFD, 0 },
+ 	{ }
+ };
+ MODULE_DEVICE_TABLE(slim, wcd9310_slim_id);
+@@ -115,12 +1434,12 @@ MODULE_DEVICE_TABLE(slim, wcd9310_slim_id);
+ static struct slim_driver wcd9310_slim_driver = {
+ 	.driver = {
+ 		.name = "wcd9310-slim",
++		.probe_type = PROBE_PREFER_ASYNCHRONOUS,
+ 	},
+ 	.probe = wcd9310_probe,
+-	.device_status = wcd9310_status,
+ 	.id_table = wcd9310_slim_id,
+ };
+ module_slim_driver(wcd9310_slim_driver);
+ 
+-MODULE_DESCRIPTION("Qualcomm WCD9310 codec: SLIMbus probe");
++MODULE_DESCRIPTION("Qualcomm WCD9310 audio codec");
+ MODULE_LICENSE("GPL");
+diff --git a/sound/soc/codecs/wcd9310.h b/sound/soc/codecs/wcd9310.h
+new file mode 100644
+index 000000000..366490832
+--- /dev/null
++++ b/sound/soc/codecs/wcd9310.h
+@@ -0,0 +1,117 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/*
++ * Registers of the Qualcomm WCD9310 audio codec, version 2.x
++ *
++ * Channels, converters and mixers are numbered from 1, as in their names.
++ */
++
++#ifndef __WCD9310_H__
++#define __WCD9310_H__
++
++#define WCD9310_CHIP_ID_BYTE(i)			(0x004 + (i))
++#define WCD9310_CHIP_VERSION			0x008
++#define  WCD9310_CHIP_VERSION_MASK		0x1f
++#define WCD9310_QFUSE_CTL			0x048
++#define WCD9310_CDC_CTL				0x080
++#define WCD9310_LEAKAGE_CTL			0x088
++
++#define WCD9310_BIAS_REF_CTL			0x100
++#define WCD9310_BIAS_CENTRAL_BG_CTL		0x101
++#define WCD9310_CLK_BUFF_EN1			0x108
++#define WCD9310_CLK_BUFF_EN2			0x109
++
++/* Microphone bias. The fourth moved in version 2 */
++#define WCD9310_LDO_H_MODE_1			0x110
++#define WCD9310_MICB_CFILT_CTL(n)		(0x128 + 6 * ((n) - 1))
++#define WCD9310_MICB_CFILT_VAL(n)		(0x129 + 6 * ((n) - 1))
++#define WCD9310_MICB_CTL(n)			(0x12b + 6 * ((n) - 1))
++#define WCD9310_MICB_INT_RBIAS(n)		(0x12c + 6 * ((n) - 1))
++#define WCD9310_MICB_2_MBHC			0x133
++
++/* Transmit converters, in pairs: 1 and 2, 3 and 4, 5 and 6 */
++#define WCD9310_TX_EN(n)			(0x153 + 10 * (((n) - 1) / 2))
++#define WCD9310_TX_TEST_CTL_OF_EN(en)		((en) + 5)
++
++/* Charge pump, headphones, earpiece, line outputs */
++#define WCD9310_CP_EN				0x192
++#define WCD9310_CP_STATIC			0x194
++#define WCD9310_RX_COM_OCP_COUNT		0x1a0
++#define WCD9310_RX_COM_BIAS			0x1a2
++#define WCD9310_RX_HPH_BIAS_PA			0x1a6
++#define WCD9310_RX_HPH_BIAS_LDO			0x1a7
++#define WCD9310_RX_HPH_OCP_CTL			0x1aa
++#define WCD9310_RX_HPH_CNP_EN			0x1ab
++#define WCD9310_RX_HPH_L_GAIN			0x1ae
++#define WCD9310_RX_HPH_L_DAC_CTL		0x1b1
++#define WCD9310_RX_HPH_L_STATUS			0x1b3
++#define WCD9310_RX_HPH_R_GAIN			0x1b4
++#define WCD9310_RX_HPH_R_DAC_CTL		0x1b7
++#define WCD9310_RX_HPH_R_STATUS			0x1b9
++#define WCD9310_RX_EAR_BIAS_PA			0x1ba
++#define WCD9310_RX_EAR_EN			0x1bc
++#define WCD9310_RX_EAR_GAIN			0x1bd
++#define WCD9310_RX_EAR_VCM			0x1c1
++#define WCD9310_RX_LINE_CNP_EN			0x1ca
++#define WCD9310_RX_LINE_GAIN(n)			(0x1cd + 4 * ((n) - 1))
++#define WCD9310_RX_LINE_DAC_CTL(n)		(0x1cf + 4 * ((n) - 1))
++
++/* Digital part: decimators */
++#define WCD9310_CDC_ANC1_FILT1_B1_CTL		0x202
++#define WCD9310_CDC_ANC1_FILT2_B3_CTL		0x208
++#define WCD9310_CDC_TX_GAIN(n)			(0x221 + 8 * ((n) - 1))
++#define WCD9310_CDC_TX_VOL_CFG(n)		(0x222 + 8 * ((n) - 1))
++#define  WCD9310_TX_VOL_MUTE			0x01
++#define WCD9310_CDC_TX_MUX_CTL(n)		(0x223 + 8 * ((n) - 1))
++#define  WCD9310_TX_MUX_DMIC			0x01
++#define  WCD9310_TX_MUX_HPF_BYPASS		0x08
++#define  WCD9310_TX_MUX_HPF_CUTOFF		0x30
++#define  WCD9310_TX_MUX_HPF_150HZ		0x10
++#define WCD9310_CDC_TX_CLK_FS_CTL(n)		(0x224 + 8 * ((n) - 1))
++#define WCD9310_CDC_TX_DMIC_CTL(n)		(0x225 + 8 * ((n) - 1))
++#define WCD9310_CDC_ANC2_FILT1_B1_CTL		0x282
++#define WCD9310_CDC_ANC2_FILT2_B3_CTL		0x288
++
++/* Interpolators */
++#define WCD9310_CDC_RX_B5_CTL(n)		(0x2b4 + 8 * ((n) - 1))
++#define WCD9310_CDC_RX_B6_CTL(n)		(0x2b5 + 8 * ((n) - 1))
++#define WCD9310_CDC_RX_VOL_B2_CTL(n)		(0x2b7 + 8 * ((n) - 1))
++
++/* Clocks and resets */
++#define WCD9310_CDC_CLK_RX_RESET_CTL		0x301
++#define WCD9310_CDC_CLK_TX_RESET_B1_CTL		0x302
++#define WCD9310_CDC_CLK_TX_RESET_B2_CTL		0x303
++#define WCD9310_CDC_CLK_DMIC_CTL		0x304
++#define WCD9310_CDC_CLK_OTHR_RESET_CTL		0x307
++#define WCD9310_CDC_CLK_TX_CLK_EN_B1_CTL	0x308
++#define WCD9310_CDC_CLK_TX_CLK_EN_B2_CTL	0x309
++#define WCD9310_CDC_CLK_OTHR_CTL		0x30a
++#define WCD9310_CDC_CLK_RX_B1_CTL		0x30d
++#define WCD9310_CDC_CLK_MCLK_CTL		0x30f
++#define WCD9310_CDC_CLSG_FREQ_THRESH_B3_CTL	0x322
++#define WCD9310_CDC_CLSG_CTL			0x327
++#define WCD9310_CDC_IIR1_COEF_B1_CTL		0x34a
++#define WCD9310_CDC_IIR2_COEF_B5_CTL		0x35e
++#define WCD9310_CDC_COMP1_SHUT_DOWN_STATUS	0x376
++#define WCD9310_CDC_COMP2_SHUT_DOWN_STATUS	0x37e
++
++/* Connections */
++#define WCD9310_CDC_CONN_RX1_B1_CTL		0x380
++#define WCD9310_CDC_CONN_RX2_B1_CTL		0x383
++#define WCD9310_CDC_CONN_RX3_B1_CTL		0x386
++#define WCD9310_CDC_CONN_RX4_B1_CTL		0x389
++#define WCD9310_CDC_CONN_RX5_B1_CTL		0x38b
++#define WCD9310_CDC_CONN_RX6_B1_CTL		0x38d
++#define WCD9310_CDC_CONN_RX7_B1_CTL		0x38f
++#define WCD9310_CDC_CONN_TX_B1_CTL		0x393
++#define WCD9310_CDC_CONN_TX_B2_CTL		0x394
++#define WCD9310_CDC_CONN_TX_B3_CTL		0x395
++#define WCD9310_CDC_CONN_TX_B4_CTL		0x396
++#define WCD9310_CDC_CONN_TX_SB_CTL(n)		(0x3a3 + (n) - 1)
++#define WCD9310_CDC_CONN_RX_SB_B1_CTL		0x3ae
++#define WCD9310_CDC_CONN_RX_SB_B2_CTL		0x3af
++#define WCD9310_CDC_CONN_CLSG_CTL		0x3b0
++#define WCD9310_CDC_MBHC_EN_CTL			0x3c0
++
++#define WCD9310_MAX_REGISTER			0x3ff
++
++#endif /* __WCD9310_H__ */
+-- 
+2.56.1
+

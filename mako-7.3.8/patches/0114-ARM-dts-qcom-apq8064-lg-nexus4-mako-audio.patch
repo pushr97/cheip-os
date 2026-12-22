@@ -1,0 +1,162 @@
+From b58099331b6c86fcf67ad51f9778020f8bc485f5 Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Tue, 22 Dec 2026 13:52:37 +0100
+Subject: [PATCH] ARM: dts: qcom: apq8064-lg-nexus4-mako: audio
+
+The BAM of the SLIMbus manager, the clock of the codec, the loudspeaker
+amplifier and the sound card.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ .../dts/qcom/qcom-apq8064-lg-nexus4-mako.dts  | 76 ++++++++++++++++++-
+ arch/arm/boot/dts/qcom/qcom-apq8064.dtsi      | 11 +++
+ 2 files changed, 85 insertions(+), 2 deletions(-)
+
+diff --git a/arch/arm/boot/dts/qcom/qcom-apq8064-lg-nexus4-mako.dts b/arch/arm/boot/dts/qcom/qcom-apq8064-lg-nexus4-mako.dts
+index a055fe3bb..66f8d4a1c 100644
+--- a/arch/arm/boot/dts/qcom/qcom-apq8064-lg-nexus4-mako.dts
++++ b/arch/arm/boot/dts/qcom/qcom-apq8064-lg-nexus4-mako.dts
+@@ -47,6 +47,45 @@ vibrator {
+ 		pinctrl-names = "default";
+ 	};
+ 
++	/*
++	 * Audio: the codec is on SLIMbus. Its line output 1 drives the
++	 * loudspeaker through an amplifier. Microphone 1 is the main one, at the
++	 * bottom; 3 the one at the top; 2 the headset's.
++	 */
++	sound {
++		compatible = "qcom,apq8064-sndcard";
++		model = "Nexus-4";
++		aux-devs = <&speaker_amp>;
++		widgets = "Speaker", "Speaker",
++			  "Speaker", "Earpiece",
++			  "Headphone", "Headphones",
++			  "Microphone", "Handset Mic",
++			  "Microphone", "Back Mic",
++			  "Microphone", "Headset Mic";
++		audio-routing = "Speaker Amp IN", "LINEOUT1",
++				"Speaker", "Speaker Amp OUT",
++				"Earpiece", "EAR",
++				"Headphones", "HEADPHONE",
++				"AMIC1", "Handset Mic",
++				"AMIC1", "MIC BIAS1",
++				"AMIC2", "Headset Mic",
++				"AMIC3", "Back Mic",
++				"AMIC3", "MIC BIAS3";
++		pin-switches = "Speaker", "Earpiece", "Headphones";
++
++		slimbus-dai-link {
++			link-name = "SLIMbus";
++
++			cpu {
++				sound-dai = <&slim_pcm 0>;
++			};
++
++			codec {
++				sound-dai = <&wcd9310>;
++			};
++		};
++	};
++
+ 	aliases {
+ 		serial0 = &gsbi7_serial;
+ 		serial1 = &gsbi6_serial;
+@@ -132,6 +171,15 @@ backlight: backlight@38 {
+ 		reg = <0x38>;
+ 		enable-gpios = <&pm8921_gpio 24 GPIO_ACTIVE_HIGH>;
+ 	};
++
++	speaker_amp: audio-amplifier@58 {
++		compatible = "ti,tpa2028d1";
++		reg = <0x58>;
++		enable-gpios = <&pm8921_gpio 19 GPIO_ACTIVE_HIGH>;
++		pinctrl-0 = <&speaker_amp_default>;
++		pinctrl-names = "default";
++		sound-name-prefix = "Speaker Amp";
++	};
+ };
+ 
+ &gsbi4 {
+@@ -582,6 +630,14 @@ touchscreen@20 {
+ };
+ 
+ &tlmm_pinmux {
++	/* 12.288 MHz master clock of the audio codec */
++	codec_mclk_default: codec-mclk-state {
++		pins = "gpio39";
++		function = "codec_spkr_i2s";
++		drive-strength = <8>;
++		bias-disable;
++	};
++
+ 	/* the vibrator's PWM: general purpose clock 0, 2 mA, as the vendor gpiomux */
+ 	vibrator_pwm_default: vibrator-pwm-state {
+ 		pins = "gpio3";
+@@ -601,6 +657,15 @@ haptic_en_default: haptic-en-state {
+ 		bias-disable;
+ 	};
+ 
++	/* enable of the loudspeaker amplifier */
++	speaker_amp_default: speaker-amp-state {
++		pins = "gpio19";
++		function = "normal";
++		power-source = <PM8921_GPIO_S4>;
++		qcom,drive-strength = <PMIC_GPIO_STRENGTH_MED>;
++		bias-disable;
++	};
++
+ 	/* WCD_RESET_N of the audio codec, on the 1.8 V (S4) rail like the codec */
+ 	wcd9310_reset_default: wcd9310-reset-state {
+ 		pins = "gpio34";
+@@ -626,16 +691,23 @@ wcd9310_ifd: ifd@0,0 {
+ 		reg = <0 0>;
+ 	};
+ 
+-	audio-codec@1,0 {
++	wcd9310: audio-codec@1,0 {
+ 		compatible = "slim217,60";
+ 		reg = <1 0>;
++		clocks = <&lcc CODEC_I2S_SPKR_OSR_CLK>;
++		clock-names = "mclk";
+ 		reset-gpios = <&pm8921_gpio 34 GPIO_ACTIVE_LOW>;
+-		pinctrl-0 = <&wcd9310_reset_default>;
++		pinctrl-0 = <&wcd9310_reset_default>, <&codec_mclk_default>;
+ 		pinctrl-names = "default";
+ 		slim-ifc-dev = <&wcd9310_ifd>;
++		#sound-dai-cells = <0>;
+ 	};
+ };
+ 
++&slim_pcm {
++	status = "okay";
++};
++
+ &pm8921_charger {
+ 	monitored-battery = <&battery_cell>;
+ 	/* the notification LED is powered from the 5 V source, as in Android */
+diff --git a/arch/arm/boot/dts/qcom/qcom-apq8064.dtsi b/arch/arm/boot/dts/qcom/qcom-apq8064.dtsi
+index ed6533c72..c108ca363 100644
+--- a/arch/arm/boot/dts/qcom/qcom-apq8064.dtsi
++++ b/arch/arm/boot/dts/qcom/qcom-apq8064.dtsi
+@@ -785,6 +785,17 @@ slim: slim@28080000 {
+ 			status = "disabled";
+ 		};
+ 
++		/* The BAM wired to the data ports of the SLIMbus manager */
++		slim_pcm: audio-dma@28084000 {
++			compatible = "qcom,apq8064-slim-pcm";
++			reg = <0x28084000 0x2000>;
++			interrupts = <GIC_SPI 34 IRQ_TYPE_LEVEL_HIGH>;
++			clocks = <&lcc SPS_SLIMBUS_CLK>;
++			qcom,slimbus = <&slim>;
++			#sound-dai-cells = <1>;
++			status = "disabled";
++		};
++
+ 		mmcc: clock-controller@4000000 {
+ 			compatible = "qcom,mmcc-apq8064";
+ 			reg = <0x4000000 0x1000>;
+-- 
+2.56.1
+
