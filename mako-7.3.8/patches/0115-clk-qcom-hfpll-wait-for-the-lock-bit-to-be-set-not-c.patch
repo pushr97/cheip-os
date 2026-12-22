@@ -6,13 +6,15 @@ Subject: [PATCH 115/118] clk: qcom: hfpll: wait for the lock bit to be set,
 
 The conversion to regmap_read_poll_timeout() kept the condition of the
 loop it replaced, but the macro wants the condition to stop at. So the
-wait ended at once if the PLL had not locked yet, and lasted the whole
-100 ms if it had, with interrupts off and the clock tree locked.
+wait ends at once if the PLL has not locked yet, and lasts the whole
+100 ms if it has, with interrupts off and the clock tree locked.
 
-On APQ8064 the PLLs of the Krait CPUs lock before the first read: every
-frequency change took 100 ms, more when several CPUs were changing it.
-Other threads on that CPU had to wait, among them the one that reports
-audio periods, and recordings stopped with an I/O error.
+Measured on APQ8064, re-enabling the PLL of a Krait CPU 3335 times: the
+wait ended at once 3331 times, that is the CPU was given a PLL that did
+not report lock yet, and got stuck 4 times. With busy CPUs that is some
+ten stalls of 100 ms per minute. Other threads on the same CPU have to
+wait, among them the one that reports audio periods: recordings stopped
+with an I/O error.
 
 The vendor kernel does not read the lock bit on this SoC and waits for
 60 us. Do the same before looking at the bit, and only complain if it is

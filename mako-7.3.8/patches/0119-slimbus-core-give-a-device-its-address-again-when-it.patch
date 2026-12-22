@@ -1,0 +1,46 @@
+From 7e74c88269c80f7b050676803c25f4a9b88801d8 Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Tue, 22 Dec 2026 15:02:02 +0100
+Subject: [PATCH] slimbus: core: give a device its address again when it
+ reappears
+
+A device reports present when it has no logical address. If the core had
+already given it one, the report was taken as a duplicate and nothing
+was sent back, so a device that had lost its address, because the chip
+was reset, was never reachable again.
+
+It happens on the Nexus 4: when the codec misses the first enumeration
+its driver resets the chip, and the other device of the same chip, the
+one with the port registers, had its address already. From then on every
+message to it was refused.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/slimbus/core.c | 9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+diff --git a/drivers/slimbus/core.c b/drivers/slimbus/core.c
+index ee6318e24..585d683b0 100644
+--- a/drivers/slimbus/core.c
++++ b/drivers/slimbus/core.c
+@@ -500,8 +500,17 @@ int slim_device_report_present(struct slim_controller *ctrl,
+ 	}
+ 
+ 	if (sbdev->is_laddr_valid) {
++		/*
++		 * A device announces itself when it has no address: it has
++		 * lost the one we gave it, in a reset for instance. Repeat it.
++		 */
+ 		*laddr = sbdev->laddr;
+ 		ret = 0;
++		if (ctrl->set_laddr) {
++			mutex_lock(&ctrl->lock);
++			ret = ctrl->set_laddr(ctrl, e_addr, *laddr);
++			mutex_unlock(&ctrl->lock);
++		}
+ 	} else {
+ 		ret = slim_device_alloc_laddr(sbdev, true);
+ 	}
+-- 
+2.56.1
+
