@@ -1,0 +1,143 @@
+From 2834082483ae9cd365c33aadd88cfce55382a8b0 Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Tue, 22 Dec 2026 16:24:03 +0100
+Subject: [PATCH 120/121] ASoC: codecs: wcd9310: keep reading the bus during
+ playback
+
+A playback port of the codec stops for good if no interpolator takes its
+samples, or MCLK is off, while the channel is open. On a Nexus 4 the
+sound came back 2 times out of 12 after an instant with no output, and
+clearing the errors of the port, turning it off and on again or
+resetting the interpolator did not help. The two ports of a stereo
+stream also stop together: with an output on the left channel only,
+there was no sound at all.
+
+Let the seventh interpolator read all the channels of the stream for as
+long as it runs. With that, the sound came back 36 times out of 36. It
+costs the fifth line output, that nothing uses here.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ sound/soc/codecs/wcd9310.c | 29 +++++++++++++++++++----------
+ sound/soc/codecs/wcd9310.h |  1 +
+ 2 files changed, 20 insertions(+), 10 deletions(-)
+
+diff --git a/sound/soc/codecs/wcd9310.c b/sound/soc/codecs/wcd9310.c
+index 23240edf5..44e9a8393 100644
+--- a/sound/soc/codecs/wcd9310.c
++++ b/sound/soc/codecs/wcd9310.c
+@@ -566,7 +566,6 @@ static const struct snd_kcontrol_new wcd9310_controls[] = {
+ 	SOC_SINGLE("LINEOUT2 Volume", WCD9310_RX_LINE_GAIN(2), 0, 12, 1),
+ 	SOC_SINGLE("LINEOUT3 Volume", WCD9310_RX_LINE_GAIN(3), 0, 12, 1),
+ 	SOC_SINGLE("LINEOUT4 Volume", WCD9310_RX_LINE_GAIN(4), 0, 12, 1),
+-	SOC_SINGLE("LINEOUT5 Volume", WCD9310_RX_LINE_GAIN(5), 0, 12, 1),
+ 	SOC_SINGLE("HPHL Volume", WCD9310_RX_HPH_L_GAIN, 0, 12, 1),
+ 	SOC_SINGLE("HPHR Volume", WCD9310_RX_HPH_R_GAIN, 0, 12, 1),
+ 
+@@ -626,8 +625,6 @@ WCD9310_RX_MIX_MUX(5, 1, 0);
+ WCD9310_RX_MIX_MUX(5, 2, 4);
+ WCD9310_RX_MIX_MUX(6, 1, 0);
+ WCD9310_RX_MIX_MUX(6, 2, 4);
+-WCD9310_RX_MIX_MUX(7, 1, 0);
+-WCD9310_RX_MIX_MUX(7, 2, 4);
+ 
+ /* Line outputs 3 and 4 can be the opposite of 1 and 2, for a differential load */
+ static const char * const dsm_text[] = { "CIC_OUT", "DSM_INV" };
+@@ -767,8 +764,6 @@ static const struct snd_soc_dapm_widget wcd9310_widgets[] = {
+ 	SND_SOC_DAPM_MUX("RX5 MIX1 INP2", SND_SOC_NOPM, 0, 0, &rx5_inp2_mux),
+ 	SND_SOC_DAPM_MUX("RX6 MIX1 INP1", SND_SOC_NOPM, 0, 0, &rx6_inp1_mux),
+ 	SND_SOC_DAPM_MUX("RX6 MIX1 INP2", SND_SOC_NOPM, 0, 0, &rx6_inp2_mux),
+-	SND_SOC_DAPM_MUX("RX7 MIX1 INP1", SND_SOC_NOPM, 0, 0, &rx7_inp1_mux),
+-	SND_SOC_DAPM_MUX("RX7 MIX1 INP2", SND_SOC_NOPM, 0, 0, &rx7_inp2_mux),
+ 
+ 	SND_SOC_DAPM_MIXER("RX1 MIX1", SND_SOC_NOPM, 0, 0, NULL, 0),
+ 	SND_SOC_DAPM_MIXER("RX2 MIX1", SND_SOC_NOPM, 0, 0, NULL, 0),
+@@ -779,7 +774,14 @@ static const struct snd_soc_dapm_widget wcd9310_widgets[] = {
+ 	WCD9310_INTERPOLATOR("RX4 MIX1", 4),
+ 	WCD9310_INTERPOLATOR("RX5 MIX1", 5),
+ 	WCD9310_INTERPOLATOR("RX6 MIX1", 6),
++	/*
++	 * A port of the codec stops for good if nothing takes its samples, or
++	 * MCLK is off, while its channel is open, and stops the other channel
++	 * as well. Whatever happens to the outputs during a stream, the seventh
++	 * interpolator goes on reading: its line output is not supported.
++	 */
+ 	WCD9310_INTERPOLATOR("RX7 MIX1", 7),
++	SND_SOC_DAPM_OUTPUT("RX DRAIN"),
+ 
+ 	SND_SOC_DAPM_MUX_E("RX4 DSM MUX", WCD9310_CDC_CLK_RX_B1_CTL, 3, 0,
+ 			   &rx4_dsm_mux, wcd9310_interpolator_event,
+@@ -813,7 +815,6 @@ static const struct snd_soc_dapm_widget wcd9310_widgets[] = {
+ 	WCD9310_LINEOUT(2),
+ 	WCD9310_LINEOUT(3),
+ 	WCD9310_LINEOUT(4),
+-	WCD9310_LINEOUT(5),
+ 
+ 	/* from the microphones to the bus */
+ 	SND_SOC_DAPM_INPUT("AMIC1"),
+@@ -897,6 +898,9 @@ static const struct snd_soc_dapm_route wcd9310_routes[] = {
+ 
+ 	{ "SLIM RX1", NULL, "MCLK" },
+ 	{ "SLIM RX2", NULL, "MCLK" },
++	{ "RX DRAIN", NULL, "RX7 MIX1" },
++	{ "RX7 MIX1", NULL, "SLIM RX1" },
++	{ "RX7 MIX1", NULL, "SLIM RX2" },
+ 
+ 	WCD9310_RX_MIX_ROUTES(1, 1),
+ 	WCD9310_RX_MIX_ROUTES(1, 2),
+@@ -910,8 +914,6 @@ static const struct snd_soc_dapm_route wcd9310_routes[] = {
+ 	WCD9310_RX_MIX_ROUTES(5, 2),
+ 	WCD9310_RX_MIX_ROUTES(6, 1),
+ 	WCD9310_RX_MIX_ROUTES(6, 2),
+-	WCD9310_RX_MIX_ROUTES(7, 1),
+-	WCD9310_RX_MIX_ROUTES(7, 2),
+ 
+ 	{ "RX1 MIX2", NULL, "RX1 MIX1" },
+ 	{ "RX2 MIX2", NULL, "RX2 MIX1" },
+@@ -941,7 +943,6 @@ static const struct snd_soc_dapm_route wcd9310_routes[] = {
+ 	WCD9310_LINEOUT_ROUTES(2, "RX5 MIX1"),
+ 	WCD9310_LINEOUT_ROUTES(3, "RX4 DSM MUX"),
+ 	WCD9310_LINEOUT_ROUTES(4, "RX6 DSM MUX"),
+-	WCD9310_LINEOUT_ROUTES(5, "RX7 MIX1"),
+ 
+ 	{ "ADC1", NULL, "AMIC1" },
+ 	{ "ADC2", NULL, "AMIC2" },
+@@ -1022,7 +1023,7 @@ static int wcd9310_hw_params(struct snd_pcm_substream *substream,
+ 	struct wcd9310_stream *s = &wcd->stream[substream->stream];
+ 	bool capture = substream->stream == SNDRV_PCM_STREAM_CAPTURE;
+ 	const u8 *port = capture ? wcd9310_tx_port : wcd9310_rx_port;
+-	unsigned int i;
++	unsigned int i, inputs = 0;
+ 	int ret;
+ 
+ 	s->cfg.rate = params_rate(params);
+@@ -1034,6 +1035,14 @@ static int wcd9310_hw_params(struct snd_pcm_substream *substream,
+ 	for (i = 0; i < s->cfg.ch_count; i++) {
+ 		s->ch[i] = WCD9310_SLIM_CH(port[i]);
+ 		s->cfg.port_mask |= BIT(port[i]);
++		inputs |= (WCD9310_RX_INPUT_SLIM_RX1 + i) << 4 * i;
++	}
++
++	/* the interpolator that reads whatever is played, see its widget */
++	if (!capture) {
++		ret = regmap_write(wcd->regmap, WCD9310_CDC_CONN_RX7_B1_CTL, inputs);
++		if (ret)
++			return ret;
+ 	}
+ 
+ 	for (i = 0; i < s->cfg.ch_count; i++) {
+diff --git a/sound/soc/codecs/wcd9310.h b/sound/soc/codecs/wcd9310.h
+index 366490832..abafda420 100644
+--- a/sound/soc/codecs/wcd9310.h
++++ b/sound/soc/codecs/wcd9310.h
+@@ -96,6 +96,7 @@
+ 
+ /* Connections */
+ #define WCD9310_CDC_CONN_RX1_B1_CTL		0x380
++#define  WCD9310_RX_INPUT_SLIM_RX1		5
+ #define WCD9310_CDC_CONN_RX2_B1_CTL		0x383
+ #define WCD9310_CDC_CONN_RX3_B1_CTL		0x386
+ #define WCD9310_CDC_CONN_RX4_B1_CTL		0x389
+-- 
+2.56.1
+

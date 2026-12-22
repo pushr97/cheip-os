@@ -1,0 +1,278 @@
+From c51e079f9d9d90eca9d50dc4f06012631c0e6b8f Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Tue, 22 Dec 2026 16:24:13 +0100
+Subject: [PATCH 121/121] ASoC: codecs: wcd9310: survive a change of source
+ while recording
+
+A capture port of the codec stops for good if its source loses the clock
+or changes while the channel is open, and the recording goes silent.
+Clearing the errors of the port or turning it off and on again does not
+help, opening the channel anew does: do that when the source of a port
+changes or starts.
+
+The port needs a moment between being enabled and the opening of its
+channel. Without it the recording came back 4 times out of 10, with
+100 us or more always.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ sound/soc/codecs/wcd9310.c | 139 ++++++++++++++++++++++++++++++++-----
+ sound/soc/codecs/wcd9310.h |   3 +
+ 2 files changed, 124 insertions(+), 18 deletions(-)
+
+diff --git a/sound/soc/codecs/wcd9310.c b/sound/soc/codecs/wcd9310.c
+index 44e9a8393..45991331f 100644
+--- a/sound/soc/codecs/wcd9310.c
++++ b/sound/soc/codecs/wcd9310.c
+@@ -62,6 +62,7 @@ struct wcd9310_stream {
+ 	struct slim_stream_runtime *rt;
+ 	struct slim_stream_config cfg;
+ 	unsigned int ch[WCD9310_AIF_CHANNELS];
++	bool running;		/* the channels are open */
+ };
+ 
+ struct wcd9310_dec {
+@@ -78,6 +79,8 @@ struct wcd9310 {
+ 	struct regmap *regmap;
+ 	struct clk *mclk;
+ 	struct wcd9310_stream stream[2];
++	struct mutex stream_lock;	/* channels and state of the streams */
++	struct delayed_work reopen_work;
+ 	struct wcd9310_dec dec[WCD9310_NUM_DEC];
+ };
+ 
+@@ -377,6 +380,39 @@ static unsigned int wcd9310_widget_dec(struct snd_soc_dapm_widget *w)
+ 	return w->shift + 1 + (w->reg == WCD9310_CDC_CLK_TX_CLK_EN_B2_CTL ? 8 : 0);
+ }
+ 
++/*
++ * A capture port stops for good if its source loses the clock or changes while
++ * the channel is open: only opening the channel anew frees it. Changes come in
++ * groups, wait for the last.
++ */
++static void wcd9310_reopen_capture(struct wcd9310 *wcd)
++{
++	mod_delayed_work(system_wq, &wcd->reopen_work, msecs_to_jiffies(10));
++}
++
++/* A source of the capture ports, numbered as in their inputs, has started */
++static void wcd9310_source_started(struct wcd9310 *wcd, unsigned int source)
++{
++	unsigned int i, reg, val;
++
++	for (i = 0; i < ARRAY_SIZE(wcd9310_tx_port); i++) {
++		reg = WCD9310_CDC_CONN_TX_SB_CTL(wcd9310_tx_port[i] + 1);
++		if (!regmap_read(wcd->regmap, reg, &val) &&
++		    (val & WCD9310_TX_SB_INPUT) == source)
++			wcd9310_reopen_capture(wcd);
++	}
++}
++
++static int wcd9310_slim_tx_event(struct snd_soc_dapm_widget *w,
++				 struct snd_kcontrol *kcontrol, int event)
++{
++	struct snd_soc_component *component = snd_soc_dapm_to_component(w->dapm);
++
++	wcd9310_reopen_capture(snd_soc_component_get_drvdata(component));
++
++	return 0;
++}
++
+ static void wcd9310_hpf_work(struct work_struct *work)
+ {
+ 	struct wcd9310_dec *dec = container_of(to_delayed_work(work),
+@@ -420,6 +456,7 @@ static int wcd9310_dec_event(struct snd_soc_dapm_widget *w,
+ 			schedule_delayed_work(&dec->hpf_work,
+ 					      msecs_to_jiffies(300));
+ 		wcd9310_rewrite(component, WCD9310_CDC_TX_GAIN(n));
++		wcd9310_source_started(wcd, WCD9310_TX_SB_INPUT_DEC(n));
+ 		break;
+ 	case SND_SOC_DAPM_PRE_PMD:
+ 		snd_soc_component_update_bits(component, WCD9310_CDC_TX_VOL_CFG(n),
+@@ -464,6 +501,7 @@ static int wcd9310_interpolator_event(struct snd_soc_dapm_widget *w,
+ 				      struct snd_kcontrol *kcontrol, int event)
+ {
+ 	struct snd_soc_component *component = snd_soc_dapm_to_component(w->dapm);
++	struct wcd9310 *wcd = snd_soc_component_get_drvdata(component);
+ 
+ 	switch (event) {
+ 	case SND_SOC_DAPM_PRE_PMU:
+@@ -476,6 +514,7 @@ static int wcd9310_interpolator_event(struct snd_soc_dapm_widget *w,
+ 		break;
+ 	case SND_SOC_DAPM_POST_PMU:
+ 		wcd9310_rewrite(component, WCD9310_CDC_RX_VOL_B2_CTL(w->shift + 1));
++		wcd9310_source_started(wcd, WCD9310_TX_SB_INPUT_RMIX(w->shift + 1));
+ 		break;
+ 	}
+ 
+@@ -842,8 +881,10 @@ static const struct snd_soc_dapm_widget wcd9310_widgets[] = {
+ 	WCD9310_DEC(9, WCD9310_CDC_CLK_TX_CLK_EN_B2_CTL, 0),
+ 	WCD9310_DEC(10, WCD9310_CDC_CLK_TX_CLK_EN_B2_CTL, 1),
+ 
+-	SND_SOC_DAPM_MUX("SLIM TX7 MUX", SND_SOC_NOPM, 0, 0, &slim_tx7_mux),
+-	SND_SOC_DAPM_MUX("SLIM TX8 MUX", SND_SOC_NOPM, 0, 0, &slim_tx8_mux),
++	SND_SOC_DAPM_MUX_E("SLIM TX7 MUX", SND_SOC_NOPM, 0, 0, &slim_tx7_mux,
++			   wcd9310_slim_tx_event, SND_SOC_DAPM_POST_REG),
++	SND_SOC_DAPM_MUX_E("SLIM TX8 MUX", SND_SOC_NOPM, 0, 0, &slim_tx8_mux,
++			   wcd9310_slim_tx_event, SND_SOC_DAPM_POST_REG),
+ 	SND_SOC_DAPM_AIF_OUT("SLIM TX7", "AIF1 Capture", 0, SND_SOC_NOPM, 0, 0),
+ 	SND_SOC_DAPM_AIF_OUT("SLIM TX8", "AIF1 Capture", 1, SND_SOC_NOPM, 0, 0),
+ };
+@@ -1015,6 +1056,72 @@ static int wcd9310_setup_port(struct wcd9310 *wcd, bool capture, u8 port,
+ 				 WCD9310_IFD_PORT_ENABLE);
+ }
+ 
++static int wcd9310_setup_ports(struct wcd9310 *wcd, struct wcd9310_stream *s)
++{
++	bool capture = s->cfg.direction == SNDRV_PCM_STREAM_CAPTURE;
++	const u8 *port = capture ? wcd9310_tx_port : wcd9310_rx_port;
++	unsigned int i;
++	int ret;
++
++	for (i = 0; i < s->cfg.ch_count; i++) {
++		ret = wcd9310_setup_port(wcd, capture, port[i], s->cfg.port_mask);
++		if (ret) {
++			dev_err(wcd->dev, "port %u: %d\n", port[i], ret);
++			return ret;
++		}
++	}
++
++	/*
++	 * If the channel opens at once, the port often stays stuck. 100 us
++	 * were always enough.
++	 */
++	usleep_range(500, 600);
++
++	return 0;
++}
++
++static int wcd9310_open_channels(struct wcd9310_stream *s)
++{
++	int ret;
++
++	ret = slim_stream_prepare(s->rt, &s->cfg);
++	if (!ret)
++		ret = slim_stream_enable(s->rt);
++	if (ret)
++		slim_stream_unprepare(s->rt);
++
++	return ret;
++}
++
++static void wcd9310_close_channels(struct wcd9310_stream *s)
++{
++	slim_stream_disable(s->rt);
++	slim_stream_unprepare(s->rt);
++}
++
++static void wcd9310_reopen_work(struct work_struct *work)
++{
++	struct wcd9310 *wcd = container_of(to_delayed_work(work), struct wcd9310,
++					   reopen_work);
++	struct wcd9310_stream *s = &wcd->stream[SNDRV_PCM_STREAM_CAPTURE];
++	unsigned int i;
++	int ret;
++
++	guard(mutex)(&wcd->stream_lock);
++
++	if (!s->running)
++		return;
++
++	wcd9310_close_channels(s);
++	for (i = 0; i < s->cfg.ch_count; i++)
++		wcd9310_ifd_write(wcd, WCD9310_IFD_PORT_CFG(wcd9310_tx_port[i]), 0);
++	ret = wcd9310_setup_ports(wcd, s);
++	if (!ret)
++		ret = wcd9310_open_channels(s);
++	if (ret)
++		dev_err(wcd->dev, "capture channels not opened again: %d\n", ret);
++}
++
+ static int wcd9310_hw_params(struct snd_pcm_substream *substream,
+ 			     struct snd_pcm_hw_params *params,
+ 			     struct snd_soc_dai *dai)
+@@ -1026,6 +1133,8 @@ static int wcd9310_hw_params(struct snd_pcm_substream *substream,
+ 	unsigned int i, inputs = 0;
+ 	int ret;
+ 
++	guard(mutex)(&wcd->stream_lock);
++
+ 	s->cfg.rate = params_rate(params);
+ 	s->cfg.bps = params_width(params);
+ 	s->cfg.ch_count = params_channels(params);
+@@ -1045,15 +1154,7 @@ static int wcd9310_hw_params(struct snd_pcm_substream *substream,
+ 			return ret;
+ 	}
+ 
+-	for (i = 0; i < s->cfg.ch_count; i++) {
+-		ret = wcd9310_setup_port(wcd, capture, port[i], s->cfg.port_mask);
+-		if (ret) {
+-			dev_err(wcd->dev, "port %u: %d\n", port[i], ret);
+-			return ret;
+-		}
+-	}
+-
+-	return 0;
++	return wcd9310_setup_ports(wcd, s);
+ }
+ 
+ static int wcd9310_trigger(struct snd_pcm_substream *substream, int cmd,
+@@ -1063,18 +1164,17 @@ static int wcd9310_trigger(struct snd_pcm_substream *substream, int cmd,
+ 	struct wcd9310_stream *s = &wcd->stream[substream->stream];
+ 	int ret;
+ 
++	guard(mutex)(&wcd->stream_lock);
++
+ 	switch (cmd) {
+ 	case SNDRV_PCM_TRIGGER_START:
+-		ret = slim_stream_prepare(s->rt, &s->cfg);
+-		if (!ret)
+-			ret = slim_stream_enable(s->rt);
+-		if (ret)
+-			slim_stream_unprepare(s->rt);
++		ret = wcd9310_open_channels(s);
++		s->running = !ret;
+ 		return ret;
+ 	case SNDRV_PCM_TRIGGER_STOP:
+ 	case SNDRV_PCM_TRIGGER_SUSPEND:
+-		slim_stream_disable(s->rt);
+-		slim_stream_unprepare(s->rt);
++		s->running = false;
++		wcd9310_close_channels(s);
+ 		return 0;
+ 	default:
+ 		return -EINVAL;
+@@ -1223,6 +1323,7 @@ static void wcd9310_component_remove(struct snd_soc_component *component)
+ 	struct wcd9310 *wcd = snd_soc_component_get_drvdata(component);
+ 	unsigned int i;
+ 
++	cancel_delayed_work_sync(&wcd->reopen_work);
+ 	for (i = 0; i < WCD9310_NUM_DEC; i++)
+ 		cancel_delayed_work_sync(&wcd->dec[i].hpf_work);
+ }
+@@ -1364,6 +1465,8 @@ static int wcd9310_probe(struct slim_device *slim)
+ 
+ 	wcd->dev = dev;
+ 	wcd->slim = slim;
++	mutex_init(&wcd->stream_lock);
++	INIT_DELAYED_WORK(&wcd->reopen_work, wcd9310_reopen_work);
+ 	dev_set_drvdata(dev, wcd);
+ 
+ 	wcd->mclk = devm_clk_get(dev, "mclk");
+diff --git a/sound/soc/codecs/wcd9310.h b/sound/soc/codecs/wcd9310.h
+index abafda420..f6d34bb57 100644
+--- a/sound/soc/codecs/wcd9310.h
++++ b/sound/soc/codecs/wcd9310.h
+@@ -108,6 +108,9 @@
+ #define WCD9310_CDC_CONN_TX_B3_CTL		0x395
+ #define WCD9310_CDC_CONN_TX_B4_CTL		0x396
+ #define WCD9310_CDC_CONN_TX_SB_CTL(n)		(0x3a3 + (n) - 1)
++#define  WCD9310_TX_SB_INPUT			0x1f
++#define  WCD9310_TX_SB_INPUT_RMIX(n)		(n)
++#define  WCD9310_TX_SB_INPUT_DEC(n)		((n) + 7)
+ #define WCD9310_CDC_CONN_RX_SB_B1_CTL		0x3ae
+ #define WCD9310_CDC_CONN_RX_SB_B2_CTL		0x3af
+ #define WCD9310_CDC_CONN_CLSG_CTL		0x3b0
+-- 
+2.56.1
+
