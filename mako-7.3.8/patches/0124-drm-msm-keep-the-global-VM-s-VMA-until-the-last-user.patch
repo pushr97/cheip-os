@@ -1,0 +1,117 @@
+From 2428ec53a9a57238f7b806e7f23a0012ca291d01 Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Tue, 22 Dec 2026 23:02:30 +0100
+Subject: [PATCH] drm/msm: keep the global VM's VMA until the last user of the
+ object
+
+msm_gem_close() removes the object's VMA from ctx->vm. That is right when
+each context has its own VM, but only a6xx and later have
+create_private_vm(): on older GPUs every context uses the global gpu->vm,
+so there is a single VMA per object. The first context that closes its
+handle to a shared buffer unmaps it, and frees its iova, for everybody.
+
+The other contexts asked for the iova when they imported the buffer and
+keep using it. Their next access faults, or lands in whatever was mapped
+at that address since: the GPU write of one process can end up in a new
+buffer of another one. Two opens of the render node, a shared dma-buf and
+one GEM_CLOSE are enough to see it. On the Nexus 4 (Adreno 320) an
+Android container composed on the GPU got more than 80000 page faults in
+its first minutes, because apps close buffers that the compositor still
+samples.
+
+The VMA can not simply be left to msm_gem_free_object(): the vm_bo holds
+a reference to the object, which would never be freed. kms->vm has the
+same problem, and @vma_ref solves it by counting handles, exports and
+framebuffers. Tear down the VMA in gpu->vm in the same way, when
+@vma_ref drops to zero, if the GPU has no private VMs.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/gpu/drm/msm/msm_gem.c | 35 ++++++++++++++++++++++++++++++++++-
+ drivers/gpu/drm/msm/msm_gem.h |  2 +-
+ 2 files changed, 35 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/gpu/drm/msm/msm_gem.c b/drivers/gpu/drm/msm/msm_gem.c
+index c4cff3d53..1965598bf 100644
+--- a/drivers/gpu/drm/msm/msm_gem.c
++++ b/drivers/gpu/drm/msm/msm_gem.c
+@@ -50,14 +50,32 @@ static int msm_gem_open(struct drm_gem_object *obj, struct drm_file *file)
+ static void put_iova_spaces(struct drm_gem_object *obj, struct drm_gpuvm *vm,
+ 			    bool close, const char *reason);
+ 
++/*
++ * Before a6xx there are no private VMs: every context uses the one gpu->vm,
++ * and an object has a single VMA there, shared by all the contexts that have
++ * a handle to it.
++ */
++static bool has_global_vm(struct msm_drm_private *priv)
++{
++	return priv->gpu && !priv->gpu->funcs->create_private_vm;
++}
++
+ static void msm_gem_close(struct drm_gem_object *obj, struct drm_file *file)
+ {
++	struct msm_drm_private *priv = obj->dev->dev_private;
+ 	struct msm_context *ctx = file->driver_priv;
+ 	struct drm_exec exec;
+ 
+ 	update_ctx_mem(file, -obj->size);
+ 	msm_gem_vma_put(obj);
+ 
++	/*
++	 * Other contexts may still use the VMA, and they already know its
++	 * iova.  msm_gem_vma_put() tears it down with the last user.
++	 */
++	if (has_global_vm(priv))
++		return;
++
+ 	/*
+ 	 * If VM isn't created yet, nothing to cleanup.  And in fact calling
+ 	 * put_iova_spaces() with vm=NULL would be bad, in that it will tear-
+@@ -87,7 +105,8 @@ static void msm_gem_close(struct drm_gem_object *obj, struct drm_file *file)
+ }
+ 
+ /*
+- * Get/put for kms->vm VMA
++ * Get/put for the VMAs in the VMs that contexts share: kms->vm, and gpu->vm
++ * on GPUs without private VMs
+  */
+ 
+ void msm_gem_vma_get(struct drm_gem_object *obj)
+@@ -102,6 +121,20 @@ void msm_gem_vma_put(struct drm_gem_object *obj)
+ 	if (atomic_dec_return(&to_msm_bo(obj)->vma_ref))
+ 		return;
+ 
++	if (has_global_vm(priv)) {
++		struct drm_gpuvm *vm = priv->gpu->vm;
++		struct drm_exec exec;
++
++		dma_resv_wait_timeout(obj->resv, DMA_RESV_USAGE_BOOKKEEP, false,
++				      MAX_SCHEDULE_TIMEOUT);
++
++		msm_gem_lock_vm_and_obj(&exec, obj, vm);
++		/* A new user may have come (and asked for the iova) meanwhile: */
++		if (!atomic_read(&to_msm_bo(obj)->vma_ref))
++			put_iova_spaces(obj, vm, true, "vma_put");
++		drm_exec_fini(&exec);     /* drop locks */
++	}
++
+ 	if (!priv->kms)
+ 		return;
+ 
+diff --git a/drivers/gpu/drm/msm/msm_gem.h b/drivers/gpu/drm/msm/msm_gem.h
+index 7c6a8c01f..8c2236231 100644
+--- a/drivers/gpu/drm/msm/msm_gem.h
++++ b/drivers/gpu/drm/msm/msm_gem.h
+@@ -256,7 +256,7 @@ struct msm_gem_object {
+ 	 * reference loop is harmless in this case.)
+ 	 *
+ 	 * When the @vma_ref drops to zero, then kms->vm VMA will be
+-	 * torn down.
++	 * torn down, and the gpu->vm one on GPUs without private VMs.
+ 	 */
+ 	atomic_t vma_ref;
+ };
+-- 
+2.56.1
+
