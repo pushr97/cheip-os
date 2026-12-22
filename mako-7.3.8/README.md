@@ -258,11 +258,22 @@ K49 più `0086`: parametro `scan_offload` di wcn36xx (predefinito 1, nessun camb
 
 Il lavoro sul Nexus 4 è fermo, con K50 nell'immagine R133 installata sul telefono. Cosa funziona, cosa serve e come reinstallarla: [`congelato-R133/README.md`](congelato-R133/README.md). Gli artefatti di K50 e il DTB di R133 restano nella release [`mako-r133-congelato`](https://github.com/pushr97/cheip-os/releases/tag/mako-r133-congelato).
 
+## K63 (22/12/2026 mattina)
+
+K61 (quindi `0090` e `0094` come in K58, il kernel installato) più cinque patch.
+- `0100`, `0101`: audio. Il codec WCD9310 si annuncia sullo SLIMbus come `217:50`; il registro di slew si mappa senza riservarlo, perché sta nel TLMM.
+- `0102`: MCLK0 è la funzione 1 del GPIO 5, come in LG. La tabella del pinctrl diceva 2 e il clock non arrivava al pin.
+- `0103`: `clk_set_rate()` sui clock delle fotocamere ora arriva alla sorgente. Prima tornava 0 e restavano i 27 MHz del quarzo.
+- `0104`: il modulo di prova accende il mux I²C della fotocamera come LG (parametro `mux`), misura SDA, SCL e MCLK a ogni passo e spegne tutto al primo blocco del bus.
+
+Perché: con K59 la fotocamera posteriore si è accesa, ma SDA è rimasta bassa e ogni indirizzo scadeva per tempo.
+
 ## K62 (22/12/2026 notte, prova)
 
 K61 senza `0090` (clock dell'immagine ereditata tenuti fino al primo CRTC), e con `0094` cambiata: al probe DMA_P passa all'overlay mentre l'uscita del bootloader gira, poi i clock AHB e AXI si rilasciano come nella `0006` originale, ormai a bus fermo.
 - Serve a capire chi blocca il CRTC sul blu dopo circa 25 spegnimenti veri del pannello. K58: 2 serie su 2. K51: 0 su 43 cicli. K52 (`0088`): 0 su 60. K54 (`0088` + `0090`): 0 su 35, ma rallentato dalla tempesta di fault.
 - Va provata anche contro il blocco a 2,5 s, con una serie di avvii.
+- Esito: 40 avvii su 40 e 58 cicli del pannello senza blu, poi il telefono si è bloccato del tutto alla riaccensione del giro 59. Per ora non sostituisce `0090` + `0094`.
 
 ## K61 (22/12/2026 notte)
 

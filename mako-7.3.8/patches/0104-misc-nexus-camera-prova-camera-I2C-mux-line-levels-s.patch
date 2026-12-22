@@ -1,0 +1,279 @@
+From 6eb7daec05cd29c5429884a2a6e0e7297d67e49e Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Tue, 22 Dec 2026 11:14:31 +0100
+Subject: [PATCH] misc: nexus-camera-prova: camera I2C mux, line levels, stop
+ on a stuck bus
+
+On the first test (K59) SDA stayed low and every address of the scan
+timed out, with the module powered for minutes. Switch the I2C mux on
+like msm_camera_i2c_mux.c (parameter "mux" to compare), sample SDA, SCL
+and MCLK at every step, try the sensor addresses first, and power the
+module off at the first transfer that ends without an ACK or a NACK.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/misc/nexus-camera-prova.c | 158 ++++++++++++++++++++++++++----
+ 1 file changed, 138 insertions(+), 20 deletions(-)
+
+diff --git a/drivers/misc/nexus-camera-prova.c b/drivers/misc/nexus-camera-prova.c
+index d53333d8d..b0aeb0545 100644
+--- a/drivers/misc/nexus-camera-prova.c
++++ b/drivers/misc/nexus-camera-prova.c
+@@ -9,11 +9,16 @@
+  * 0x0000, the model ID of the Sony sensors: 0x0111 for IMX111, 0x0119 for
+  * IMX119, 0x0091 for IMX091) is read only at the usual sensor addresses: a
+  * two-byte pointer write to an EEPROM with 8-bit addresses would write it.
++ *
++ * The levels of SDA, SCL and MCLK are sampled at every step of the power up, and
++ * a transfer that ends with anything but an ACK or a NACK stops the scan and
++ * powers the module off: with a stuck bus every address costs seconds.
+  */
+ #include <linux/clk.h>
+ #include <linux/delay.h>
+ #include <linux/gpio/consumer.h>
+ #include <linux/i2c.h>
++#include <linux/io.h>
+ #include <linux/module.h>
+ #include <linux/mutex.h>
+ #include <linux/of.h>
+@@ -28,8 +33,28 @@ static const char * const supply_names[] = { "vdig", "vio", "vana", "vaf" };
+ /* Usual 7-bit addresses of Sony sensors, and LGE's board numbers */
+ static const u8 sensor_addrs[] = { 0x10, 0x1a, 0x36, 0x37, 0x0d, 0x6e };
+ 
++/*
++ * TLMM registers. The pinctrl driver owns the region and uses neither of the two
++ * mux registers; the pad input registers are only read here.
++ */
++#define TLMM_BASE		0x00800000
++#define TLMM_SIZE		0x4000
++#define TLMM_I2C_MUX_RW		0x03e0	/* bit 9 set while a camera uses the bus */
++#define TLMM_I2C_MUX_CTL	0x20b8	/* bit 1: LGE's MODE_L, bit 0: MODE_R */
++#define TLMM_PAD_IN(pin)	(0x1004 + 0x10 * (pin))	/* bit 0 */
++#define PIN_SDA			12
++#define PIN_SCL			13
++#define LEVEL_SAMPLES		200
++
++static bool mux = true;
++module_param(mux, bool, 0644);
++MODULE_PARM_DESC(mux, "Switch LGE's camera I2C mux on (msm_camera_i2c_mux.c, MODE_L)");
++
+ struct camera_prova {
+ 	struct device *dev;
++	void __iomem *tlmm;
++	u32 mclk_pin;
++	bool muxed;
+ 	struct regulator *supply[N_SUPPLIES];
+ 	struct clk *mclk;
+ 	u32 mclk_rate;
+@@ -41,13 +66,67 @@ struct camera_prova {
+ 	struct i2c_adapter *adap;
+ 	struct mutex lock;	/* power state and report */
+ 	bool on;
+-	char report[512];
++	size_t len;
++	char report[1024];
+ };
+ 
++static __printf(2, 3) void camera_prova_say(struct camera_prova *c,
++					    const char *fmt, ...)
++{
++	va_list args;
++
++	va_start(args, fmt);
++	c->len += vscnprintf(c->report + c->len, sizeof(c->report) - c->len, fmt, args);
++	va_end(args);
++}
++
++/* How often each line reads high: 0 or 100 when still, in between when it moves */
++static void camera_prova_levels(struct camera_prova *c, const char *when)
++{
++	unsigned int i, sda = 0, scl = 0, mclk = 0;
++
++	for (i = 0; i < LEVEL_SAMPLES; i++) {
++		sda += readl(c->tlmm + TLMM_PAD_IN(PIN_SDA)) & 1;
++		scl += readl(c->tlmm + TLMM_PAD_IN(PIN_SCL)) & 1;
++		mclk += readl(c->tlmm + TLMM_PAD_IN(c->mclk_pin)) & 1;
++		udelay(1);
++	}
++	camera_prova_say(c, "%s: SDA alta %u%%, SCL alta %u%%, MCLK alto %u%%\n", when,
++			 sda * 100 / LEVEL_SAMPLES, scl * 100 / LEVEL_SAMPLES,
++			 mclk * 100 / LEVEL_SAMPLES);
++}
++
++/* msm_i2c_mux_init() and msm_i2c_mux_config(MODE_L); one camera on at a time */
++static void camera_prova_mux_on(struct camera_prova *c)
++{
++	u32 rw = readl(c->tlmm + TLMM_I2C_MUX_RW);
++	u32 ctl = readl(c->tlmm + TLMM_I2C_MUX_CTL);
++
++	camera_prova_say(c, "mux I2C prima: 0x%08x 0x%08x\n", rw, ctl);
++	if (!mux)
++		return;
++	writel(rw | BIT(9), c->tlmm + TLMM_I2C_MUX_RW);
++	writel((ctl | BIT(1)) & ~BIT(0), c->tlmm + TLMM_I2C_MUX_CTL);
++	c->muxed = true;
++	camera_prova_say(c, "mux I2C dopo: 0x%08x 0x%08x\n",
++			 readl(c->tlmm + TLMM_I2C_MUX_RW),
++			 readl(c->tlmm + TLMM_I2C_MUX_CTL));
++}
++
++/* msm_i2c_mux_release() */
++static void camera_prova_mux_off(struct camera_prova *c)
++{
++	if (!c->muxed)
++		return;
++	writel(readl(c->tlmm + TLMM_I2C_MUX_RW) & ~BIT(9), c->tlmm + TLMM_I2C_MUX_RW);
++	c->muxed = false;
++}
++
+ static void camera_prova_power_off(struct camera_prova *c)
+ {
+ 	int i;
+ 
++	camera_prova_mux_off(c);
+ 	clk_disable_unprepare(c->mclk);
+ 	gpiod_set_value_cansleep(c->reset, 1);
+ 	if (c->pins_off)
+@@ -63,6 +142,8 @@ static int camera_prova_power_on(struct camera_prova *c)
+ {
+ 	int i, ret;
+ 
++	c->len = 0;
++	camera_prova_levels(c, "spenta");
+ 	for (i = 0; i < N_SUPPLIES; i++) {
+ 		if (!c->supply[i])
+ 			continue;
+@@ -81,8 +162,10 @@ static int camera_prova_power_on(struct camera_prova *c)
+ 	/* LGE's gpio_set_tbl: reset low for 10 ms, then high for 10 ms */
+ 	gpiod_set_value_cansleep(c->reset, 1);
+ 	usleep_range(10000, 11000);
++	camera_prova_levels(c, "alimentata, in reset");
+ 	gpiod_set_value_cansleep(c->reset, 0);
+ 	usleep_range(10000, 11000);
++	camera_prova_levels(c, "fuori dal reset");
+ 	ret = clk_set_rate(c->mclk, c->mclk_rate);
+ 	if (!ret)
+ 		ret = clk_prepare_enable(c->mclk);
+@@ -91,6 +174,10 @@ static int camera_prova_power_on(struct camera_prova *c)
+ 		goto fail_clk;
+ 	}
+ 	usleep_range(1000, 2000);
++	camera_prova_say(c, "MCLK a %lu Hz\n", clk_get_rate(c->mclk));
++	camera_prova_levels(c, "con MCLK");
++	camera_prova_mux_on(c);
++	camera_prova_levels(c, "prima di trasmettere");
+ 	c->on = true;
+ 	return 0;
+ 
+@@ -106,12 +193,16 @@ static int camera_prova_power_on(struct camera_prova *c)
+ 	return ret;
+ }
+ 
+-static bool camera_prova_present(struct i2c_adapter *adap, u16 addr)
++/* 1: answers, 0: nobody there (NACK), negative: the bus does not work */
++static int camera_prova_present(struct i2c_adapter *adap, u16 addr)
+ {
+ 	u8 b;
+ 	struct i2c_msg msg = { .addr = addr, .flags = I2C_M_RD, .len = 1, .buf = &b };
++	int ret = i2c_transfer(adap, &msg, 1);
+ 
+-	return i2c_transfer(adap, &msg, 1) == 1;
++	if (ret == -ENXIO)
++		return 0;
++	return ret == 0 ? -EIO : ret;
+ }
+ 
+ static int camera_prova_id(struct i2c_adapter *adap, u16 addr, u16 *id)
+@@ -129,29 +220,44 @@ static int camera_prova_id(struct i2c_adapter *adap, u16 addr, u16 *id)
+ 	return 0;
+ }
+ 
+-static void camera_prova_scan(struct camera_prova *c)
++static int camera_prova_scan(struct camera_prova *c)
+ {
+-	size_t n = 0, len = sizeof(c->report);
+ 	u16 addr, id;
+-	int i;
++	int i, ret;
+ 
+-	n += scnprintf(c->report + n, len - n, "presenti:");
+-	for (addr = 0x08; addr <= 0x77; addr++)
+-		if (camera_prova_present(c->adap, addr))
+-			n += scnprintf(c->report + n, len - n, " 0x%02x", addr);
+-	n += scnprintf(c->report + n, len - n, "\n");
++	/* The sensors first: their answer matters more than the full list */
+ 	for (i = 0; i < ARRAY_SIZE(sensor_addrs); i++) {
+ 		addr = sensor_addrs[i];
+-		if (!camera_prova_present(c->adap, addr))
++		ret = camera_prova_present(c->adap, addr);
++		if (ret < 0)
++			goto stuck;
++		if (!ret)
+ 			continue;
+-		if (camera_prova_id(c->adap, addr, &id))
+-			n += scnprintf(c->report + n, len - n,
+-				       "0x%02x: ID non letto\n", addr);
++		ret = camera_prova_id(c->adap, addr, &id);
++		if (ret)
++			camera_prova_say(c, "0x%02x: risponde, ID non letto (%d)\n",
++					 addr, ret);
+ 		else
+-			n += scnprintf(c->report + n, len - n,
+-				       "0x%02x: registro 0x0000 = 0x%04x\n", addr, id);
++			camera_prova_say(c, "0x%02x: registro 0x0000 = 0x%04x\n",
++					 addr, id);
++		if (ret && ret != -ENXIO)
++			goto stuck;
+ 	}
+-	dev_info(c->dev, "%s", c->report);
++	camera_prova_say(c, "presenti:");
++	for (addr = 0x08; addr <= 0x77; addr++) {
++		ret = camera_prova_present(c->adap, addr);
++		if (ret < 0)
++			goto stuck;
++		if (ret)
++			camera_prova_say(c, " 0x%02x", addr);
++	}
++	camera_prova_say(c, "\n");
++	return 0;
++
++stuck:
++	camera_prova_say(c, "\nbus bloccato all'indirizzo 0x%02x (%d)\n", addr, ret);
++	camera_prova_levels(c, "dopo il blocco");
++	return ret;
+ }
+ 
+ static ssize_t accesa_show(struct device *dev, struct device_attribute *attr,
+@@ -175,8 +281,11 @@ static ssize_t accesa_store(struct device *dev, struct device_attribute *attr,
+ 	mutex_lock(&c->lock);
+ 	if (on && !c->on) {
+ 		ret = camera_prova_power_on(c);
+-		if (!ret && c->adap)
+-			camera_prova_scan(c);
++		if (!ret && c->adap && camera_prova_scan(c)) {
++			camera_prova_power_off(c);
++			camera_prova_say(c, "spenta per il bus bloccato\n");
++		}
++		dev_info(dev, "%s", c->report);
+ 	} else if (!on && c->on) {
+ 		camera_prova_power_off(c);
+ 		dev_info(dev, "spenta\n");
+@@ -270,6 +379,15 @@ static int camera_prova_probe(struct platform_device *pdev)
+ 			return ret;
+ 	}
+ 
++	/* Plain ioremap: the region is the pinctrl driver's */
++	c->tlmm = devm_ioremap(dev, TLMM_BASE, TLMM_SIZE);
++	if (!c->tlmm)
++		return -ENOMEM;
++	c->mclk_pin = 5;
++	of_property_read_u32(dev->of_node, "projectnexus,mclk-pin", &c->mclk_pin);
++	if (c->mclk_pin >= 90)
++		return dev_err_probe(dev, -EINVAL, "projectnexus,mclk-pin\n");
++
+ 	platform_set_drvdata(pdev, c);
+ 	dev_info(dev, "pronta, spenta: scrivere 1 in accesa per accenderla\n");
+ 	return 0;
+-- 
+2.56.1
+

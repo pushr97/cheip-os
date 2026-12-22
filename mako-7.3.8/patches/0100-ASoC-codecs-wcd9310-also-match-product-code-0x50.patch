@@ -1,0 +1,40 @@
+From 73e49d92227b6cdb70344da6f107169b99465aec Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Tue, 22 Dec 2026 02:21:13 +0100
+Subject: [PATCH] ASoC: codecs: wcd9310: also match product code 0x50
+
+On the Nexus 4 the codec reports present on the SLIMbus as 217:50:0:0
+(interface device) and 217:50:1:0 (the codec), not with the 0x60 of the
+vendor board file: the driver bound to the 0x60 device tree nodes, which
+never come up. Match both.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ sound/soc/codecs/wcd9310.c | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/sound/soc/codecs/wcd9310.c b/sound/soc/codecs/wcd9310.c
+index 49f8ce5aa..f1f8f531d 100644
+--- a/sound/soc/codecs/wcd9310.c
++++ b/sound/soc/codecs/wcd9310.c
+@@ -17,6 +17,8 @@
+ 
+ #define WCD9310_SLIM_MANF_ID		0x217
+ #define WCD9310_SLIM_PROD_CODE		0x60
++/* The Nexus 4's codec reports present with this product code (seen 22/12/2026) */
++#define WCD9310_SLIM_PROD_CODE_MAKO	0x50
+ #define WCD9310_SLIM_IFD		0	/* interface device */
+ #define WCD9310_SLIM_GEN		1	/* generic device: the codec */
+ 
+@@ -97,6 +99,8 @@ static int wcd9310_status(struct slim_device *sdev,
+ static const struct slim_device_id wcd9310_slim_id[] = {
+ 	{ WCD9310_SLIM_MANF_ID, WCD9310_SLIM_PROD_CODE, WCD9310_SLIM_GEN, 0 },
+ 	{ WCD9310_SLIM_MANF_ID, WCD9310_SLIM_PROD_CODE, WCD9310_SLIM_IFD, 0 },
++	{ WCD9310_SLIM_MANF_ID, WCD9310_SLIM_PROD_CODE_MAKO, WCD9310_SLIM_GEN, 0 },
++	{ WCD9310_SLIM_MANF_ID, WCD9310_SLIM_PROD_CODE_MAKO, WCD9310_SLIM_IFD, 0 },
+ 	{ }
+ };
+ MODULE_DEVICE_TABLE(slim, wcd9310_slim_id);
+-- 
+2.56.1
+

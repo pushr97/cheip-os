@@ -11,7 +11,7 @@ STAGE=$ROOT/.k1-work/stage
 ART=$ROOT/k1-artifacts
 TAG=v7.3.8
 COMMIT=5c986616994475d0e5f56f22dfddd2fadcd2c07b
-REV=K62
+REV=K63
 mkdir -p "$ART" "$OUT" "$STAGE" "$ROOT/.ccache-k1"
 exec > >(tee "$ART/build.log") 2>&1
 
@@ -121,6 +121,8 @@ for mod in libcomposite usb_f_acm u_serial panel-mako mako-backlight evdev overl
     find "$STAGE" -type f \( -name "$mod.ko" -o -name "$mod.ko.zst" -o -name "$mod.ko.xz" -o -name "$mod.ko.gz" \) | tee "$ART/$mod-path.txt"
     test -s "$ART/$mod-path.txt"
 done
+# K63: il modulo di prova della fotocamera e' quello con il mux e l'arresto sul bus bloccato
+llvm-strings "$OUT/drivers/misc/nexus-camera-prova.ko" | grep -F 'spenta per il bus bloccato'
 cp "$OUT/arch/arm/boot/zImage" "$ART/zImage"
 cp "$OUT/arch/arm/boot/dts/qcom/qcom-apq8064-lg-nexus4-mako.dtb" "$ART/mako.dtb"
 cp "$OUT/Module.symvers" "$ART/Module.symvers"

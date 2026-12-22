@@ -1,0 +1,46 @@
+From fac6c4a14a29ed087f0939cca478b403ff2055e0 Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Tue, 22 Dec 2026 11:14:31 +0100
+Subject: [PATCH] clk: qcom: mmcc-msm8960: let the camera clocks set their
+ source's rate
+
+Without CLK_SET_RATE_PARENT a clk_set_rate() on camclk0/1/2_clk succeeds
+and changes nothing: on the Nexus 4 the sensor clock stayed at the 27 MHz
+of the crystal when 24 MHz was asked for.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/clk/qcom/mmcc-msm8960.c | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/drivers/clk/qcom/mmcc-msm8960.c b/drivers/clk/qcom/mmcc-msm8960.c
+index f08ced4c9..f03a8044e 100644
+--- a/drivers/clk/qcom/mmcc-msm8960.c
++++ b/drivers/clk/qcom/mmcc-msm8960.c
+@@ -228,6 +228,7 @@ static struct clk_branch camclk0_clk = {
+ 			},
+ 			.num_parents = 1,
+ 			.ops = &clk_branch_ops,
++			.flags = CLK_SET_RATE_PARENT,
+ 		},
+ 	},
+ 
+@@ -279,6 +280,7 @@ static struct clk_branch camclk1_clk = {
+ 			},
+ 			.num_parents = 1,
+ 			.ops = &clk_branch_ops,
++			.flags = CLK_SET_RATE_PARENT,
+ 		},
+ 	},
+ 
+@@ -330,6 +332,7 @@ static struct clk_branch camclk2_clk = {
+ 			},
+ 			.num_parents = 1,
+ 			.ops = &clk_branch_ops,
++			.flags = CLK_SET_RATE_PARENT,
+ 		},
+ 	},
+ 
+-- 
+2.56.1
+

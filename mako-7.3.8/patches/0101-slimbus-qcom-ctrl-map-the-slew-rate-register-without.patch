@@ -1,0 +1,50 @@
+From e6f8d1d9dba91d05361060e86b8fa6fd5eb0d804 Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Tue, 22 Dec 2026 02:21:25 +0100
+Subject: [PATCH] slimbus: qcom-ctrl: map the slew rate register without
+ requesting it
+
+The slew rate register is one word inside the TLMM, which the pinctrl
+driver has already requested: devm_platform_ioremap_resource_byname()
+failed with -EBUSY, the slew rate was never programmed, and the error
+pointer stayed in ctrl->slew_reg for the next call to write through. Map
+it with devm_ioremap(), as the vendor driver did, and keep NULL on
+failure.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/slimbus/qcom-ctrl.c | 17 ++++++++++++++---
+ 1 file changed, 14 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/slimbus/qcom-ctrl.c b/drivers/slimbus/qcom-ctrl.c
+index 052f3999f..42f81b7f6 100644
+--- a/drivers/slimbus/qcom-ctrl.c
++++ b/drivers/slimbus/qcom-ctrl.c
+@@ -473,10 +473,21 @@ static void qcom_slim_prg_slew(struct platform_device *pdev,
+ 				struct qcom_slim_ctrl *ctrl)
+ {
+ 	if (!ctrl->slew_reg) {
+-		/* SLEW RATE register for this SLIMbus */
+-		ctrl->slew_reg = devm_platform_ioremap_resource_byname(pdev, "slew");
+-		if (IS_ERR(ctrl->slew_reg))
++		/*
++		 * SLEW RATE register for this SLIMbus: one word inside the TLMM,
++		 * whose pinctrl driver owns the region, so map it without
++		 * requesting it again (that fails with -EBUSY).
++		 */
++		struct resource *res = platform_get_resource_byname(pdev, IORESOURCE_MEM,
++								    "slew");
++
++		if (res)
++			ctrl->slew_reg = devm_ioremap(&pdev->dev, res->start,
++						      resource_size(res));
++		if (!ctrl->slew_reg) {
++			dev_warn(&pdev->dev, "no slew rate register\n");
+ 			return;
++		}
+ 	}
+ 
+ 	writel_relaxed(1, ctrl->slew_reg);
+-- 
+2.56.1
+

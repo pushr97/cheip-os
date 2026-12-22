@@ -1,0 +1,30 @@
+From ae536bf73010d55a930e08efe045b6b47cf054d0 Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Tue, 22 Dec 2026 11:14:30 +0100
+Subject: [PATCH] pinctrl: qcom: apq8064: cam_mclk is function 1 of gpio5
+
+LGE's board-mako-camera.c muxes MCLK0 on GPIO 5 with GPIOMUX_FUNC_1; the
+table had it as function 2, so the clock did not reach the pad. gpio2 and
+its function 4 match LGE's settings already.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/pinctrl/qcom/pinctrl-apq8064.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/drivers/pinctrl/qcom/pinctrl-apq8064.c b/drivers/pinctrl/qcom/pinctrl-apq8064.c
+index 508a566c1..db0eb3251 100644
+--- a/drivers/pinctrl/qcom/pinctrl-apq8064.c
++++ b/drivers/pinctrl/qcom/pinctrl-apq8064.c
+@@ -506,7 +506,7 @@ static const struct msm_pingroup apq8064_groups[] = {
+ 	PINGROUP(2, NA, NA, NA, cam_mclk, NA, NA, NA, NA, NA, NA),
+ 	PINGROUP(3, NA, gp_clk_0a, NA, NA, NA, NA, NA, NA, NA, NA),
+ 	PINGROUP(4, NA, NA, cam_mclk, gp_clk_1a, NA, NA, NA, NA, NA, NA),
+-	PINGROUP(5, NA, cam_mclk, NA, NA, NA, NA, NA, NA, NA, NA),
++	PINGROUP(5, cam_mclk, NA, NA, NA, NA, NA, NA, NA, NA, NA),
+ 	PINGROUP(6, gsbi3, NA, NA, NA, NA, NA, NA, NA, NA, NA),
+ 	PINGROUP(7, gsbi3, NA, NA, NA, NA, NA, NA, NA, NA, NA),
+ 	PINGROUP(8, gsbi3, NA, NA, NA, NA, NA, NA, NA, NA, NA),
+-- 
+2.56.1
+
