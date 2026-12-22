@@ -1,0 +1,44 @@
+From c6a737842a0544c05e120b330f20dc93404bd6ab Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Tue, 22 Dec 2026 22:33:04 +0100
+Subject: [PATCH 122/123] iommu/msm: clear every fault status bit
+
+The fault handler cleared FSR with a fixed mask, 0x4000000F, that does
+not cover SL (bit 16), set when the fault comes from a second level
+descriptor. After such a fault FSR never went back to zero: on the
+Nexus 4 the handler kept running about 60000 times a second with only SL
+set, FAR kept the first address whatever ran on the GPU, and the GPU did
+not come back with a reset ("gpu hw init failed: -22").
+
+Faults on a first level descriptor were not affected, which is why the
+bug did not show with the bootloader's display scanout.
+
+Write back the value that was read, as the Android driver does.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/iommu/msm_iommu.c | 8 +++++++-
+ 1 file changed, 7 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/iommu/msm_iommu.c b/drivers/iommu/msm_iommu.c
+index 1ca9b2250..5f150aa05 100644
+--- a/drivers/iommu/msm_iommu.c
++++ b/drivers/iommu/msm_iommu.c
+@@ -687,7 +687,13 @@ irqreturn_t msm_iommu_fault_handler(int irq, void *dev_id)
+ 			       dev_name(iommu->dev), i);
+ 			print_ctx_regs(iommu->base, i);
+ 		}
+-		SET_FSR(iommu->base, i, 0x4000000F);
++		/*
++		 * Write back every bit that was set. SL (bit 16: the fault
++		 * came from a second level descriptor) was left out before:
++		 * the interrupt then stayed asserted and FAR kept the first
++		 * address for ever.
++		 */
++		SET_FSR(iommu->base, i, fsr);
+ 		/*
+ 		 * The context stalls on a fault (CFCFG): terminate the
+ 		 * stalled transaction, or the master waits for ever.
+-- 
+2.56.1
+

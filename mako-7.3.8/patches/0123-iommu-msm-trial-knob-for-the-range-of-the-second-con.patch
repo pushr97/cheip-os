@@ -1,0 +1,58 @@
+From 41853d67cd980f4fc7bdb190ff18594e0ff61c23 Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Tue, 22 Dec 2026 22:33:16 +0100
+Subject: [PATCH 123/123] iommu/msm: trial knob for the range of the second
+ context
+
+Not for upstream. msm_iommu.flush_same_range=1 invalidates the same
+range in every context (the K43 change), 0 keeps the old behaviour, so
+both can be compared within one boot: the GPU hangs vary too much from
+one boot to the next to compare kernels.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/iommu/msm_iommu.c | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/drivers/iommu/msm_iommu.c b/drivers/iommu/msm_iommu.c
+index 5f150aa05..f65e29c12 100644
+--- a/drivers/iommu/msm_iommu.c
++++ b/drivers/iommu/msm_iommu.c
+@@ -6,6 +6,7 @@
+ 
+ #define pr_fmt(fmt)	KBUILD_MODNAME ": " fmt
+ #include <linux/kernel.h>
++#include <linux/moduleparam.h>
+ #include <linux/init.h>
+ #include <linux/platform_device.h>
+ #include <linux/errno.h>
+@@ -135,12 +136,17 @@ static void __flush_iotlb(void *cookie)
+ 	return;
+ }
+ 
++/* Trial knob: 1 = invalidate the same range in every context (K43) */
++static bool flush_same_range;
++module_param(flush_same_range, bool, 0644);
++
+ static void __flush_iotlb_range(unsigned long iova, size_t size,
+ 				size_t granule, bool leaf, void *cookie)
+ {
+ 	struct msm_priv *priv = cookie;
+ 	struct msm_iommu_dev *iommu = NULL;
+ 	struct msm_iommu_ctx_dev *master;
++	unsigned long start = iova;
+ 	int ret = 0;
+ 	int temp_size;
+ 
+@@ -151,6 +157,8 @@ static void __flush_iotlb_range(unsigned long iova, size_t size,
+ 
+ 		list_for_each_entry(master, &iommu->ctx_list, list) {
+ 			temp_size = size;
++			if (READ_ONCE(flush_same_range))
++				iova = start;
+ 			do {
+ 				iova &= TLBIVA_VA;
+ 				iova |= GET_CONTEXTIDR_ASID(iommu->base,
+-- 
+2.56.1
+
