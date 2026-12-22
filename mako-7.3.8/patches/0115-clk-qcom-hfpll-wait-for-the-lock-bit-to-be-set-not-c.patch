@@ -1,0 +1,61 @@
+From f38a99d09f60e33d96bc10848c86ab2e7d4cc61e Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Tue, 22 Dec 2026 14:38:19 +0100
+Subject: [PATCH 115/118] clk: qcom: hfpll: wait for the lock bit to be set,
+ not clear
+
+The conversion to regmap_read_poll_timeout() kept the condition of the
+loop it replaced, but the macro wants the condition to stop at. So the
+wait ended at once if the PLL had not locked yet, and lasted the whole
+100 ms if it had, with interrupts off and the clock tree locked.
+
+On APQ8064 the PLLs of the Krait CPUs lock before the first read: every
+frequency change took 100 ms, more when several CPUs were changing it.
+Other threads on that CPU had to wait, among them the one that reports
+audio periods, and recordings stopped with an I/O error.
+
+The vendor kernel does not read the lock bit on this SoC and waits for
+60 us. Do the same before looking at the bit, and only complain if it is
+not set after another millisecond.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/clk/qcom/clk-hfpll.c | 22 +++++++++++-----------
+ 1 file changed, 11 insertions(+), 11 deletions(-)
+
+diff --git a/drivers/clk/qcom/clk-hfpll.c b/drivers/clk/qcom/clk-hfpll.c
+index 9e9118d24..01535d577 100644
+--- a/drivers/clk/qcom/clk-hfpll.c
++++ b/drivers/clk/qcom/clk-hfpll.c
+@@ -75,17 +75,17 @@ static void __clk_hfpll_enable(struct clk_hw *hw)
+ 	/* De-assert active-low PLL reset. */
+ 	regmap_update_bits(regmap, hd->mode_reg, PLL_RESET_N, PLL_RESET_N);
+ 
+-	/* Wait for PLL to lock. */
+-	if (hd->status_reg)
+-		/*
+-		 * Busy wait. Should never timeout, we add a timeout to
+-		 * prevent any sort of stall.
+-		 */
+-		regmap_read_poll_timeout(regmap, hd->status_reg, val,
+-					 !(val & BIT(hd->lock_bit)), 0,
+-					 100 * USEC_PER_MSEC);
+-	else
+-		udelay(60);
++	/*
++	 * Wait for PLL to lock. The vendor kernels of the first Krait SoCs do
++	 * not look at the lock bit and allow 60us: do so before trusting it.
++	 */
++	udelay(60);
++	if (hd->status_reg &&
++	    regmap_read_poll_timeout_atomic(regmap, hd->status_reg, val,
++					    val & BIT(hd->lock_bit), 1,
++					    USEC_PER_MSEC))
++		pr_err_ratelimited("%s: no lock, status 0x%x\n",
++				   clk_hw_get_name(hw), val);
+ 
+ 	/* Enable PLL output. */
+ 	regmap_update_bits(regmap, hd->mode_reg, PLL_OUTCTRL, PLL_OUTCTRL);
+-- 
+2.56.1
+

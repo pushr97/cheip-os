@@ -1,0 +1,31 @@
+From 9f594fb5dfd3389b6a5855f4189a6eaacb299a54 Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Tue, 22 Dec 2026 14:38:21 +0100
+Subject: [PATCH 118/118] ARM: dts: qcom: apq8064-lg-nexus4-mako: both sides of
+ the speaker
+
+The speaker amplifier has a differential input: with LINEOUT3 playing
+LINEOUT1 inverted the speaker is louder than with LINEOUT1 alone.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ arch/arm/boot/dts/qcom/qcom-apq8064-lg-nexus4-mako.dts | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/arch/arm/boot/dts/qcom/qcom-apq8064-lg-nexus4-mako.dts b/arch/arm/boot/dts/qcom/qcom-apq8064-lg-nexus4-mako.dts
+index 66f8d4a1c..875bd726b 100644
+--- a/arch/arm/boot/dts/qcom/qcom-apq8064-lg-nexus4-mako.dts
++++ b/arch/arm/boot/dts/qcom/qcom-apq8064-lg-nexus4-mako.dts
+@@ -62,7 +62,9 @@ sound {
+ 			  "Microphone", "Handset Mic",
+ 			  "Microphone", "Back Mic",
+ 			  "Microphone", "Headset Mic";
++		/* the amplifier is differential: LINEOUT3 can play LINEOUT1 inverted */
+ 		audio-routing = "Speaker Amp IN", "LINEOUT1",
++				"Speaker Amp IN", "LINEOUT3",
+ 				"Speaker", "Speaker Amp OUT",
+ 				"Earpiece", "EAR",
+ 				"Headphones", "HEADPHONE",
+-- 
+2.56.1
+

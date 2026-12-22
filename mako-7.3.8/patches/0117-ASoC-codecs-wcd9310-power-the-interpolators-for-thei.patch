@@ -1,0 +1,40 @@
+From 92dbf9c871d0c2c546ef025f0804aab3cedc59e4 Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Tue, 22 Dec 2026 14:38:20 +0100
+Subject: [PATCH 117/118] ASoC: codecs: wcd9310: power the interpolators for
+ their taps
+
+The taps on the first three playback mixers (RMIX1-3) read as silence
+unless the clock of the interpolator runs. It belongs to the next
+widget of the path: take them from there.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ sound/soc/codecs/wcd9310.c | 7 ++++---
+ 1 file changed, 4 insertions(+), 3 deletions(-)
+
+diff --git a/sound/soc/codecs/wcd9310.c b/sound/soc/codecs/wcd9310.c
+index df0faaa07..23240edf5 100644
+--- a/sound/soc/codecs/wcd9310.c
++++ b/sound/soc/codecs/wcd9310.c
+@@ -858,13 +858,14 @@ static const struct snd_soc_dapm_widget wcd9310_widgets[] = {
+ 	{ "LINEOUT" #n " DAC", NULL, "RX_BIAS" },			\
+ 	{ "LINEOUT" #n " DAC", NULL, source }
+ 
++/* The taps on the playback mixers need the clock of their interpolator */
+ #define WCD9310_SLIM_TX_ROUTES(n)					\
+ 	{ "SLIM TX" #n, NULL, "MCLK" },					\
+ 	{ "SLIM TX" #n, NULL, "SLIM TX" #n " MUX" },			\
+ 	{ "SLIM TX" #n " MUX", NULL, "CDC_CONN" },			\
+-	{ "SLIM TX" #n " MUX", "RMIX1", "RX1 MIX1" },			\
+-	{ "SLIM TX" #n " MUX", "RMIX2", "RX2 MIX1" },			\
+-	{ "SLIM TX" #n " MUX", "RMIX3", "RX3 MIX1" },			\
++	{ "SLIM TX" #n " MUX", "RMIX1", "RX1 MIX2" },			\
++	{ "SLIM TX" #n " MUX", "RMIX2", "RX2 MIX2" },			\
++	{ "SLIM TX" #n " MUX", "RMIX3", "RX3 MIX2" },			\
+ 	{ "SLIM TX" #n " MUX", "RMIX4", "RX4 MIX1" },			\
+ 	{ "SLIM TX" #n " MUX", "RMIX5", "RX5 MIX1" },			\
+ 	{ "SLIM TX" #n " MUX", "RMIX6", "RX6 MIX1" },			\
+-- 
+2.56.1
+

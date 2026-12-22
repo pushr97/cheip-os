@@ -11,7 +11,7 @@ STAGE=$ROOT/.k1-work/stage
 ART=$ROOT/k1-artifacts
 TAG=v7.3.8
 COMMIT=5c986616994475d0e5f56f22dfddd2fadcd2c07b
-REV=K66
+REV=K67
 mkdir -p "$ART" "$OUT" "$STAGE" "$ROOT/.ccache-k1"
 exec > >(tee "$ART/build.log") 2>&1
 
@@ -128,6 +128,8 @@ llvm-strings "$OUT/drivers/misc/nexus-camera-prova.ko" | grep -F 'spenta per il 
 # K66: l'audio: la scheda nel DT e il controller con le porte dati
 grep -F 'qcom,apq8064-sndcard' "$ROOT/.k1-work/mako-dtb.dts"
 llvm-strings "$OUT/drivers/slimbus/slim-qcom-ctrl.ko" | grep -F 'data ports %d-%d at logical address'
+# K67: l'attesa dell'aggancio dei PLL delle CPU con la condizione giusta
+llvm-strings "$OUT/drivers/clk/qcom/clk-hfpll.o" | grep -F 'no lock, status'
 cp "$OUT/arch/arm/boot/zImage" "$ART/zImage"
 cp "$OUT/arch/arm/boot/dts/qcom/qcom-apq8064-lg-nexus4-mako.dtb" "$ART/mako.dtb"
 cp "$OUT/Module.symvers" "$ART/Module.symvers"
