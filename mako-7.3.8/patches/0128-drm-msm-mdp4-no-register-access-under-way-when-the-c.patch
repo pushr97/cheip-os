@@ -1,0 +1,174 @@
+From a889bc59c04242c0c2287aee54c830295cb2b08e Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Thu, 24 Dec 2026 02:00:48 +0100
+Subject: [PATCH 128/128] drm/msm/mdp4: no register access under way when the
+ clocks stop
+
+On the Nexus 4 about one power cycle of the panel in forty ended with no
+vsync ever again and the panel on the underflow colour, or with the whole
+SoC hung.
+
+In the first case, every register read returned the value of the read
+before it: the register interface had an answer too many, and so
+mdp4_crtc_set_intf(), which reads, changes and writes back the interface
+selection, had sent the picture to an interface that does not exist. A
+reset of the interface (MDP_AHB_RESET) put the reads right again, and
+writing the correct selection brought the display back.
+
+The clocks had stopped in the middle of an access. Two were possible:
+
+ - writes are posted. The vblank worker enables the clocks, writes the
+   interrupt mask and disables them at once, at every power off;
+ - the interrupt handler can still run on another CPU.
+
+Read a register back before the clocks stop, and keep the interrupt
+disabled as long as they are off. Also use the same functions for the
+clocks inherited from the firmware, so that the count is right, and
+enable the clocks around the registration of the error handler, which
+writes the interrupt mask.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/gpu/drm/msm/disp/mdp4/mdp4_irq.c |  2 +
+ drivers/gpu/drm/msm/disp/mdp4/mdp4_kms.c | 49 ++++++++++++++++++------
+ drivers/gpu/drm/msm/disp/mdp4/mdp4_kms.h |  3 ++
+ 3 files changed, 42 insertions(+), 12 deletions(-)
+
+diff --git a/drivers/gpu/drm/msm/disp/mdp4/mdp4_irq.c b/drivers/gpu/drm/msm/disp/mdp4/mdp4_irq.c
+index ddcdd5e87..35dcc31d2 100644
+--- a/drivers/gpu/drm/msm/disp/mdp4/mdp4_irq.c
++++ b/drivers/gpu/drm/msm/disp/mdp4/mdp4_irq.c
+@@ -51,7 +51,9 @@ int mdp4_irq_postinstall(struct msm_kms *kms)
+ 	error_handler->irqmask = MDP4_IRQ_PRIMARY_INTF_UDERRUN |
+ 			MDP4_IRQ_EXTERNAL_INTF_UDERRUN;
+ 
++	mdp4_enable(mdp4_kms);
+ 	mdp_irq_register(mdp_kms, error_handler);
++	mdp4_disable(mdp4_kms);
+ 
+ 	return 0;
+ }
+diff --git a/drivers/gpu/drm/msm/disp/mdp4/mdp4_kms.c b/drivers/gpu/drm/msm/disp/mdp4/mdp4_kms.c
+index 9ca236e25..39e3540b7 100644
+--- a/drivers/gpu/drm/msm/disp/mdp4/mdp4_kms.c
++++ b/drivers/gpu/drm/msm/disp/mdp4/mdp4_kms.c
+@@ -195,10 +195,7 @@ static void mdp4_inherited_display_clocks_get(struct mdp4_kms *mdp4_kms)
+ {
+ 	mutex_lock(&mdp4_kms->clock_lock);
+ 
+-	clk_prepare_enable(mdp4_kms->clk);
+-	clk_prepare_enable(mdp4_kms->pclk);
+-	clk_prepare_enable(mdp4_kms->lut_clk);
+-	clk_prepare_enable(mdp4_kms->axi_clk);
++	mdp4_enable(mdp4_kms);
+ 
+ 	/*
+ 	 * Keep every clock the inherited scanout runs on, the AXI bus clock
+@@ -212,10 +209,7 @@ static void mdp4_inherited_display_clocks_get(struct mdp4_kms *mdp4_kms)
+ 		mdp4_kms->inherited_display_clocks_held = true;
+ 		mdp4_inherited_scanout_to_overlay(mdp4_kms);
+ 	} else {
+-		clk_disable_unprepare(mdp4_kms->clk);
+-		clk_disable_unprepare(mdp4_kms->pclk);
+-		clk_disable_unprepare(mdp4_kms->lut_clk);
+-		clk_disable_unprepare(mdp4_kms->axi_clk);
++		mdp4_disable(mdp4_kms);
+ 	}
+ 
+ 	mutex_unlock(&mdp4_kms->clock_lock);
+@@ -227,10 +221,7 @@ void mdp4_inherited_display_clocks_put(struct mdp4_kms *mdp4_kms)
+ 	if (!mdp4_kms->inherited_display_clocks_held)
+ 		goto unlock;
+ 
+-	clk_disable_unprepare(mdp4_kms->clk);
+-	clk_disable_unprepare(mdp4_kms->pclk);
+-	clk_disable_unprepare(mdp4_kms->lut_clk);
+-	clk_disable_unprepare(mdp4_kms->axi_clk);
++	mdp4_disable(mdp4_kms);
+ 	mdp4_kms->inherited_display_clocks_held = false;
+ 
+ unlock:
+@@ -293,25 +284,58 @@ static const struct mdp_kms_funcs kms_funcs = {
+ 
+ int mdp4_disable(struct mdp4_kms *mdp4_kms)
+ {
++	struct msm_kms *kms = &mdp4_kms->base.base;
++
+ 	DBG("");
+ 
++	mutex_lock(&mdp4_kms->enable_lock);
++
++	/*
++	 * No register access may be under way when the clocks stop. One that is
++	 * cut in the middle hangs the whole bus, or leaves the register
++	 * interface one answer behind: from then on every read gives the value
++	 * of the one before it, and the next read-modify-write breaks the
++	 * configuration.
++	 *
++	 * So keep the interrupt handler out, on whichever CPU it runs, and read
++	 * something back, because writes are posted.
++	 */
++	if (!--mdp4_kms->enable_count && kms->irq_requested) {
++		disable_irq(kms->irq);
++		mdp4_kms->irq_off = true;
++	}
++	mdp4_read(mdp4_kms, REG_MDP4_VERSION);
++
+ 	clk_disable_unprepare(mdp4_kms->clk);
+ 	clk_disable_unprepare(mdp4_kms->pclk);
+ 	clk_disable_unprepare(mdp4_kms->lut_clk);
+ 	clk_disable_unprepare(mdp4_kms->axi_clk);
+ 
++	mutex_unlock(&mdp4_kms->enable_lock);
++
+ 	return 0;
+ }
+ 
+ int mdp4_enable(struct mdp4_kms *mdp4_kms)
+ {
++	struct msm_kms *kms = &mdp4_kms->base.base;
++
+ 	DBG("");
+ 
++	mutex_lock(&mdp4_kms->enable_lock);
++
+ 	clk_prepare_enable(mdp4_kms->clk);
+ 	clk_prepare_enable(mdp4_kms->pclk);
+ 	clk_prepare_enable(mdp4_kms->lut_clk);
+ 	clk_prepare_enable(mdp4_kms->axi_clk);
+ 
++	if (!mdp4_kms->enable_count++ && mdp4_kms->irq_off) {
++		mdp4_kms->irq_off = false;
++		enable_irq(kms->irq);
++	}
++
++	mutex_unlock(&mdp4_kms->enable_lock);
++
+ 	return 0;
+ }
+ 
+@@ -634,6 +658,7 @@ static int mdp4_probe(struct platform_device *pdev)
+ 		return -ENOMEM;
+ 
+ 	mutex_init(&mdp4_kms->clock_lock);
++	mutex_init(&mdp4_kms->enable_lock);
+ 
+ 	mdp4_kms->mmio = msm_ioremap(pdev, NULL);
+ 	if (IS_ERR(mdp4_kms->mmio))
+diff --git a/drivers/gpu/drm/msm/disp/mdp4/mdp4_kms.h b/drivers/gpu/drm/msm/disp/mdp4/mdp4_kms.h
+index 289b5b476..cd7454397 100644
+--- a/drivers/gpu/drm/msm/disp/mdp4/mdp4_kms.h
++++ b/drivers/gpu/drm/msm/disp/mdp4/mdp4_kms.h
+@@ -34,6 +34,9 @@ struct mdp4_kms {
+ 	struct clk *lut_clk;
+ 	struct clk *axi_clk;
+ 	struct mutex clock_lock;
++	struct mutex enable_lock;	/* the two below */
++	unsigned int enable_count;
++	bool irq_off;
+ 	bool inherited_display_clocks_held;
+ 	unsigned int crtc_bus_count;
+ 
+-- 
+2.56.1
+

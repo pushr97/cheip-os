@@ -1,7 +1,7 @@
-From 9430b87b30519072af9e5e25c88f951e024944de Mon Sep 17 00:00:00 2001
+From 6ff13d4fa919a568ace19fabbf88de1cc4ba28d5 Mon Sep 17 00:00:00 2001
 From: Project Nexus <nexus@localhost>
 Date: Thu, 24 Dec 2026 01:53:51 +0100
-Subject: [PATCH 126/126] power: supply: qcom_pm8921_charger: report the
+Subject: [PATCH 125/128] power: supply: qcom_pm8921_charger: report the
  coulomb counter
 
 The battery monitoring system adds up the charge by itself, also while

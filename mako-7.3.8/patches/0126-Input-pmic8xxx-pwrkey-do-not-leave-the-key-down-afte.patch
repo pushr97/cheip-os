@@ -1,0 +1,126 @@
+From b282c817551a635b5735522ed6f81b15b5c1c2d6 Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Thu, 24 Dec 2026 02:00:27 +0100
+Subject: [PATCH 126/128] Input: pmic8xxx-pwrkey - do not leave the key down
+ after a wakeup
+
+A short press that wakes the system up is over by the time the
+interrupts are handled again. The release has the lower number, so it is
+handled first and dropped, as the key was not down yet; then the press
+reports a key that stays down. Look at the line after a press and report
+the release right away when the key is up already.
+
+Report the press as a wakeup event too, so that it stops a suspend that
+is about to start and user space can tell what woke the system up.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/input/misc/pmic8xxx-pwrkey.c | 33 ++++++++++++++++++++++------
+ 1 file changed, 26 insertions(+), 7 deletions(-)
+
+diff --git a/drivers/input/misc/pmic8xxx-pwrkey.c b/drivers/input/misc/pmic8xxx-pwrkey.c
+index c406a1cca..8953af85a 100644
+--- a/drivers/input/misc/pmic8xxx-pwrkey.c
++++ b/drivers/input/misc/pmic8xxx-pwrkey.c
+@@ -9,6 +9,7 @@
+ #include <linux/input.h>
+ #include <linux/interrupt.h>
+ #include <linux/platform_device.h>
++#include <linux/pm_wakeup.h>
+ #include <linux/regmap.h>
+ #include <linux/log2.h>
+ #include <linux/of.h>
+@@ -69,29 +70,45 @@
+ 
+ /**
+  * struct pmic8xxx_pwrkey - pmic8xxx pwrkey information
++ * @input: the key
+  * @key_press_irq: key press irq number
+  * @regmap: device regmap
+  * @shutdown_fn: shutdown configuration function
+  */
+ struct pmic8xxx_pwrkey {
++	struct input_dev *input;
+ 	int key_press_irq;
+ 	struct regmap *regmap;
+ 	int (*shutdown_fn)(struct pmic8xxx_pwrkey *, bool);
+ };
+ 
+-static irqreturn_t pwrkey_press_irq(int irq, void *_pwr)
++static irqreturn_t pwrkey_press_irq(int irq, void *_pwrkey)
+ {
+-	struct input_dev *pwr = _pwr;
++	struct pmic8xxx_pwrkey *pwrkey = _pwrkey;
++	struct input_dev *pwr = pwrkey->input;
++	bool down;
+ 
++	pm_wakeup_event(pwr->dev.parent, 0);
+ 	input_report_key(pwr, KEY_POWER, 1);
+ 	input_sync(pwr);
+ 
++	/*
++	 * A short press that wakes the system up is over by the time the
++	 * interrupts are handled, and the release comes first, or not at all.
++	 * Do not leave the key down.
++	 */
++	if (!irq_get_irqchip_state(irq, IRQCHIP_STATE_LINE_LEVEL, &down) && !down) {
++		input_report_key(pwr, KEY_POWER, 0);
++		input_sync(pwr);
++	}
++
+ 	return IRQ_HANDLED;
+ }
+ 
+-static irqreturn_t pwrkey_release_irq(int irq, void *_pwr)
++static irqreturn_t pwrkey_release_irq(int irq, void *_pwrkey)
+ {
+-	struct input_dev *pwr = _pwr;
++	struct pmic8xxx_pwrkey *pwrkey = _pwrkey;
++	struct input_dev *pwr = pwrkey->input;
+ 
+ 	input_report_key(pwr, KEY_POWER, 0);
+ 	input_sync(pwr);
+@@ -372,11 +389,14 @@ static int pmic8xxx_pwrkey_probe(struct platform_device *pdev)
+ 		return -ENOMEM;
+ 	}
+ 
++	pwrkey->input = pwr;
+ 	input_set_capability(pwr, EV_KEY, KEY_POWER);
+ 
+ 	pwr->name = "pmic8xxx_pwrkey";
+ 	pwr->phys = "pmic8xxx_pwrkey/input0";
+ 
++	device_init_wakeup(&pdev->dev, 1);
++
+ 	delay = (kpd_delay << 6) / USEC_PER_SEC;
+ 	delay = ilog2(delay);
+ 
+@@ -401,7 +421,7 @@ static int pmic8xxx_pwrkey_probe(struct platform_device *pdev)
+ 
+ 	err = devm_request_irq(&pdev->dev, key_press_irq, pwrkey_press_irq,
+ 			       IRQF_TRIGGER_RISING,
+-			       "pmic8xxx_pwrkey_press", pwr);
++			       "pmic8xxx_pwrkey_press", pwrkey);
+ 	if (err) {
+ 		dev_err(&pdev->dev, "Can't get %d IRQ for pwrkey: %d\n",
+ 			key_press_irq, err);
+@@ -410,7 +430,7 @@ static int pmic8xxx_pwrkey_probe(struct platform_device *pdev)
+ 
+ 	err = devm_request_irq(&pdev->dev, key_release_irq, pwrkey_release_irq,
+ 			       IRQF_TRIGGER_RISING,
+-			       "pmic8xxx_pwrkey_release", pwr);
++			       "pmic8xxx_pwrkey_release", pwrkey);
+ 	if (err) {
+ 		dev_err(&pdev->dev, "Can't get %d IRQ for pwrkey: %d\n",
+ 			key_release_irq, err);
+@@ -424,7 +444,6 @@ static int pmic8xxx_pwrkey_probe(struct platform_device *pdev)
+ 	}
+ 
+ 	platform_set_drvdata(pdev, pwrkey);
+-	device_init_wakeup(&pdev->dev, 1);
+ 
+ 	return 0;
+ }
+-- 
+2.56.1
+
