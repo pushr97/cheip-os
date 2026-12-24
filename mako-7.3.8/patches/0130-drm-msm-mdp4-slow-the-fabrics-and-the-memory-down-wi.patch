@@ -1,6 +1,6 @@
-From dd7ae22a66eedf485e71186f501207b93a809a10 Mon Sep 17 00:00:00 2001
+From f8c6b60c620384dcd1109fab5d5502c8b445976e Mon Sep 17 00:00:00 2001
 From: Project Nexus <nexus@localhost>
-Date: Thu, 24 Dec 2026 11:50:57 +0100
+Date: Thu, 24 Dec 2026 13:46:09 +0100
 Subject: [PATCH] drm/msm/mdp4: slow the fabrics and the memory down with the
  screen off
 
@@ -17,9 +17,9 @@ up again.
 Co-Authored-By: Claude Code <noreply@anthropic.com>
 ---
  .../dts/qcom/qcom-apq8064-lg-nexus4-mako.dts  | 19 ++++++
- drivers/gpu/drm/msm/disp/mdp4/mdp4_kms.c      | 62 ++++++++++++++++++-
+ drivers/gpu/drm/msm/disp/mdp4/mdp4_kms.c      | 63 ++++++++++++++++++-
  drivers/gpu/drm/msm/disp/mdp4/mdp4_kms.h      |  3 +
- 3 files changed, 83 insertions(+), 1 deletion(-)
+ 3 files changed, 84 insertions(+), 1 deletion(-)
 
 diff --git a/arch/arm/boot/dts/qcom/qcom-apq8064-lg-nexus4-mako.dts b/arch/arm/boot/dts/qcom/qcom-apq8064-lg-nexus4-mako.dts
 index 875bd726b..7d757c7f3 100644
@@ -52,10 +52,10 @@ index 875bd726b..7d757c7f3 100644
  	remote-endpoint = <&dsi0_in>;
  };
 diff --git a/drivers/gpu/drm/msm/disp/mdp4/mdp4_kms.c b/drivers/gpu/drm/msm/disp/mdp4/mdp4_kms.c
-index 9ca236e25..2fb7c1438 100644
+index 9ca236e25..a8261d31b 100644
 --- a/drivers/gpu/drm/msm/disp/mdp4/mdp4_kms.c
 +++ b/drivers/gpu/drm/msm/disp/mdp4/mdp4_kms.c
-@@ -118,14 +118,69 @@ static long mdp4_round_pixclk(struct msm_kms *kms, unsigned long rate,
+@@ -118,14 +118,70 @@ static long mdp4_round_pixclk(struct msm_kms *kms, unsigned long rate,
  	}
  }
  
@@ -64,7 +64,8 @@ index 9ca236e25..2fb7c1438 100644
 + * processor votes for, and there is no interconnect driver for APQ8064 to ask
 + * for less. The scanout is the only user that cannot wait, so vote for full
 + * speed while a CRTC is on and for this otherwise. Going lower saves nothing
-+ * more on the Nexus 4: 133 MHz for the memory draws the same as 200.
++ * more on the Nexus 4: 133 MHz for the memory draws the same as 200. The RPM
++ * rounds up to its next step, so 133333 kHz would give 160 MHz.
 + */
 +static const struct {
 +	const char *id;
@@ -72,8 +73,8 @@ index 9ca236e25..2fb7c1438 100644
 +} mdp4_bus_votes[] = {
 +	{ "ebi1",  200000000 },
 +	{ "afab",  200000000 },
-+	{ "mmfab", 133333333 },
-+	{ "sfab",  133333333 },
++	{ "mmfab", 133000000 },
++	{ "sfab",  133000000 },
 +};
 +
 +static void mdp4_bus_vote(struct mdp4_kms *mdp4_kms, bool active)
@@ -126,7 +127,7 @@ index 9ca236e25..2fb7c1438 100644
  
  	if (!ret)
  		mdp4_kms->crtc_bus_count++;
-@@ -146,6 +201,7 @@ void mdp4_crtc_bus_put(struct mdp4_kms *mdp4_kms)
+@@ -146,6 +202,7 @@ void mdp4_crtc_bus_put(struct mdp4_kms *mdp4_kms)
  		goto unlock;
  
  	clk_disable_unprepare(mdp4_kms->axi_clk);
@@ -134,7 +135,7 @@ index 9ca236e25..2fb7c1438 100644
  
  unlock:
  	mutex_unlock(&mdp4_kms->clock_lock);
-@@ -673,6 +729,10 @@ static int mdp4_probe(struct platform_device *pdev)
+@@ -673,6 +730,10 @@ static int mdp4_probe(struct platform_device *pdev)
  	if (IS_ERR(mdp4_kms->lut_clk))
  		return dev_err_probe(dev, PTR_ERR(mdp4_kms->lut_clk), "failed to get lut_clk\n");
  
