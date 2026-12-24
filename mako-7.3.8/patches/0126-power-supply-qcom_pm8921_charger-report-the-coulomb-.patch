@@ -1,0 +1,147 @@
+From 9430b87b30519072af9e5e25c88f951e024944de Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Thu, 24 Dec 2026 01:53:51 +0100
+Subject: [PATCH 126/126] power: supply: qcom_pm8921_charger: report the
+ coulomb counter
+
+The battery monitoring system adds up the charge by itself, also while
+the system sleeps, when nothing can sample current_now. Report it as
+charge_counter, to measure what suspend draws.
+
+Set up the mutex before the power supplies are registered: their
+properties can be read from then on.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/power/supply/qcom_pm8921_charger.c | 73 +++++++++++++++++++++-
+ 1 file changed, 72 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/power/supply/qcom_pm8921_charger.c b/drivers/power/supply/qcom_pm8921_charger.c
+index dd44b98aa..f53d8d46d 100644
+--- a/drivers/power/supply/qcom_pm8921_charger.c
++++ b/drivers/power/supply/qcom_pm8921_charger.c
+@@ -25,6 +25,11 @@
+  * resistance from "monitored-battery", the capacity estimate then reads the
+  * open circuit voltage table at the voltage less the IR drop.
+  *
++ * The coulomb counter behind the same ADC adds up the charge by itself, also
++ * while the system sleeps, and is reported as charge_counter. Its ADC offset is
++ * not trimmed, so it drifts at a constant rate: only differences between two
++ * readings, less the drift measured at a known current, mean something.
++ *
+  * The USB input is also reported through extcon. The USB controller powers
+  * its PHY down when the cable goes away, and a powered down PHY cannot see
+  * the cable come back, so the controller has to learn about it from here.
+@@ -201,6 +206,21 @@ static const char * const pm8921_chg_irq_names[IRQ_COUNT] = {
+ #define CCADC_RSENSE_MOHM	10	/* Nexus 4 and other APQ8064 boards */
+ #define CCADC_CALIB_MS		(10 * 60 * 1000)
+ 
++/* Coulomb counter of the battery monitoring system (vendor pm8921-bms) */
++#define BMS_CONTROL		0x224
++#define  BMS_EN			BIT(7)
++#define  BMS_OUTPUT_SEL		GENMASK(4, 2)
++#define   BMS_OUTPUT_CC_MSB	0x3
++#define   BMS_OUTPUT_CC_LSB	0x4
++#define  BMS_HOLD_OUTPUT	BIT(1)
++#define  BMS_EN_PON_HS		BIT(0)
++#define BMS_OUTPUT0		0x230
++#define BMS_OUTPUT1		0x231
++/* one count: 86.8056 uV for 56 ticks of the 32764 Hz sleep clock */
++#define BMS_CC_NV_PER_COUNT	86806
++#define BMS_CC_TICKS		56
++#define BMS_CC_CLK_HZ		32764
++
+ static const unsigned int pm8921_chg_extcon_cable[] = {
+ 	EXTCON_USB,
+ 	EXTCON_NONE,
+@@ -927,6 +947,50 @@ static void pm8921_chg_check_limit(struct pm8921_chg *chg)
+ 	}
+ }
+ 
++static int pm8921_bms_output(struct pm8921_chg *chg, unsigned int sel, u16 *val)
++{
++	unsigned int lsb, msb;
++	int ret;
++
++	ret = regmap_update_bits(chg->regmap, BMS_CONTROL, BMS_OUTPUT_SEL,
++				 FIELD_PREP(BMS_OUTPUT_SEL, sel));
++	if (!ret)
++		ret = regmap_read(chg->regmap, BMS_OUTPUT0, &lsb);
++	if (!ret)
++		ret = regmap_read(chg->regmap, BMS_OUTPUT1, &msb);
++	if (!ret)
++		*val = (msb & 0xff) << 8 | (lsb & 0xff);
++	return ret;
++}
++
++/* Charge gone into the battery in uAh, from an arbitrary start */
++static int pm8921_chg_read_cc(struct pm8921_chg *chg, int *uah)
++{
++	u16 msw, lsw;
++	s64 nv;
++	int ret;
++
++	mutex_lock(&chg->ccadc_lock);
++	ret = regmap_update_bits(chg->regmap, BMS_CONTROL, BMS_HOLD_OUTPUT, BMS_HOLD_OUTPUT);
++	if (ret)
++		goto out;
++	ret = pm8921_bms_output(chg, BMS_OUTPUT_CC_LSB, &lsw);
++	if (!ret)
++		ret = pm8921_bms_output(chg, BMS_OUTPUT_CC_MSB, &msw);
++	regmap_update_bits(chg->regmap, BMS_CONTROL, BMS_HOLD_OUTPUT, 0);
++	if (ret)
++		goto out;
++	/* the hardware counts the charge taken out */
++	nv = -(s64)(s32)((u32)msw << 16 | lsw) * BMS_CC_NV_PER_COUNT;
++	if (chg->ccadc_ok)
++		nv = div_s64(nv * (CCADC_GAIN_REF_UV / 100), chg->ccadc_gain_uv / 100);
++	/* nV * ticks / Hz = nVs; / 3600 = nVh; / mOhm = uAh */
++	*uah = div_s64(nv * BMS_CC_TICKS, BMS_CC_CLK_HZ * 3600 * CCADC_RSENSE_MOHM);
++out:
++	mutex_unlock(&chg->ccadc_lock);
++	return ret;
++}
++
+ static int pm8921_chg_bat_get(struct power_supply *psy,
+ 			      enum power_supply_property psp,
+ 			      union power_supply_propval *val)
+@@ -940,6 +1004,8 @@ static int pm8921_chg_bat_get(struct power_supply *psy,
+ 		return 0;
+ 	case POWER_SUPPLY_PROP_CURRENT_NOW:
+ 		return pm8921_chg_read_ibat(chg, &val->intval);
++	case POWER_SUPPLY_PROP_CHARGE_COUNTER:
++		return pm8921_chg_read_cc(chg, &val->intval);
+ 	case POWER_SUPPLY_PROP_HEALTH:
+ 		val->intval = pm8921_chg_health(chg);
+ 		return 0;
+@@ -1018,6 +1084,7 @@ static const enum power_supply_property pm8921_chg_usb_props[] = {
+ 
+ static const enum power_supply_property pm8921_chg_bat_props[] = {
+ 	POWER_SUPPLY_PROP_CURRENT_NOW,
++	POWER_SUPPLY_PROP_CHARGE_COUNTER,
+ 	POWER_SUPPLY_PROP_STATUS,
+ 	POWER_SUPPLY_PROP_HEALTH,
+ 	POWER_SUPPLY_PROP_PRESENT,
+@@ -1149,6 +1216,9 @@ static int pm8921_chg_probe(struct platform_device *pdev)
+ 
+ 	cfg.drv_data = chg;
+ 	cfg.fwnode = dev_fwnode(dev);
++	ret = devm_mutex_init(dev, &chg->ccadc_lock);
++	if (ret)
++		return ret;
+ 	chg->usb_psy = devm_power_supply_register(dev, &pm8921_chg_usb_desc, &cfg);
+ 	if (IS_ERR(chg->usb_psy))
+ 		return dev_err_probe(dev, PTR_ERR(chg->usb_psy), "usb supply\n");
+@@ -1160,7 +1230,8 @@ static int pm8921_chg_probe(struct platform_device *pdev)
+ 	ret = devm_delayed_work_autocancel(dev, &chg->poll, pm8921_chg_poll);
+ 	if (ret)
+ 		return ret;
+-	ret = devm_mutex_init(dev, &chg->ccadc_lock);
++	ret = regmap_update_bits(chg->regmap, BMS_CONTROL, BMS_EN | BMS_EN_PON_HS,
++				 BMS_EN | BMS_EN_PON_HS);
+ 	if (ret)
+ 		return ret;
+ 	ret = devm_delayed_work_autocancel(dev, &chg->ccadc_calib, pm8921_ccadc_calibrate);
+-- 
+2.56.1
+

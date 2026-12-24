@@ -1,0 +1,141 @@
+From 74436fc545405a166788f0aae38262516e35db1e Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Thu, 24 Dec 2026 01:53:50 +0100
+Subject: [PATCH 125/126] drm/msm/mdp4: take the pipes off the mixer before
+ stopping DSI
+
+The interface stops at a vsync, when the pipes are already fetching the
+next frame, and the clocks were then gated in the middle of it. On the
+Nexus 4 about one power cycle of the panel in forty ended with the
+display engine stuck on the underflow colour, or with the whole SoC hung.
+
+Do as the vendor driver does: empty the mixer, let that latch and the
+frame under way finish, and only then stop the interface. Underruns are
+expected in between, so do not report them.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/gpu/drm/msm/disp/mdp4/mdp4_crtc.c     | 46 ++++++++++++++++++-
+ .../gpu/drm/msm/disp/mdp4/mdp4_dsi_encoder.c  |  6 +++
+ drivers/gpu/drm/msm/disp/mdp4/mdp4_kms.h      |  2 +
+ 3 files changed, 52 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/gpu/drm/msm/disp/mdp4/mdp4_crtc.c b/drivers/gpu/drm/msm/disp/mdp4/mdp4_crtc.c
+index 9e2e9b616..f99b63589 100644
+--- a/drivers/gpu/drm/msm/disp/mdp4/mdp4_crtc.c
++++ b/drivers/gpu/drm/msm/disp/mdp4/mdp4_crtc.c
+@@ -141,8 +141,10 @@ static const int idxs[] = {
+  * the planes attached to them
+  *
+  * TODO may possibly need some extra locking here
++ *
++ * The planes of a crtc that is @stopping, if any, are left out.
+  */
+-static void setup_mixer(struct mdp4_kms *mdp4_kms)
++static void setup_mixer(struct mdp4_kms *mdp4_kms, struct drm_crtc *stopping)
+ {
+ 	struct drm_mode_config *config = &mdp4_kms->dev->mode_config;
+ 	struct drm_crtc *crtc;
+@@ -155,6 +157,9 @@ static void setup_mixer(struct mdp4_kms *mdp4_kms)
+ 		struct mdp4_crtc *mdp4_crtc = to_mdp4_crtc(crtc);
+ 		struct drm_plane *plane;
+ 
++		if (crtc == stopping)
++			continue;
++
+ 		drm_atomic_crtc_for_each_plane(plane, crtc) {
+ 			enum mdp4_pipe pipe_id = mdp4_plane_pipe(plane);
+ 			int idx = idxs[pipe_id];
+@@ -211,7 +216,7 @@ static void blend_setup(struct drm_crtc *crtc)
+ 		mdp4_write(mdp4_kms, REG_MDP4_OVLP_STAGE_TRANSP_HIGH1(ovlp, i), 0);
+ 	}
+ 
+-	setup_mixer(mdp4_kms);
++	setup_mixer(mdp4_kms, NULL);
+ }
+ 
+ static void mdp4_crtc_mode_set_nofb(struct drm_crtc *crtc)
+@@ -638,6 +643,43 @@ void mdp4_crtc_set_intf(struct drm_crtc *crtc, enum mdp4_intf intf, int mixer)
+ 	mdp4_write(mdp4_kms, REG_MDP4_DISP_INTF_SEL, intf_sel);
+ }
+ 
++/*
++ * Take the pipes of a crtc off its mixer, before its interface (whose vsync is
++ * @vsync) stops and its clocks are gated.
++ *
++ * An interface stops at a vsync, and by then the pipes are already fetching the
++ * next frame, which nobody will take. The clocks were then gated with the pipes
++ * in the middle of a frame: on the Nexus 4 about one power cycle of the panel
++ * in forty ended with the display engine stuck, no frame ever done again and
++ * the panel on the underflow colour, or with the whole multimedia bus dead.
++ * The vendor driver empties the mixer first, and then turns the power domain
++ * off, which mainline cannot do yet.
++ *
++ * The next atomic flush of the crtc stages the pipes again.
++ */
++void mdp4_crtc_stop_pipes(struct drm_crtc *crtc, uint32_t vsync)
++{
++	struct mdp4_kms *mdp4_kms = get_kms(crtc);
++
++	/* an empty mixer gives no pixels: underruns are expected from here on */
++	mdp_irq_unregister(&mdp4_kms->base, &mdp4_kms->error_handler);
++
++	setup_mixer(mdp4_kms, crtc);
++	crtc_flush(crtc);
++
++	/* one vsync to latch it, one more for the frame that was under way */
++	mdp_irq_wait(&mdp4_kms->base, vsync);
++	mdp_irq_wait(&mdp4_kms->base, vsync);
++}
++
++/* The interface has stopped: errors matter again. */
++void mdp4_crtc_pipes_stopped(struct drm_crtc *crtc)
++{
++	struct mdp4_kms *mdp4_kms = get_kms(crtc);
++
++	mdp_irq_register(&mdp4_kms->base, &mdp4_kms->error_handler);
++}
++
+ void mdp4_crtc_wait_for_commit_done(struct drm_crtc *crtc)
+ {
+ 	/* wait_for_flush_done is the only case for now.
+diff --git a/drivers/gpu/drm/msm/disp/mdp4/mdp4_dsi_encoder.c b/drivers/gpu/drm/msm/disp/mdp4/mdp4_dsi_encoder.c
+index 74dafe710..b4c168713 100644
+--- a/drivers/gpu/drm/msm/disp/mdp4/mdp4_dsi_encoder.c
++++ b/drivers/gpu/drm/msm/disp/mdp4/mdp4_dsi_encoder.c
+@@ -88,6 +88,9 @@ static void mdp4_dsi_encoder_disable(struct drm_encoder *encoder)
+ 	if (!mdp4_dsi_encoder->enabled)
+ 		return;
+ 
++	if (encoder->crtc)
++		mdp4_crtc_stop_pipes(encoder->crtc, MDP4_IRQ_PRIMARY_VSYNC);
++
+ 	mdp4_write(mdp4_kms, REG_MDP4_DSI_ENABLE, 0);
+ 
+ 	/*
+@@ -100,6 +103,9 @@ static void mdp4_dsi_encoder_disable(struct drm_encoder *encoder)
+ 	 */
+ 	mdp_irq_wait(&mdp4_kms->base, MDP4_IRQ_PRIMARY_VSYNC);
+ 
++	if (encoder->crtc)
++		mdp4_crtc_pipes_stopped(encoder->crtc);
++
+ 	mdp4_dsi_encoder->enabled = false;
+ }
+ 
+diff --git a/drivers/gpu/drm/msm/disp/mdp4/mdp4_kms.h b/drivers/gpu/drm/msm/disp/mdp4/mdp4_kms.h
+index 289b5b476..fe529db03 100644
+--- a/drivers/gpu/drm/msm/disp/mdp4/mdp4_kms.h
++++ b/drivers/gpu/drm/msm/disp/mdp4/mdp4_kms.h
+@@ -191,6 +191,8 @@ struct drm_plane *mdp4_plane_init(struct drm_device *dev,
+ uint32_t mdp4_crtc_vblank(struct drm_crtc *crtc);
+ void mdp4_crtc_set_config(struct drm_crtc *crtc, uint32_t config);
+ void mdp4_crtc_set_intf(struct drm_crtc *crtc, enum mdp4_intf intf, int mixer);
++void mdp4_crtc_stop_pipes(struct drm_crtc *crtc, uint32_t vsync);
++void mdp4_crtc_pipes_stopped(struct drm_crtc *crtc);
+ void mdp4_crtc_wait_for_commit_done(struct drm_crtc *crtc);
+ struct drm_crtc *mdp4_crtc_init(struct drm_device *dev,
+ 		struct drm_plane *plane, int ovlp_id,
+-- 
+2.56.1
+
