@@ -1,0 +1,97 @@
+From 9e6d0b0e712f4eae068deaca05f2fd98ce0dd9ea Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Thu, 24 Dec 2026 14:17:44 +0100
+Subject: [PATCH] drm/msm/mdp4: trial knobs for the idle bus votes
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/gpu/drm/msm/disp/mdp4/mdp4_kms.c | 31 +++++++++++++++++-------
+ 1 file changed, 22 insertions(+), 9 deletions(-)
+
+diff --git a/drivers/gpu/drm/msm/disp/mdp4/mdp4_kms.c b/drivers/gpu/drm/msm/disp/mdp4/mdp4_kms.c
+index 6c4e10e73..7c752828a 100644
+--- a/drivers/gpu/drm/msm/disp/mdp4/mdp4_kms.c
++++ b/drivers/gpu/drm/msm/disp/mdp4/mdp4_kms.c
+@@ -128,25 +128,32 @@ static long mdp4_round_pixclk(struct msm_kms *kms, unsigned long rate,
+  */
+ static const struct {
+ 	const char *id;
+-	unsigned long idle_rate;
+ } mdp4_bus_votes[] = {
+-	{ "ebi1",  200000000 },
+-	{ "afab",  200000000 },
+-	{ "mmfab", 133000000 },
+-	{ "sfab",  133000000 },
++	{ "ebi1" }, { "afab" }, { "mmfab" }, { "sfab" },
+ };
+ 
++/* Trial knobs. Change them with the screen on. */
++static unsigned int mdp4_bus_idle_khz[4] = { 200000, 200000, 133000, 133000 };
++module_param_array(mdp4_bus_idle_khz, uint, NULL, 0644);
++MODULE_PARM_DESC(mdp4_bus_idle_khz, "ebi1, afab, mmfab, sfab with the screen off (0 = full speed)");
++static bool mdp4_bus_late;
++module_param(mdp4_bus_late, bool, 0644);
++MODULE_PARM_DESC(mdp4_bus_late, "vote while the MDP clocks already run, as K83 and K84 did");
++static bool mdp4_bus_slow;
++
+ static void mdp4_bus_vote(struct mdp4_kms *mdp4_kms, bool active)
+ {
+ 	int i, ret;
+ 
+ 	for (i = 0; i < ARRAY_SIZE(mdp4_bus_votes); i++) {
+ 		ret = clk_set_rate(mdp4_kms->bus_votes[i].clk,
+-				   active ? INT_MAX : mdp4_bus_votes[i].idle_rate);
++				   active || !mdp4_bus_idle_khz[i] ? INT_MAX :
++				   mdp4_bus_idle_khz[i] * 1000UL);
+ 		if (ret)
+ 			DRM_DEV_ERROR(mdp4_kms->dev->dev, "%s vote: %d\n",
+ 				      mdp4_bus_votes[i].id, ret);
+ 	}
++	mdp4_bus_slow = !active;
+ }
+ 
+ /*
+@@ -178,8 +185,11 @@ void mdp4_crtc_bus_get(struct mdp4_kms *mdp4_kms)
+ 
+ 	mutex_lock(&mdp4_kms->clock_lock);
+ 
+-	if (!mdp4_kms->crtc_bus_count)
++	if (!mdp4_kms->crtc_bus_count) {
++		if (mdp4_bus_slow)
++			mdp4_bus_vote(mdp4_kms, true);
+ 		ret = clk_prepare_enable(mdp4_kms->axi_clk);
++	}
+ 
+ 	if (!ret)
+ 		mdp4_kms->crtc_bus_count++;
+@@ -200,6 +210,8 @@ void mdp4_crtc_bus_put(struct mdp4_kms *mdp4_kms)
+ 		goto unlock;
+ 
+ 	clk_disable_unprepare(mdp4_kms->axi_clk);
++	if (mdp4_bus_late)
++		mdp4_bus_vote(mdp4_kms, false);
+ 
+ unlock:
+ 	mutex_unlock(&mdp4_kms->clock_lock);
+@@ -358,7 +370,8 @@ int mdp4_disable(struct mdp4_kms *mdp4_kms)
+ 
+ 	/* Only now: the fabrics must not change speed under a running MDP. */
+ 	mdp4_kms->enable_count--;
+-	if (!mdp4_kms->enable_count && !mdp4_kms->inherited_display_clocks_held)
++	if (!mdp4_kms->enable_count && !mdp4_kms->inherited_display_clocks_held &&
++	    !mdp4_bus_late)
+ 		mdp4_bus_vote(mdp4_kms, false);
+ 
+ 	mutex_unlock(&mdp4_kms->clock_lock);
+@@ -372,7 +385,7 @@ int mdp4_enable(struct mdp4_kms *mdp4_kms)
+ 
+ 	mutex_lock(&mdp4_kms->clock_lock);
+ 
+-	if (!mdp4_kms->enable_count)
++	if (!mdp4_kms->enable_count && mdp4_bus_slow && !mdp4_bus_late)
+ 		mdp4_bus_vote(mdp4_kms, true);
+ 	mdp4_kms->enable_count++;
+ 
+-- 
+2.56.1
+
