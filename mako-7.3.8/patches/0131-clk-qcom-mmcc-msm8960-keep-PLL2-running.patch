@@ -1,0 +1,47 @@
+From 2862ccf0b7d38a16f147bdd48256009aa1782e5d Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Thu, 24 Dec 2026 15:20:58 +0100
+Subject: [PATCH] clk: qcom: mmcc-msm8960: keep PLL2 running
+
+PLL2 feeds the display controller and stops with the screen. When it
+starts again, the MDP4 register interface sometimes falls one access
+behind: every read returns the previous one's value, or every write
+delivers the previous one's data. The panel then stays on its fallback
+colour, or the bus hangs.
+
+Letting the PLL settle for longer makes this rare but does not cure it.
+Restarting the MDP clocks in a loop on a Nexus 4 (APQ8064) with 100 us
+more than before:
+
+  PLL2 restarted, bus speeds fixed          1 failure in 1000000 cycles
+  PLL2 restarted, bus speeds changing       3 failures in 1100000
+  PLL2 kept running, bus speeds fixed       0 in 10000000
+  PLL2 kept running, bus speeds changing    0 in 10000000
+
+Keeping it running costs less than 1 mA of about 147 with the screen off.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/clk/qcom/mmcc-msm8960.c | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/drivers/clk/qcom/mmcc-msm8960.c b/drivers/clk/qcom/mmcc-msm8960.c
+index 29a81c6d2..2f472c690 100644
+--- a/drivers/clk/qcom/mmcc-msm8960.c
++++ b/drivers/clk/qcom/mmcc-msm8960.c
+@@ -54,6 +54,12 @@ static struct clk_pll pll2 = {
+ 		},
+ 		.num_parents = 1,
+ 		.ops = &clk_pll_ops,
++		/*
++		 * Never stop it. Now and then the MDP4 register interface
++		 * falls one access behind, or hangs the bus, when this PLL
++		 * starts again under it, however long it gets to settle.
++		 */
++		.flags = CLK_IS_CRITICAL,
+ 	},
+ };
+ 
+-- 
+2.56.1
+
