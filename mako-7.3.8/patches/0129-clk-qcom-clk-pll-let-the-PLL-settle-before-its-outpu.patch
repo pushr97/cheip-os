@@ -1,0 +1,56 @@
+From 1bccc0746936058e03719f5be192a2d8b6f764a1 Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Thu, 24 Dec 2026 04:54:35 +0100
+Subject: [PATCH 129/129] clk: qcom: clk-pll: let the PLL settle before its
+ output is used
+
+clk_pll_enable() waits 50 us between taking the PLL out of reset and turning
+its output on. On the APQ8064 that is too short for PLL2, which only feeds the
+display controller and so stops and starts with each power cycle of the panel.
+About once in some hundred cycles the MDP4 is left with a register interface
+that is one transfer behind: each read returns the value of the one before, or
+each write stores the data of the one before. The next read-modify-write of
+DISP_INTF_SEL sends the picture nowhere and the screen stays blank; or the bus
+hangs, and the SoC with it.
+
+A program that stops and starts the same clocks in the same order and checks
+two registers reproduces it in seconds on the LG Nexus 4:
+
+  clocks stopped for 2 ms, 50 us as now      5 faults in 60000 cycles
+  same, 100 us                               0 faults in 100000 cycles
+  no pause, 50 us as now                     hangs within 200000 cycles
+  no pause, PLL2 left running                0 faults in 10000000 cycles
+
+The longer the PLL has been off, the more often it happens. The order of the
+bus clocks doesn't matter.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/clk/qcom/clk-pll.c | 11 +++++++++--
+ 1 file changed, 9 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/clk/qcom/clk-pll.c b/drivers/clk/qcom/clk-pll.c
+index 26ba709f4..dc5bda3cf 100644
+--- a/drivers/clk/qcom/clk-pll.c
++++ b/drivers/clk/qcom/clk-pll.c
+@@ -54,8 +54,15 @@ static int clk_pll_enable(struct clk_hw *hw)
+ 	if (ret)
+ 		return ret;
+ 
+-	/* Wait until PLL is locked. */
+-	udelay(50);
++	/*
++	 * Wait until PLL is locked. There is no telling when: on the PLLs of
++	 * the APQ8064 the status only says that it is running. 50 us are not
++	 * always enough for PLL2 after a rest: the MDP4, which has it for
++	 * itself, then runs its first register accesses on a clock that is not
++	 * steady yet, and its register interface falls one transfer behind or
++	 * hangs the bus. 100 us are; take twice that.
++	 */
++	udelay(200);
+ 
+ 	/* Enable PLL output. */
+ 	return regmap_update_bits(pll->clkr.regmap, pll->mode_reg, PLL_OUTCTRL,
+-- 
+2.56.1
+
