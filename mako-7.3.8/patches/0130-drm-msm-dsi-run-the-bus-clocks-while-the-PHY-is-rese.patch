@@ -1,7 +1,7 @@
-From 1a327db5fd37b7141c7d67cbad2b452d419afe74 Mon Sep 17 00:00:00 2001
+From eb2e97ddcc537325ac9b5c4320b9c4dbf9dceb71 Mon Sep 17 00:00:00 2001
 From: Project Nexus <nexus@localhost>
 Date: Thu, 24 Dec 2026 03:17:01 +0100
-Subject: [PATCH 128/128] drm/msm/dsi: run the bus clocks while the PHY is
+Subject: [PATCH 130/132] drm/msm/dsi: run the bus clocks while the PHY is
  reset, set up and turned off
 
 dsi_mgr_phy_enable() resets the PHY through a register of the DSI controller
