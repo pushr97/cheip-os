@@ -11,7 +11,7 @@ STAGE=$ROOT/.k1-work/stage
 ART=$ROOT/k1-artifacts
 TAG=v7.3.8
 COMMIT=5c986616994475d0e5f56f22dfddd2fadcd2c07b
-REV=K92
+REV=K93
 mkdir -p "$ART" "$OUT" "$STAGE" "$ROOT/.ccache-k1"
 exec > >(tee "$ART/build.log") 2>&1
 
@@ -60,7 +60,7 @@ cp "$HERE/R23-original.config" "$OUT/.config"
     --module PWM_CLK --module INPUT_PWM_VIBRA \
     --module KRAITCC --module QCOM_KRAIT_MUX_DUMP \
     --module VIDEO_LM3560 --module NEXUS_CAMERA_PROVA \
-    --enable V4L_PLATFORM_DRIVERS --module VIDEO_QCOM_CAMSS --module VIDEO_IMX111
+    --enable V4L_PLATFORM_DRIVERS --module VIDEO_QCOM_CAMSS --module VIDEO_IMX111 --module VIDEO_IMX119
 make -C "$SRC" O="$OUT" CC="ccache clang" olddefconfig
 cp "$OUT/.config" "$ART/resolved.config"
 python3 "$SRC/scripts/diffconfig" "$HERE/R23-original.config" "$OUT/.config" | tee "$ART/config-diff.txt"
@@ -81,7 +81,7 @@ for k in ("DRM_PANEL_LGIT_MAKO","BACKLIGHT_MAKO_LM3530"):
     v=b.get("CONFIG_"+k,"n"); print(f"CONFIG_{k}: {v}")
     if v!="m": bad.append("CONFIG_"+k)
 # K29: krait-cc da modulo, caricato solo a mano durante le prove del CPUFreq
-for k in ("BT_QCOMSMD","BT_RFCOMM","BT_BNEP","SLIMBUS","SLIM_QCOM_CTRL","SND_SOC_WCD9310","SND_SOC_APQ8064","SND_SOC_APQ8064_SLIM","SND_SOC_TPA2028D1","REGMAP_SLIMBUS","KRAITCC","VIDEO_LM3560","NEXUS_CAMERA_PROVA","VIDEO_QCOM_CAMSS","VIDEO_IMX111"):
+for k in ("BT_QCOMSMD","BT_RFCOMM","BT_BNEP","SLIMBUS","SLIM_QCOM_CTRL","SND_SOC_WCD9310","SND_SOC_APQ8064","SND_SOC_APQ8064_SLIM","SND_SOC_TPA2028D1","REGMAP_SLIMBUS","KRAITCC","VIDEO_LM3560","NEXUS_CAMERA_PROVA","VIDEO_QCOM_CAMSS","VIDEO_IMX111","VIDEO_IMX119"):
     v=b.get("CONFIG_"+k,"n"); print(f"CONFIG_{k}: {v}")
     if v!="m": bad.append("CONFIG_"+k)
 for k in ("QCOM_PM8XXX_XOADC","SENSORS_IIO_HWMON","CHARGER_QCOM_PM8921","CRYPTO_CMAC","QCOM_WDT","WATCHDOG_SYSFS"):

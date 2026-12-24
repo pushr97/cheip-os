@@ -1,0 +1,644 @@
+From 7342849873cc76d4f44e79fa016aeee4b9732f79 Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Thu, 24 Dec 2026 21:33:41 +0100
+Subject: [PATCH] media: i2c: add a driver for the Sony IMX119
+
+A 1.3 Mpixel raw sensor with a single CSI-2 lane, the front camera of the LG
+Nexus 4. The register settings come from the vendor kernel and describe one
+mode, 1296x1040 at 30 frames per second.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/media/i2c/Kconfig  |  11 +
+ drivers/media/i2c/Makefile |   1 +
+ drivers/media/i2c/imx119.c | 584 +++++++++++++++++++++++++++++++++++++
+ 3 files changed, 596 insertions(+)
+ create mode 100644 drivers/media/i2c/imx119.c
+
+diff --git a/drivers/media/i2c/Kconfig b/drivers/media/i2c/Kconfig
+index 5c52007f9..fd9e031ca 100644
+--- a/drivers/media/i2c/Kconfig
++++ b/drivers/media/i2c/Kconfig
+@@ -147,6 +147,17 @@ config VIDEO_IMX111
+ 	  To compile this driver as a module, choose M here: the
+ 	  module will be called imx111.
+ 
++config VIDEO_IMX119
++	tristate "Sony IMX119 sensor support"
++	depends on OF || COMPILE_TEST
++	select V4L2_CCI_I2C
++	help
++	  This is a V4L2 sensor driver for the Sony IMX119 camera
++	  sensor, a 1.3 Mpixel one with a single CSI-2 lane.
++
++	  To compile this driver as a module, choose M here: the
++	  module will be called imx119.
++
+ config VIDEO_IMX208
+ 	tristate "Sony IMX208 sensor support"
+ 	help
+diff --git a/drivers/media/i2c/Makefile b/drivers/media/i2c/Makefile
+index d04bd5724..45998aa09 100644
+--- a/drivers/media/i2c/Makefile
++++ b/drivers/media/i2c/Makefile
+@@ -47,6 +47,7 @@ obj-$(CONFIG_VIDEO_HI846) += hi846.o
+ obj-$(CONFIG_VIDEO_HI847) += hi847.o
+ obj-$(CONFIG_VIDEO_I2C) += video-i2c.o
+ obj-$(CONFIG_VIDEO_IMX111) += imx111.o
++obj-$(CONFIG_VIDEO_IMX119) += imx119.o
+ obj-$(CONFIG_VIDEO_IMX208) += imx208.o
+ obj-$(CONFIG_VIDEO_IMX214) += imx214.o
+ obj-$(CONFIG_VIDEO_IMX219) += imx219.o
+diff --git a/drivers/media/i2c/imx119.c b/drivers/media/i2c/imx119.c
+new file mode 100644
+index 000000000..3ce5e738a
+--- /dev/null
++++ b/drivers/media/i2c/imx119.c
+@@ -0,0 +1,584 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * V4L2 driver for the Sony IMX119, a 1.3 Mpixel raw sensor with one CSI-2 lane.
++ *
++ * The register settings come from the vendor kernel of the LG Nexus 4:
++ * Copyright (c) 2011, The Linux Foundation. All rights reserved.
++ *
++ * They describe a single mode, 1296x1040 at 30 frames per second from a 24 MHz
++ * clock, read out rotated by 180 degrees.
++ */
++
++#include <linux/clk.h>
++#include <linux/delay.h>
++#include <linux/gpio/consumer.h>
++#include <linux/i2c.h>
++#include <linux/module.h>
++#include <linux/pm_runtime.h>
++#include <linux/regulator/consumer.h>
++
++#include <media/v4l2-cci.h>
++#include <media/v4l2-ctrls.h>
++#include <media/v4l2-fwnode.h>
++#include <media/v4l2-subdev.h>
++
++#define IMX119_REG_CHIP_ID		CCI_REG16(0x0000)
++#define IMX119_CHIP_ID			0x0119
++#define IMX119_REG_MODE_SELECT		CCI_REG8(0x0100)
++#define IMX119_REG_EXPOSURE		CCI_REG16(0x0202)
++#define IMX119_REG_ANALOG_GAIN		CCI_REG16(0x0204)
++#define IMX119_REG_FRAME_LENGTH		CCI_REG16(0x0340)
++#define IMX119_REG_LINE_LENGTH		CCI_REG16(0x0342)
++
++#define IMX119_EXTCLK_RATE		24000000UL
++/* 24 MHz / 2 * 38 on the only lane, ten bits for each pixel */
++#define IMX119_LINK_FREQ		228000000LL
++#define IMX119_PIXEL_RATE		45600000
++
++#define IMX119_WIDTH			1296
++#define IMX119_HEIGHT			1040
++#define IMX119_CODE			MEDIA_BUS_FMT_SBGGR10_1X10
++#define IMX119_LINE_LENGTH		1392
++#define IMX119_FRAME_LENGTH		1074
++#define IMX119_FRAME_LENGTH_MAX		0xffff
++
++#define IMX119_EXPOSURE_MIN		1
++/* The shortest distance from the frame length, in lines */
++#define IMX119_EXPOSURE_OFFSET		3
++#define IMX119_EXPOSURE_DEFAULT		(IMX119_FRAME_LENGTH - IMX119_EXPOSURE_OFFSET)
++
++/* The gain is 256 / (256 - value) */
++#define IMX119_ANALOG_GAIN_MAX		224
++#define IMX119_ANALOG_GAIN_DEFAULT	0
++
++static const char * const imx119_supply_names[] = {
++	"iovdd",	/* Digital I/O, 1.8 V */
++	"avdd",		/* Analog, 2.8 V */
++	"dvdd",		/* Digital core, 1.2 V */
++};
++
++#define IMX119_NUM_SUPPLIES		ARRAY_SIZE(imx119_supply_names)
++
++static const s64 imx119_link_freqs[] = {
++	IMX119_LINK_FREQ,
++};
++
++static const struct cci_reg_sequence imx119_common_regs[] = {
++	{ CCI_REG8(0x0305), 0x02 },	/* PLL divider */
++	{ CCI_REG8(0x0307), 0x26 },	/* PLL multiplier */
++	{ CCI_REG8(0x3025), 0x0a },
++	{ CCI_REG8(0x302b), 0x4b },
++	{ CCI_REG8(0x0112), 0x0a },	/* RAW10 */
++	{ CCI_REG8(0x0113), 0x0a },
++	{ CCI_REG8(0x301c), 0x02 },
++	{ CCI_REG8(0x302c), 0x85 },
++	{ CCI_REG8(0x303a), 0xa4 },
++	{ CCI_REG8(0x3108), 0x25 },
++	{ CCI_REG8(0x310a), 0x27 },
++	{ CCI_REG8(0x3122), 0x26 },
++	{ CCI_REG8(0x3138), 0x26 },
++	{ CCI_REG8(0x313a), 0x27 },
++	{ CCI_REG8(0x316d), 0x0a },
++	{ CCI_REG8(0x308c), 0x00 },
++	{ CCI_REG8(0x302e), 0x8c },
++	{ CCI_REG8(0x302f), 0x81 },
++	{ CCI_REG8(0x0101), 0x03 },	/* Both flips */
++};
++
++static const struct cci_reg_sequence imx119_1296x1040_regs[] = {
++	{ CCI_REG16(0x0346), 0x0000 },	/* First line */
++	{ CCI_REG16(0x034a), 0x040f },	/* Last line */
++	{ CCI_REG16(0x034c), IMX119_WIDTH },
++	{ CCI_REG16(0x034e), IMX119_HEIGHT },
++	{ CCI_REG8(0x0381), 0x01 },
++	{ CCI_REG8(0x0383), 0x01 },
++	{ CCI_REG8(0x0385), 0x01 },
++	{ CCI_REG8(0x0387), 0x01 },
++	{ CCI_REG8(0x3001), 0x00 },
++	{ CCI_REG8(0x3016), 0x02 },
++	{ CCI_REG8(0x3060), 0x30 },
++	{ CCI_REG8(0x30e8), 0x00 },
++	{ CCI_REG8(0x3301), 0x05 },
++	{ CCI_REG8(0x308a), 0x43 },
++	{ CCI_REG8(0x3305), 0x03 },
++	{ CCI_REG8(0x3309), 0x05 },
++	{ CCI_REG8(0x330b), 0x03 },
++	{ CCI_REG8(0x330d), 0x05 },
++	{ IMX119_REG_LINE_LENGTH, IMX119_LINE_LENGTH },
++};
++
++struct imx119 {
++	struct v4l2_subdev sd;
++	struct media_pad pad;
++	struct regmap *regmap;
++	struct clk *extclk;
++	struct gpio_desc *reset;
++	struct regulator_bulk_data supplies[IMX119_NUM_SUPPLIES];
++
++	struct v4l2_ctrl_handler ctrls;
++	struct v4l2_ctrl *exposure;
++};
++
++static inline struct imx119 *to_imx119(struct v4l2_subdev *sd)
++{
++	return container_of(sd, struct imx119, sd);
++}
++
++static int imx119_set_ctrl(struct v4l2_ctrl *ctrl)
++{
++	struct imx119 *imx119 = container_of(ctrl->handler, struct imx119, ctrls);
++	struct i2c_client *client = v4l2_get_subdevdata(&imx119->sd);
++	int ret = 0;
++
++	if (ctrl->id == V4L2_CID_VBLANK) {
++		s64 max = IMX119_HEIGHT + ctrl->val - IMX119_EXPOSURE_OFFSET;
++
++		ret = __v4l2_ctrl_modify_range(imx119->exposure,
++					       IMX119_EXPOSURE_MIN, max, 1,
++					       min_t(s64, max, IMX119_EXPOSURE_DEFAULT));
++		if (ret)
++			return ret;
++	}
++
++	/* imx119_enable_streams() writes them all */
++	if (pm_runtime_get_if_in_use(&client->dev) <= 0)
++		return 0;
++
++	switch (ctrl->id) {
++	case V4L2_CID_EXPOSURE:
++		cci_write(imx119->regmap, IMX119_REG_EXPOSURE, ctrl->val, &ret);
++		break;
++	case V4L2_CID_ANALOGUE_GAIN:
++		cci_write(imx119->regmap, IMX119_REG_ANALOG_GAIN, ctrl->val, &ret);
++		break;
++	case V4L2_CID_VBLANK:
++		cci_write(imx119->regmap, IMX119_REG_FRAME_LENGTH,
++			  IMX119_HEIGHT + ctrl->val, &ret);
++		break;
++	default:
++		ret = -EINVAL;
++		break;
++	}
++
++	pm_runtime_put(&client->dev);
++
++	return ret;
++}
++
++static const struct v4l2_ctrl_ops imx119_ctrl_ops = {
++	.s_ctrl = imx119_set_ctrl,
++};
++
++static int imx119_init_controls(struct imx119 *imx119)
++{
++	struct i2c_client *client = v4l2_get_subdevdata(&imx119->sd);
++	struct v4l2_ctrl_handler *hdl = &imx119->ctrls;
++	struct v4l2_fwnode_device_properties props;
++	struct v4l2_ctrl *ctrl;
++	int ret;
++
++	ret = v4l2_fwnode_device_parse(&client->dev, &props);
++	if (ret)
++		return ret;
++
++	v4l2_ctrl_handler_init(hdl, 8);
++
++	v4l2_ctrl_new_std(hdl, NULL, V4L2_CID_PIXEL_RATE, IMX119_PIXEL_RATE,
++			  IMX119_PIXEL_RATE, 1, IMX119_PIXEL_RATE);
++
++	ctrl = v4l2_ctrl_new_int_menu(hdl, NULL, V4L2_CID_LINK_FREQ,
++				      ARRAY_SIZE(imx119_link_freqs) - 1, 0,
++				      imx119_link_freqs);
++	if (ctrl)
++		ctrl->flags |= V4L2_CTRL_FLAG_READ_ONLY;
++
++	ctrl = v4l2_ctrl_new_std(hdl, NULL, V4L2_CID_HBLANK,
++				 IMX119_LINE_LENGTH - IMX119_WIDTH,
++				 IMX119_LINE_LENGTH - IMX119_WIDTH, 1,
++				 IMX119_LINE_LENGTH - IMX119_WIDTH);
++	if (ctrl)
++		ctrl->flags |= V4L2_CTRL_FLAG_READ_ONLY;
++
++	/* Before the vertical blanking, that changes its range */
++	imx119->exposure =
++		v4l2_ctrl_new_std(hdl, &imx119_ctrl_ops, V4L2_CID_EXPOSURE,
++				  IMX119_EXPOSURE_MIN, IMX119_EXPOSURE_DEFAULT,
++				  1, IMX119_EXPOSURE_DEFAULT);
++
++	v4l2_ctrl_new_std(hdl, &imx119_ctrl_ops, V4L2_CID_VBLANK,
++			  IMX119_FRAME_LENGTH - IMX119_HEIGHT,
++			  IMX119_FRAME_LENGTH_MAX - IMX119_HEIGHT, 1,
++			  IMX119_FRAME_LENGTH - IMX119_HEIGHT);
++
++	v4l2_ctrl_new_std(hdl, &imx119_ctrl_ops, V4L2_CID_ANALOGUE_GAIN, 0,
++			  IMX119_ANALOG_GAIN_MAX, 1, IMX119_ANALOG_GAIN_DEFAULT);
++
++	v4l2_ctrl_new_fwnode_properties(hdl, &imx119_ctrl_ops, &props);
++
++	if (hdl->error) {
++		ret = hdl->error;
++		v4l2_ctrl_handler_free(hdl);
++		return ret;
++	}
++
++	imx119->sd.ctrl_handler = hdl;
++
++	return 0;
++}
++
++static int imx119_enable_streams(struct v4l2_subdev *sd,
++				 struct v4l2_subdev_state *state, u32 pad,
++				 u64 streams_mask)
++{
++	struct imx119 *imx119 = to_imx119(sd);
++	struct i2c_client *client = v4l2_get_subdevdata(sd);
++	int ret;
++
++	ret = pm_runtime_resume_and_get(&client->dev);
++	if (ret < 0)
++		return ret;
++
++	cci_multi_reg_write(imx119->regmap, imx119_common_regs,
++			    ARRAY_SIZE(imx119_common_regs), &ret);
++	cci_multi_reg_write(imx119->regmap, imx119_1296x1040_regs,
++			    ARRAY_SIZE(imx119_1296x1040_regs), &ret);
++	if (!ret)
++		ret = __v4l2_ctrl_handler_setup(sd->ctrl_handler);
++	cci_write(imx119->regmap, IMX119_REG_MODE_SELECT, 1, &ret);
++	if (ret) {
++		dev_err(&client->dev, "failed to start: %d\n", ret);
++		pm_runtime_put(&client->dev);
++	}
++
++	return ret;
++}
++
++static int imx119_disable_streams(struct v4l2_subdev *sd,
++				  struct v4l2_subdev_state *state, u32 pad,
++				  u64 streams_mask)
++{
++	struct imx119 *imx119 = to_imx119(sd);
++	struct i2c_client *client = v4l2_get_subdevdata(sd);
++	int ret;
++
++	ret = cci_write(imx119->regmap, IMX119_REG_MODE_SELECT, 0, NULL);
++	if (ret)
++		dev_err(&client->dev, "failed to stop: %d\n", ret);
++
++	pm_runtime_put(&client->dev);
++
++	return ret;
++}
++
++static int imx119_enum_mbus_code(struct v4l2_subdev *sd,
++				 struct v4l2_subdev_state *state,
++				 struct v4l2_subdev_mbus_code_enum *code)
++{
++	if (code->index)
++		return -EINVAL;
++
++	code->code = IMX119_CODE;
++
++	return 0;
++}
++
++static int imx119_enum_frame_size(struct v4l2_subdev *sd,
++				  struct v4l2_subdev_state *state,
++				  struct v4l2_subdev_frame_size_enum *fse)
++{
++	if (fse->index || fse->code != IMX119_CODE)
++		return -EINVAL;
++
++	fse->min_width = IMX119_WIDTH;
++	fse->max_width = IMX119_WIDTH;
++	fse->min_height = IMX119_HEIGHT;
++	fse->max_height = IMX119_HEIGHT;
++
++	return 0;
++}
++
++static int imx119_get_selection(struct v4l2_subdev *sd,
++				struct v4l2_subdev_state *state,
++				struct v4l2_subdev_selection *sel)
++{
++	switch (sel->target) {
++	case V4L2_SEL_TGT_CROP:
++	case V4L2_SEL_TGT_CROP_DEFAULT:
++	case V4L2_SEL_TGT_CROP_BOUNDS:
++	case V4L2_SEL_TGT_NATIVE_SIZE:
++		sel->r.left = 0;
++		sel->r.top = 0;
++		sel->r.width = IMX119_WIDTH;
++		sel->r.height = IMX119_HEIGHT;
++		return 0;
++	}
++
++	return -EINVAL;
++}
++
++static int imx119_init_state(struct v4l2_subdev *sd,
++			     struct v4l2_subdev_state *state)
++{
++	struct v4l2_mbus_framefmt *fmt = v4l2_subdev_state_get_format(state, 0);
++
++	fmt->width = IMX119_WIDTH;
++	fmt->height = IMX119_HEIGHT;
++	fmt->code = IMX119_CODE;
++	fmt->field = V4L2_FIELD_NONE;
++	fmt->colorspace = V4L2_COLORSPACE_RAW;
++	fmt->ycbcr_enc = V4L2_YCBCR_ENC_601;
++	fmt->quantization = V4L2_QUANTIZATION_FULL_RANGE;
++	fmt->xfer_func = V4L2_XFER_FUNC_NONE;
++
++	return 0;
++}
++
++static const struct v4l2_subdev_video_ops imx119_video_ops = {
++	.s_stream = v4l2_subdev_s_stream_helper,
++};
++
++static const struct v4l2_subdev_pad_ops imx119_pad_ops = {
++	.enum_mbus_code = imx119_enum_mbus_code,
++	.enum_frame_size = imx119_enum_frame_size,
++	/* There is only one format */
++	.get_fmt = v4l2_subdev_get_fmt,
++	.set_fmt = v4l2_subdev_get_fmt,
++	.get_selection = imx119_get_selection,
++	.enable_streams = imx119_enable_streams,
++	.disable_streams = imx119_disable_streams,
++};
++
++static const struct v4l2_subdev_ops imx119_subdev_ops = {
++	.video = &imx119_video_ops,
++	.pad = &imx119_pad_ops,
++};
++
++static const struct v4l2_subdev_internal_ops imx119_internal_ops = {
++	.init_state = imx119_init_state,
++};
++
++static int imx119_power_on(struct device *dev)
++{
++	struct imx119 *imx119 = to_imx119(dev_get_drvdata(dev));
++	int ret;
++
++	gpiod_set_value_cansleep(imx119->reset, 1);
++
++	ret = regulator_bulk_enable(IMX119_NUM_SUPPLIES, imx119->supplies);
++	if (ret) {
++		dev_err(dev, "failed to enable the supplies: %d\n", ret);
++		return ret;
++	}
++
++	/* The vendor kernel gives ten milliseconds to each step */
++	fsleep(10000);
++	gpiod_set_value_cansleep(imx119->reset, 0);
++	fsleep(10000);
++
++	ret = clk_prepare_enable(imx119->extclk);
++	if (ret) {
++		dev_err(dev, "failed to enable the clock: %d\n", ret);
++		gpiod_set_value_cansleep(imx119->reset, 1);
++		regulator_bulk_disable(IMX119_NUM_SUPPLIES, imx119->supplies);
++		return ret;
++	}
++
++	fsleep(5000);
++
++	return 0;
++}
++
++static int imx119_power_off(struct device *dev)
++{
++	struct imx119 *imx119 = to_imx119(dev_get_drvdata(dev));
++
++	clk_disable_unprepare(imx119->extclk);
++	gpiod_set_value_cansleep(imx119->reset, 1);
++	regulator_bulk_disable(IMX119_NUM_SUPPLIES, imx119->supplies);
++
++	return 0;
++}
++
++static int imx119_check_hwcfg(struct device *dev)
++{
++	struct v4l2_fwnode_endpoint ep = { .bus_type = V4L2_MBUS_CSI2_DPHY };
++	struct fwnode_handle *endpoint;
++	unsigned long freqs;
++	int ret;
++
++	endpoint = fwnode_graph_get_next_endpoint(dev_fwnode(dev), NULL);
++	if (!endpoint)
++		return dev_err_probe(dev, -EINVAL, "no endpoint\n");
++
++	ret = v4l2_fwnode_endpoint_alloc_parse(endpoint, &ep);
++	fwnode_handle_put(endpoint);
++	if (ret)
++		return dev_err_probe(dev, ret, "failed to parse the endpoint\n");
++
++	if (ep.bus.mipi_csi2.num_data_lanes != 1)
++		ret = dev_err_probe(dev, -EINVAL, "it has a single data lane\n");
++	else
++		ret = v4l2_link_freq_to_bitmap(dev, ep.link_frequencies,
++					       ep.nr_of_link_frequencies,
++					       imx119_link_freqs,
++					       ARRAY_SIZE(imx119_link_freqs),
++					       &freqs);
++
++	v4l2_fwnode_endpoint_free(&ep);
++
++	return ret;
++}
++
++static int imx119_identify(struct imx119 *imx119, struct device *dev)
++{
++	u64 id;
++	int ret;
++
++	ret = cci_read(imx119->regmap, IMX119_REG_CHIP_ID, &id, NULL);
++	if (ret)
++		return dev_err_probe(dev, ret, "failed to read the chip ID\n");
++
++	if (id != IMX119_CHIP_ID)
++		return dev_err_probe(dev, -ENODEV, "unknown chip ID 0x%04llx\n", id);
++
++	return 0;
++}
++
++static int imx119_probe(struct i2c_client *client)
++{
++	struct device *dev = &client->dev;
++	struct imx119 *imx119;
++	unsigned int i;
++	int ret;
++
++	ret = imx119_check_hwcfg(dev);
++	if (ret)
++		return ret;
++
++	imx119 = devm_kzalloc(dev, sizeof(*imx119), GFP_KERNEL);
++	if (!imx119)
++		return -ENOMEM;
++
++	imx119->regmap = devm_cci_regmap_init_i2c(client, 16);
++	if (IS_ERR(imx119->regmap))
++		return dev_err_probe(dev, PTR_ERR(imx119->regmap),
++				     "failed to initialize the registers\n");
++
++	imx119->extclk = devm_v4l2_sensor_clk_get(dev, NULL);
++	if (IS_ERR(imx119->extclk))
++		return dev_err_probe(dev, PTR_ERR(imx119->extclk),
++				     "failed to get the clock\n");
++	if (clk_get_rate(imx119->extclk) != IMX119_EXTCLK_RATE)
++		return dev_err_probe(dev, -EINVAL, "unsupported clock rate %lu\n",
++				     clk_get_rate(imx119->extclk));
++
++	imx119->reset = devm_gpiod_get_optional(dev, "reset", GPIOD_OUT_HIGH);
++	if (IS_ERR(imx119->reset))
++		return dev_err_probe(dev, PTR_ERR(imx119->reset),
++				     "failed to get the reset line\n");
++
++	for (i = 0; i < IMX119_NUM_SUPPLIES; i++)
++		imx119->supplies[i].supply = imx119_supply_names[i];
++	ret = devm_regulator_bulk_get(dev, IMX119_NUM_SUPPLIES, imx119->supplies);
++	if (ret)
++		return dev_err_probe(dev, ret, "failed to get the supplies\n");
++
++	v4l2_i2c_subdev_init(&imx119->sd, client, &imx119_subdev_ops);
++	imx119->sd.internal_ops = &imx119_internal_ops;
++
++	ret = imx119_power_on(dev);
++	if (ret)
++		return ret;
++
++	ret = imx119_identify(imx119, dev);
++	if (ret)
++		goto error_power_off;
++
++	ret = imx119_init_controls(imx119);
++	if (ret) {
++		dev_err_probe(dev, ret, "failed to initialize the controls\n");
++		goto error_power_off;
++	}
++
++	imx119->sd.flags |= V4L2_SUBDEV_FL_HAS_DEVNODE;
++	imx119->sd.entity.function = MEDIA_ENT_F_CAM_SENSOR;
++	imx119->pad.flags = MEDIA_PAD_FL_SOURCE;
++	ret = media_entity_pads_init(&imx119->sd.entity, 1, &imx119->pad);
++	if (ret) {
++		dev_err_probe(dev, ret, "failed to initialize the pad\n");
++		goto error_ctrls;
++	}
++
++	imx119->sd.state_lock = imx119->ctrls.lock;
++	ret = v4l2_subdev_init_finalize(&imx119->sd);
++	if (ret) {
++		dev_err_probe(dev, ret, "failed to initialize the subdevice\n");
++		goto error_entity;
++	}
++
++	pm_runtime_set_active(dev);
++	pm_runtime_enable(dev);
++
++	ret = v4l2_async_register_subdev_sensor(&imx119->sd);
++	if (ret) {
++		dev_err_probe(dev, ret, "failed to register the subdevice\n");
++		goto error_pm;
++	}
++
++	pm_runtime_idle(dev);
++
++	return 0;
++
++error_pm:
++	pm_runtime_disable(dev);
++	pm_runtime_set_suspended(dev);
++	v4l2_subdev_cleanup(&imx119->sd);
++error_entity:
++	media_entity_cleanup(&imx119->sd.entity);
++error_ctrls:
++	v4l2_ctrl_handler_free(&imx119->ctrls);
++error_power_off:
++	imx119_power_off(dev);
++
++	return ret;
++}
++
++static void imx119_remove(struct i2c_client *client)
++{
++	struct v4l2_subdev *sd = i2c_get_clientdata(client);
++	struct imx119 *imx119 = to_imx119(sd);
++
++	v4l2_async_unregister_subdev(sd);
++	v4l2_subdev_cleanup(sd);
++	media_entity_cleanup(&sd->entity);
++	v4l2_ctrl_handler_free(&imx119->ctrls);
++
++	pm_runtime_disable(&client->dev);
++	if (!pm_runtime_status_suspended(&client->dev)) {
++		imx119_power_off(&client->dev);
++		pm_runtime_set_suspended(&client->dev);
++	}
++}
++
++static DEFINE_RUNTIME_DEV_PM_OPS(imx119_pm_ops, imx119_power_off,
++				 imx119_power_on, NULL);
++
++static const struct of_device_id imx119_of_match[] = {
++	{ .compatible = "sony,imx119" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, imx119_of_match);
++
++static struct i2c_driver imx119_i2c_driver = {
++	.driver = {
++		.name = "imx119",
++		.of_match_table = imx119_of_match,
++		.pm = pm_ptr(&imx119_pm_ops),
++	},
++	.probe = imx119_probe,
++	.remove = imx119_remove,
++};
++module_i2c_driver(imx119_i2c_driver);
++
++MODULE_DESCRIPTION("Sony IMX119 sensor driver");
++MODULE_LICENSE("GPL");
+-- 
+2.56.1
+
