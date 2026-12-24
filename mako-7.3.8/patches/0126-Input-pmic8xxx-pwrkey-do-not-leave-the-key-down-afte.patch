@@ -1,7 +1,7 @@
 From b282c817551a635b5735522ed6f81b15b5c1c2d6 Mon Sep 17 00:00:00 2001
 From: Project Nexus <nexus@localhost>
 Date: Thu, 24 Dec 2026 02:00:27 +0100
-Subject: [PATCH 126/128] Input: pmic8xxx-pwrkey - do not leave the key down
+Subject: [PATCH 126/129] Input: pmic8xxx-pwrkey - do not leave the key down
  after a wakeup
 
 A short press that wakes the system up is over by the time the

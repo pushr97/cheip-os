@@ -1,0 +1,236 @@
+From f65fedae7125f6e11ba730e425537868dd520414 Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Thu, 24 Dec 2026 02:41:47 +0100
+Subject: [PATCH 129/129] drm/msm/mdp4: trial: hold the register interface in
+ reset while the clocks start
+
+And find out where the reads fall one behind, and put them right.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ arch/arm/boot/dts/qcom/qcom-apq8064.dtsi      |  3 +
+ drivers/gpu/drm/msm/disp/mdp4/mdp4_crtc.c     |  1 +
+ .../gpu/drm/msm/disp/mdp4/mdp4_dsi_encoder.c  |  4 +
+ drivers/gpu/drm/msm/disp/mdp4/mdp4_kms.c      | 75 +++++++++++++++++++
+ drivers/gpu/drm/msm/disp/mdp4/mdp4_kms.h      |  4 +
+ 5 files changed, 87 insertions(+)
+
+diff --git a/arch/arm/boot/dts/qcom/qcom-apq8064.dtsi b/arch/arm/boot/dts/qcom/qcom-apq8064.dtsi
+index c108ca363..d7bd5df75 100644
+--- a/arch/arm/boot/dts/qcom/qcom-apq8064.dtsi
++++ b/arch/arm/boot/dts/qcom/qcom-apq8064.dtsi
+@@ -4,6 +4,7 @@
+ #include <dt-bindings/clock/qcom,gcc-msm8960.h>
+ #include <dt-bindings/clock/qcom,lcc-msm8960.h>
+ #include <dt-bindings/reset/qcom,gcc-msm8960.h>
++#include <dt-bindings/reset/qcom,mmcc-msm8960.h>
+ #include <dt-bindings/clock/qcom,mmcc-msm8960.h>
+ #include <dt-bindings/clock/qcom,rpmcc.h>
+ #include <dt-bindings/soc/qcom,gsbi.h>
+@@ -1496,6 +1497,8 @@ mdp: display-controller@5100000 {
+ 				      "tv_clk",
+ 				      "lcdc_clk",
+ 				      "pxo";
++			resets = <&mmcc MDP_AHB_RESET>;
++			reset-names = "ahb";
+ 
+ 			#clock-cells = <0>;
+ 
+diff --git a/drivers/gpu/drm/msm/disp/mdp4/mdp4_crtc.c b/drivers/gpu/drm/msm/disp/mdp4/mdp4_crtc.c
+index 9e2e9b616..0a8bf2a89 100644
+--- a/drivers/gpu/drm/msm/disp/mdp4/mdp4_crtc.c
++++ b/drivers/gpu/drm/msm/disp/mdp4/mdp4_crtc.c
+@@ -604,6 +604,7 @@ void mdp4_crtc_set_intf(struct drm_crtc *crtc, enum mdp4_intf intf, int mixer)
+ 	struct mdp4_kms *mdp4_kms = get_kms(crtc);
+ 	uint32_t intf_sel;
+ 
++	mdp4_check(mdp4_kms);
+ 	intf_sel = mdp4_read(mdp4_kms, REG_MDP4_DISP_INTF_SEL);
+ 
+ 	switch (mdp4_crtc->dma) {
+diff --git a/drivers/gpu/drm/msm/disp/mdp4/mdp4_dsi_encoder.c b/drivers/gpu/drm/msm/disp/mdp4/mdp4_dsi_encoder.c
+index 74dafe710..c0c2609a5 100644
+--- a/drivers/gpu/drm/msm/disp/mdp4/mdp4_dsi_encoder.c
++++ b/drivers/gpu/drm/msm/disp/mdp4/mdp4_dsi_encoder.c
+@@ -88,7 +88,9 @@ static void mdp4_dsi_encoder_disable(struct drm_encoder *encoder)
+ 	if (!mdp4_dsi_encoder->enabled)
+ 		return;
+ 
++	mdp4_check(mdp4_kms);
+ 	mdp4_write(mdp4_kms, REG_MDP4_DSI_ENABLE, 0);
++	mdp4_check(mdp4_kms);
+ 
+ 	/*
+ 	 * Wait for a vsync so we know the ENABLE=0 latched before
+@@ -99,6 +101,7 @@ static void mdp4_dsi_encoder_disable(struct drm_encoder *encoder)
+ 	 * scanout buffer) don't latch properly..
+ 	 */
+ 	mdp_irq_wait(&mdp4_kms->base, MDP4_IRQ_PRIMARY_VSYNC);
++	mdp4_check(mdp4_kms);
+ 
+ 	mdp4_dsi_encoder->enabled = false;
+ }
+@@ -123,6 +126,7 @@ static void mdp4_dsi_encoder_enable(struct drm_encoder *encoder)
+ 	mdp4_crtc_set_intf(encoder->crtc, INTF_DSI_VIDEO, 0);
+ 
+ 	mdp4_write(mdp4_kms, REG_MDP4_DSI_ENABLE, 1);
++	mdp4_check(mdp4_kms);
+ 
+ 	mdp4_dsi_encoder->enabled = true;
+ }
+diff --git a/drivers/gpu/drm/msm/disp/mdp4/mdp4_kms.c b/drivers/gpu/drm/msm/disp/mdp4/mdp4_kms.c
+index 39e3540b7..1b425ed26 100644
+--- a/drivers/gpu/drm/msm/disp/mdp4/mdp4_kms.c
++++ b/drivers/gpu/drm/msm/disp/mdp4/mdp4_kms.c
+@@ -5,6 +5,9 @@
+  */
+ 
+ #include <linux/delay.h>
++#include <linux/interrupt.h>
++#include <linux/moduleparam.h>
++#include <linux/reset.h>
+ 
+ #include <drm/drm_bridge.h>
+ #include <drm/drm_bridge_connector.h>
+@@ -282,6 +285,54 @@ static const struct mdp_kms_funcs kms_funcs = {
+ 	.set_irqmask         = mdp4_set_irqmask,
+ };
+ 
++/* Trial: what happens without, on the same kernel. */
++static bool mdp4_ahb_reset = true;
++module_param(mdp4_ahb_reset, bool, 0644);
++static unsigned int mdp4_reads_behind;
++module_param(mdp4_reads_behind, uint, 0444);
++
++/*
++ * Trial: find out where the register interface falls one answer behind, and
++ * put it right again. With enable_lock held.
++ */
++static void mdp4_check_locked(struct mdp4_kms *mdp4_kms, const char *where, int line,
++			      unsigned long caller)
++{
++	struct msm_kms *kms = &mdp4_kms->base.base;
++	bool irq = kms->irq_requested && !mdp4_kms->irq_off;
++	u32 val;
++
++	if (!mdp4_kms->version || !mdp4_kms->ahb_reset)
++		return;
++
++	mdp4_read(mdp4_kms, REG_MDP4_INTR_ENABLE);
++	val = mdp4_read(mdp4_kms, REG_MDP4_VERSION);
++	if (val == mdp4_kms->version)
++		return;
++
++	if (irq)
++		disable_irq(kms->irq);
++	reset_control_assert(mdp4_kms->ahb_reset);
++	udelay(5);
++	reset_control_deassert(mdp4_kms->ahb_reset);
++	udelay(5);
++	if (irq)
++		enable_irq(kms->irq);
++
++	mdp4_reads_behind++;
++	mdp4_read(mdp4_kms, REG_MDP4_INTR_ENABLE);
++	pr_err("mdp4: reads one behind (%u) at %s:%d from %pS, count %u: %08x, after the reset %08x\n",
++	       mdp4_reads_behind, where, line, (void *)caller, mdp4_kms->enable_count, val,
++	       mdp4_read(mdp4_kms, REG_MDP4_VERSION));
++}
++
++void mdp4_check_reads(struct mdp4_kms *mdp4_kms, const char *where, int line)
++{
++	mutex_lock(&mdp4_kms->enable_lock);
++	mdp4_check_locked(mdp4_kms, where, line, _RET_IP_);
++	mutex_unlock(&mdp4_kms->enable_lock);
++}
++
+ int mdp4_disable(struct mdp4_kms *mdp4_kms)
+ {
+ 	struct msm_kms *kms = &mdp4_kms->base.base;
+@@ -289,6 +340,7 @@ int mdp4_disable(struct mdp4_kms *mdp4_kms)
+ 	DBG("");
+ 
+ 	mutex_lock(&mdp4_kms->enable_lock);
++	mdp4_check_locked(mdp4_kms, __func__, __LINE__, _RET_IP_);
+ 
+ 	/*
+ 	 * No register access may be under way when the clocks stop. One that is
+@@ -319,16 +371,34 @@ int mdp4_disable(struct mdp4_kms *mdp4_kms)
+ int mdp4_enable(struct mdp4_kms *mdp4_kms)
+ {
+ 	struct msm_kms *kms = &mdp4_kms->base.base;
++	bool reset = false;
+ 
+ 	DBG("");
+ 
+ 	mutex_lock(&mdp4_kms->enable_lock);
+ 
++	/*
++	 * Keep the register interface in reset while the clocks start, as the
++	 * vendor kernel does with the whole power domain. It keeps the
++	 * configuration.
++	 */
++	if (!mdp4_kms->enable_count && mdp4_kms->version && mdp4_ahb_reset) {
++		reset_control_assert(mdp4_kms->ahb_reset);
++		reset = true;
++	}
++
+ 	clk_prepare_enable(mdp4_kms->clk);
+ 	clk_prepare_enable(mdp4_kms->pclk);
+ 	clk_prepare_enable(mdp4_kms->lut_clk);
+ 	clk_prepare_enable(mdp4_kms->axi_clk);
+ 
++	if (reset) {
++		udelay(20);
++		reset_control_deassert(mdp4_kms->ahb_reset);
++		udelay(5);
++	}
++	mdp4_check_locked(mdp4_kms, __func__, __LINE__, _RET_IP_);
++
+ 	if (!mdp4_kms->enable_count++ && mdp4_kms->irq_off) {
+ 		mdp4_kms->irq_off = false;
+ 		enable_irq(kms->irq);
+@@ -530,6 +600,7 @@ static void read_mdp_hw_revision(struct mdp4_kms *mdp4_kms,
+ 	mdp4_enable(mdp4_kms);
+ 	version = mdp4_read(mdp4_kms, REG_MDP4_VERSION);
+ 	mdp4_disable(mdp4_kms);
++	mdp4_kms->version = version;
+ 
+ 	*major = FIELD(version, MDP4_VERSION_MAJOR);
+ 	*minor = FIELD(version, MDP4_VERSION_MINOR);
+@@ -678,6 +749,10 @@ static int mdp4_probe(struct platform_device *pdev)
+ 	if (IS_ERR(mdp4_kms->vdd))
+ 		mdp4_kms->vdd = NULL;
+ 
++	mdp4_kms->ahb_reset = devm_reset_control_get_optional_exclusive(dev, "ahb");
++	if (IS_ERR(mdp4_kms->ahb_reset))
++		return dev_err_probe(dev, PTR_ERR(mdp4_kms->ahb_reset), "failed to get the AHB reset\n");
++
+ 	mdp4_kms->clk = devm_clk_get(&pdev->dev, "core_clk");
+ 	if (IS_ERR(mdp4_kms->clk))
+ 		return dev_err_probe(dev, PTR_ERR(mdp4_kms->clk), "failed to get core_clk\n");
+diff --git a/drivers/gpu/drm/msm/disp/mdp4/mdp4_kms.h b/drivers/gpu/drm/msm/disp/mdp4/mdp4_kms.h
+index cd7454397..2747c2096 100644
+--- a/drivers/gpu/drm/msm/disp/mdp4/mdp4_kms.h
++++ b/drivers/gpu/drm/msm/disp/mdp4/mdp4_kms.h
+@@ -37,6 +37,8 @@ struct mdp4_kms {
+ 	struct mutex enable_lock;	/* the two below */
+ 	unsigned int enable_count;
+ 	bool irq_off;
++	struct reset_control *ahb_reset;
++	u32 version;
+ 	bool inherited_display_clocks_held;
+ 	unsigned int crtc_bus_count;
+ 
+@@ -155,6 +157,8 @@ static inline uint32_t mixercfg(uint32_t mixer_cfg, int mixer,
+ }
+ 
+ int mdp4_disable(struct mdp4_kms *mdp4_kms);
++void mdp4_check_reads(struct mdp4_kms *mdp4_kms, const char *where, int line);
++#define mdp4_check(k) mdp4_check_reads(k, __func__, __LINE__)
+ int mdp4_enable(struct mdp4_kms *mdp4_kms);
+ void mdp4_inherited_display_clocks_put(struct mdp4_kms *mdp4_kms);
+ void mdp4_crtc_bus_get(struct mdp4_kms *mdp4_kms);
+-- 
+2.56.1
+
