@@ -1,4 +1,4 @@
-From 2862ccf0b7d38a16f147bdd48256009aa1782e5d Mon Sep 17 00:00:00 2001
+From f7923ee62effd76bf9b4968ad93b91286e6c9ee9 Mon Sep 17 00:00:00 2001
 From: Project Nexus <nexus@localhost>
 Date: Thu, 24 Dec 2026 15:20:58 +0100
 Subject: [PATCH] clk: qcom: mmcc-msm8960: keep PLL2 running
