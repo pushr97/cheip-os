@@ -1,7 +1,7 @@
 From f65fedae7125f6e11ba730e425537868dd520414 Mon Sep 17 00:00:00 2001
 From: Project Nexus <nexus@localhost>
 Date: Thu, 24 Dec 2026 02:41:47 +0100
-Subject: [PATCH 129/129] drm/msm/mdp4: trial: hold the register interface in
+Subject: [PATCH 129/131] drm/msm/mdp4: trial: hold the register interface in
  reset while the clocks start
 
 And find out where the reads fall one behind, and put them right.

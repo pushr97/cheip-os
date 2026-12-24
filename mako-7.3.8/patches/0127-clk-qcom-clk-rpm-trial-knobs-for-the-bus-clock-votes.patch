@@ -1,7 +1,7 @@
 From 2dd9362cd5af3b0cf508c22f090bbd9ca85e91ea Mon Sep 17 00:00:00 2001
 From: Project Nexus <nexus@localhost>
 Date: Thu, 24 Dec 2026 02:00:28 +0100
-Subject: [PATCH 127/129] clk: qcom: clk-rpm: trial knobs for the bus clock
+Subject: [PATCH 127/131] clk: qcom: clk-rpm: trial knobs for the bus clock
  votes on APQ8064
 
 To measure what lower votes for the fabrics and the memory save, during

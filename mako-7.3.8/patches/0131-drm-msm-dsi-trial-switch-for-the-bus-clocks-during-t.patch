@@ -1,0 +1,53 @@
+From 2854c98bbfac8357513ed52c3afa479db2335caf Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Thu, 24 Dec 2026 03:17:01 +0100
+Subject: [PATCH 131/131] drm/msm/dsi: trial: switch for the bus clocks during
+ the PHY setup
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/gpu/drm/msm/dsi/dsi_manager.c | 11 +++++++++++
+ 1 file changed, 11 insertions(+)
+
+diff --git a/drivers/gpu/drm/msm/dsi/dsi_manager.c b/drivers/gpu/drm/msm/dsi/dsi_manager.c
+index ac3cfe891..c24073994 100644
+--- a/drivers/gpu/drm/msm/dsi/dsi_manager.c
++++ b/drivers/gpu/drm/msm/dsi/dsi_manager.c
+@@ -5,6 +5,7 @@
+ 
+ #include "drm/drm_bridge_connector.h"
+ 
++#include <linux/moduleparam.h>
+ #include <linux/pm_runtime.h>
+ 
+ #include "msm_kms.h"
+@@ -210,9 +211,16 @@ static int dsi_mgr_bridge_get_id(struct drm_bridge *bridge)
+ 	return dsi_bridge->id;
+ }
+ 
++/* Trial: to compare with and without on the same kernel. */
++static bool dsi_hold_bus = true;
++module_param(dsi_hold_bus, bool, 0644);
++
+ /* Keep the bus clocks of the controllers running, for the registers of the PHYs. */
+ static void dsi_mgr_get_bus(struct msm_dsi *msm_dsi, struct msm_dsi *msm_dsi1)
+ {
++	if (!dsi_hold_bus)
++		return;
++
+ 	pm_runtime_get_sync(&msm_dsi->pdev->dev);
+ 	if (IS_BONDED_DSI() && msm_dsi1)
+ 		pm_runtime_get_sync(&msm_dsi1->pdev->dev);
+@@ -220,6 +228,9 @@ static void dsi_mgr_get_bus(struct msm_dsi *msm_dsi, struct msm_dsi *msm_dsi1)
+ 
+ static void dsi_mgr_put_bus(struct msm_dsi *msm_dsi, struct msm_dsi *msm_dsi1)
+ {
++	if (!dsi_hold_bus)
++		return;
++
+ 	if (IS_BONDED_DSI() && msm_dsi1)
+ 		pm_runtime_put(&msm_dsi1->pdev->dev);
+ 	pm_runtime_put(&msm_dsi->pdev->dev);
+-- 
+2.56.1
+

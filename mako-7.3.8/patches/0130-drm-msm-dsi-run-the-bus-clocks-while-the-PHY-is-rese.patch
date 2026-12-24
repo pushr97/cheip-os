@@ -1,0 +1,136 @@
+From eb2e97ddcc537325ac9b5c4320b9c4dbf9dceb71 Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Thu, 24 Dec 2026 03:17:01 +0100
+Subject: [PATCH 130/131] drm/msm/dsi: run the bus clocks while the PHY is
+ reset, set up and turned off
+
+dsi_mgr_phy_enable() resets the PHY through a register of the DSI controller
+and then writes and reads some fifty registers of the PHY, before
+msm_dsi_host_power_on() resumes the controller. dsi_mgr_phy_disable() writes
+to the PHY after msm_dsi_host_power_off() has let the controller go. The
+registers of the PHY are behind the slave AHB interface of the controller,
+while the "iface" clock of the PHY on the APQ8064 is the master one. With an
+MDSS wrapper the bus clocks are running anyway; with MDP4 there is none, and
+a trace of the clocks shows dsi_s_ahb_clk and amp_ahb_clk off throughout.
+
+Most of the times it works. Now and then, on the LG Nexus 4 about once in
+some hundred power cycles of the panel, the PHY is left at its reset values,
+the register interface of the MDP starts to answer each read with the value
+of the one before, so that the read-modify-write of DISP_INTF_SEL sends the
+picture nowhere, or the whole SoC hangs on the bus.
+
+Hold a runtime PM reference on the controllers during the whole power on and
+power off.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/gpu/drm/msm/dsi/dsi_manager.c | 37 +++++++++++++++++++++++++++
+ 1 file changed, 37 insertions(+)
+
+diff --git a/drivers/gpu/drm/msm/dsi/dsi_manager.c b/drivers/gpu/drm/msm/dsi/dsi_manager.c
+index 959daa88b..ac3cfe891 100644
+--- a/drivers/gpu/drm/msm/dsi/dsi_manager.c
++++ b/drivers/gpu/drm/msm/dsi/dsi_manager.c
+@@ -5,6 +5,8 @@
+ 
+ #include "drm/drm_bridge_connector.h"
+ 
++#include <linux/pm_runtime.h>
++
+ #include "msm_kms.h"
+ #include "dsi.h"
+ 
+@@ -208,6 +210,21 @@ static int dsi_mgr_bridge_get_id(struct drm_bridge *bridge)
+ 	return dsi_bridge->id;
+ }
+ 
++/* Keep the bus clocks of the controllers running, for the registers of the PHYs. */
++static void dsi_mgr_get_bus(struct msm_dsi *msm_dsi, struct msm_dsi *msm_dsi1)
++{
++	pm_runtime_get_sync(&msm_dsi->pdev->dev);
++	if (IS_BONDED_DSI() && msm_dsi1)
++		pm_runtime_get_sync(&msm_dsi1->pdev->dev);
++}
++
++static void dsi_mgr_put_bus(struct msm_dsi *msm_dsi, struct msm_dsi *msm_dsi1)
++{
++	if (IS_BONDED_DSI() && msm_dsi1)
++		pm_runtime_put(&msm_dsi1->pdev->dev);
++	pm_runtime_put(&msm_dsi->pdev->dev);
++}
++
+ static int dsi_mgr_bridge_power_on(struct drm_bridge *bridge)
+ {
+ 	int id = dsi_mgr_bridge_get_id(bridge);
+@@ -220,6 +237,14 @@ static int dsi_mgr_bridge_power_on(struct drm_bridge *bridge)
+ 
+ 	DBG("id=%d", id);
+ 
++	/*
++	 * The PHY is reset through the registers of the controller, and its own
++	 * registers sit behind the same bus clocks, which the runtime PM of the
++	 * PHY doesn't enable. Without an MDSS wrapper to keep them running (MDP4)
++	 * they are still off here.
++	 */
++	dsi_mgr_get_bus(msm_dsi, msm_dsi1);
++
+ 	ret = dsi_mgr_phy_enable(id, phy_shared_timings);
+ 	if (ret)
+ 		goto phy_en_fail;
+@@ -248,6 +273,8 @@ static int dsi_mgr_bridge_power_on(struct drm_bridge *bridge)
+ 	if (is_bonded_dsi && msm_dsi1)
+ 		msm_dsi_host_enable_irq(msm_dsi1->host);
+ 
++	dsi_mgr_put_bus(msm_dsi, msm_dsi1);
++
+ 	return 0;
+ 
+ host1_on_fail:
+@@ -255,6 +282,7 @@ static int dsi_mgr_bridge_power_on(struct drm_bridge *bridge)
+ host_on_fail:
+ 	dsi_mgr_phy_disable(id);
+ phy_en_fail:
++	dsi_mgr_put_bus(msm_dsi, msm_dsi1);
+ 	return ret;
+ }
+ 
+@@ -266,6 +294,8 @@ static void dsi_mgr_bridge_power_off(struct drm_bridge *bridge)
+ 	struct mipi_dsi_host *host = msm_dsi->host;
+ 	bool is_bonded_dsi = IS_BONDED_DSI();
+ 
++	dsi_mgr_get_bus(msm_dsi, msm_dsi1);
++
+ 	msm_dsi_host_disable_irq(host);
+ 	if (is_bonded_dsi && msm_dsi1) {
+ 		msm_dsi_host_disable_irq(msm_dsi1->host);
+@@ -273,6 +303,8 @@ static void dsi_mgr_bridge_power_off(struct drm_bridge *bridge)
+ 	}
+ 	msm_dsi_host_power_off(host);
+ 	dsi_mgr_phy_disable(id);
++
++	dsi_mgr_put_bus(msm_dsi, msm_dsi1);
+ }
+ 
+ static void dsi_mgr_bridge_pre_enable(struct drm_bridge *bridge,
+@@ -344,6 +376,9 @@ static void dsi_mgr_bridge_post_disable(struct drm_bridge *bridge,
+ 
+ 	DBG("id=%d", id);
+ 
++	/* As in dsi_mgr_bridge_power_on(): the PHY goes off last */
++	dsi_mgr_get_bus(msm_dsi, msm_dsi1);
++
+ 	/*
+ 	 * Do nothing with the host if it is slave-DSI in case of bonded DSI.
+ 	 * It is safe to call dsi_mgr_phy_disable() here because a single PHY
+@@ -382,6 +417,8 @@ static void dsi_mgr_bridge_post_disable(struct drm_bridge *bridge,
+ 
+ disable_phy:
+ 	dsi_mgr_phy_disable(id);
++
++	dsi_mgr_put_bus(msm_dsi, msm_dsi1);
+ }
+ 
+ static void dsi_mgr_bridge_mode_set(struct drm_bridge *bridge,
+-- 
+2.56.1
+

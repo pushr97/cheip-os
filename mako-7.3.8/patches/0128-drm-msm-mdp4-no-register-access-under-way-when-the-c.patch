@@ -1,7 +1,7 @@
 From 3bf1a52f663d9385fcdcdc400b1ba4f953523bb2 Mon Sep 17 00:00:00 2001
 From: Project Nexus <nexus@localhost>
 Date: Thu, 24 Dec 2026 02:00:48 +0100
-Subject: [PATCH 128/129] drm/msm/mdp4: no register access under way when the
+Subject: [PATCH 128/131] drm/msm/mdp4: no register access under way when the
  clocks stop
 
 On the Nexus 4 about one power cycle of the panel in forty ended with no
