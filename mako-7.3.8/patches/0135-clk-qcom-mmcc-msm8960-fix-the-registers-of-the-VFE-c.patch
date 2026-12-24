@@ -1,0 +1,37 @@
+From 95930a940332692975a090f2a8744533367b625a Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Thu, 24 Dec 2026 21:30:37 +0100
+Subject: [PATCH 135/136] clk: qcom: mmcc-msm8960: fix the registers of the VFE
+ clock source
+
+The NS register of the VFE clock is at 0x10c and the MD one at 0x108, right
+after the CC one as in all the other clocks of this controller (compare with
+clock-8960.c of the vendor kernel). Here the first was given the address of the
+second, and the second none at all.
+
+The value for NS ended up in MD and the one for MD at offset 0 of the
+controller, so only the rates without the MN counter worked: with all the others
+the counter never got its N, the source stopped and vfe_clk got stuck at "off".
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/clk/qcom/mmcc-msm8960.c | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/clk/qcom/mmcc-msm8960.c b/drivers/clk/qcom/mmcc-msm8960.c
+index 2f472c690..8b6e5cf98 100644
+--- a/drivers/clk/qcom/mmcc-msm8960.c
++++ b/drivers/clk/qcom/mmcc-msm8960.c
+@@ -1795,7 +1795,8 @@ static const struct freq_tbl clk_tbl_vfe[] = {
+ };
+ 
+ static struct clk_rcg vfe_src = {
+-	.ns_reg = 0x0108,
++	.ns_reg = 0x010c,
++	.md_reg = 0x0108,
+ 	.mn = {
+ 		.mnctr_en_bit = 5,
+ 		.mnctr_reset_bit = 7,
+-- 
+2.56.1
+

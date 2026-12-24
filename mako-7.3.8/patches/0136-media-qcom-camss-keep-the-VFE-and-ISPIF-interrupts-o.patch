@@ -1,0 +1,104 @@
+From 6d5ae5a0f6e27127e79efdd05c73479a7c05de43 Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Thu, 24 Dec 2026 21:30:44 +0100
+Subject: [PATCH 136/136] media: qcom: camss: keep the VFE and ISPIF interrupts
+ off without clocks
+
+The interrupts of the CSID and of the CSIPHY are enabled only while they have
+their clocks, those of the VFE and of the ISPIF always. They are edge triggered,
+and an edge while the clocks go away starts a handler that reads the registers
+of a block without clocks. On APQ8064 such an access never completes: the CPU
+that takes the interrupts stops there for good.
+
+Do the same for all of them. disable_irq() also waits for a handler that is
+already running.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/media/platform/qcom/camss/camss-ispif.c | 10 ++++++++--
+ drivers/media/platform/qcom/camss/camss-vfe.c   |  7 ++++++-
+ 2 files changed, 14 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/media/platform/qcom/camss/camss-ispif.c b/drivers/media/platform/qcom/camss/camss-ispif.c
+index 173d1d86b..0d43467bc 100644
+--- a/drivers/media/platform/qcom/camss/camss-ispif.c
++++ b/drivers/media/platform/qcom/camss/camss-ispif.c
+@@ -437,8 +437,11 @@ static int ispif_set_power(struct v4l2_subdev *sd, int on)
+ 			goto exit;
+ 		}
+ 
++		enable_irq(ispif->irq);
++
+ 		ret = ispif_reset(ispif, line->vfe_id);
+ 		if (ret < 0) {
++			disable_irq(ispif->irq);
+ 			pm_runtime_put_sync(dev);
+ 			camss_disable_clocks(ispif->nclocks, ispif->clock);
+ 			goto exit;
+@@ -453,6 +456,7 @@ static int ispif_set_power(struct v4l2_subdev *sd, int on)
+ 			dev_err(dev, "ispif power off on power_count == 0\n");
+ 			goto exit;
+ 		} else if (ispif->power_count == 1) {
++			disable_irq(ispif->irq);
+ 			camss_disable_clocks(ispif->nclocks, ispif->clock);
+ 			pm_runtime_put_sync(dev);
+ 		}
+@@ -1239,12 +1243,14 @@ int msm_ispif_subdev_init(struct camss *camss,
+ 	    camss->res->version == CAMSS_8x16 ||
+ 	    camss->res->version == CAMSS_8x39)
+ 		ret = devm_request_irq(dev, ispif->irq, ispif_isr_8x16,
+-			       IRQF_TRIGGER_RISING, ispif->irq_name, ispif);
++			       IRQF_TRIGGER_RISING | IRQF_NO_AUTOEN,
++			       ispif->irq_name, ispif);
+ 	else if (camss->res->version == CAMSS_8x96 ||
+ 		 camss->res->version == CAMSS_8x53 ||
+ 		 camss->res->version == CAMSS_660)
+ 		ret = devm_request_irq(dev, ispif->irq, ispif_isr_8x96,
+-			       IRQF_TRIGGER_RISING, ispif->irq_name, ispif);
++			       IRQF_TRIGGER_RISING | IRQF_NO_AUTOEN,
++			       ispif->irq_name, ispif);
+ 	else
+ 		ret = -EINVAL;
+ 
+diff --git a/drivers/media/platform/qcom/camss/camss-vfe.c b/drivers/media/platform/qcom/camss/camss-vfe.c
+index 7b0e71dcd..d3d2c2100 100644
+--- a/drivers/media/platform/qcom/camss/camss-vfe.c
++++ b/drivers/media/platform/qcom/camss/camss-vfe.c
+@@ -1103,6 +1103,8 @@ int vfe_get(struct vfe_device *vfe)
+ 		if (ret < 0)
+ 			goto error_pm_runtime_get;
+ 
++		enable_irq(vfe->irq);
++
+ 		ret = vfe_reset(vfe);
+ 		if (ret < 0)
+ 			goto error_reset;
+@@ -1124,6 +1126,7 @@ int vfe_get(struct vfe_device *vfe)
+ 	return 0;
+ 
+ error_reset:
++	disable_irq(vfe->irq);
+ 	camss_disable_clocks(vfe->nclocks, vfe->clock);
+ 
+ error_pm_runtime_get:
+@@ -1153,6 +1156,7 @@ void vfe_put(struct vfe_device *vfe)
+ 			vfe->was_streaming = 0;
+ 			vfe->res->hw_ops->vfe_halt(vfe);
+ 		}
++		disable_irq(vfe->irq);
+ 		camss_disable_clocks(vfe->nclocks, vfe->clock);
+ 		pm_runtime_put_sync(vfe->camss->dev);
+ 		vfe->res->hw_ops->pm_domain_off(vfe);
+@@ -1848,7 +1852,8 @@ int msm_vfe_subdev_init(struct camss *camss, struct vfe_device *vfe,
+ 	snprintf(vfe->irq_name, sizeof(vfe->irq_name), "%s_%s%d",
+ 		 dev_name(dev), MSM_VFE_NAME, id);
+ 	ret = devm_request_irq(dev, vfe->irq, vfe->res->hw_ops->isr,
+-			       IRQF_TRIGGER_RISING, vfe->irq_name, vfe);
++			       IRQF_TRIGGER_RISING | IRQF_NO_AUTOEN,
++			       vfe->irq_name, vfe);
+ 	if (ret < 0) {
+ 		dev_err(dev, "request_irq failed: %d\n", ret);
+ 		return ret;
+-- 
+2.56.1
+
