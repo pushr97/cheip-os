@@ -1,0 +1,164 @@
+From dd7ae22a66eedf485e71186f501207b93a809a10 Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Thu, 24 Dec 2026 11:50:57 +0100
+Subject: [PATCH] drm/msm/mdp4: slow the fabrics and the memory down with the
+ screen off
+
+On APQ8064 the bus clocks keep the highest vote of the RPM clock driver's
+handoff for ever, so the memory and the apps fabric run at 533 MHz even
+with the screen off. Full speed is needed for the scanout; vote for less
+while no CRTC is on.
+
+On the Nexus 4 this takes 13-15 mA out of about 147 with the screen off.
+4000 switches with the memory and the eMMC under load gave no error, and
+neither did audio playback or turning the screen on before the votes went
+up again.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ .../dts/qcom/qcom-apq8064-lg-nexus4-mako.dts  | 19 ++++++
+ drivers/gpu/drm/msm/disp/mdp4/mdp4_kms.c      | 62 ++++++++++++++++++-
+ drivers/gpu/drm/msm/disp/mdp4/mdp4_kms.h      |  3 +
+ 3 files changed, 83 insertions(+), 1 deletion(-)
+
+diff --git a/arch/arm/boot/dts/qcom/qcom-apq8064-lg-nexus4-mako.dts b/arch/arm/boot/dts/qcom/qcom-apq8064-lg-nexus4-mako.dts
+index 875bd726b..7d757c7f3 100644
+--- a/arch/arm/boot/dts/qcom/qcom-apq8064-lg-nexus4-mako.dts
++++ b/arch/arm/boot/dts/qcom/qcom-apq8064-lg-nexus4-mako.dts
+@@ -575,6 +575,25 @@ &dsi0_phy {
+ 	status = "okay";
+ };
+ 
++/* the last four: the memory and the fabrics slow down with the screen off */
++&mdp {
++	clocks = <&mmcc MDP_CLK>,
++		 <&mmcc MDP_AHB_CLK>,
++		 <&mmcc MDP_AXI_CLK>,
++		 <&mmcc MDP_LUT_CLK>,
++		 <&mmcc HDMI_TV_CLK>,
++		 <&mmcc MDP_TV_CLK>,
++		 <&mmcc LVDS_CLK>,
++		 <&rpmcc RPM_PXO_CLK>,
++		 <&rpmcc RPM_EBI1_CLK>,
++		 <&rpmcc RPM_APPS_FABRIC_CLK>,
++		 <&rpmcc RPM_MM_FABRIC_CLK>,
++		 <&rpmcc RPM_SYS_FABRIC_CLK>;
++	clock-names = "core_clk", "iface_clk", "bus_clk", "lut_clk",
++		      "hdmi_clk", "tv_clk", "lcdc_clk", "pxo",
++		      "ebi1", "afab", "mmfab", "sfab";
++};
++
+ &mdp_dsi1_out {
+ 	remote-endpoint = <&dsi0_in>;
+ };
+diff --git a/drivers/gpu/drm/msm/disp/mdp4/mdp4_kms.c b/drivers/gpu/drm/msm/disp/mdp4/mdp4_kms.c
+index 9ca236e25..2fb7c1438 100644
+--- a/drivers/gpu/drm/msm/disp/mdp4/mdp4_kms.c
++++ b/drivers/gpu/drm/msm/disp/mdp4/mdp4_kms.c
+@@ -118,14 +118,69 @@ static long mdp4_round_pixclk(struct msm_kms *kms, unsigned long rate,
+ 	}
+ }
+ 
++/*
++ * The RPM keeps the fabrics and the memory at the highest rate the apps
++ * processor votes for, and there is no interconnect driver for APQ8064 to ask
++ * for less. The scanout is the only user that cannot wait, so vote for full
++ * speed while a CRTC is on and for this otherwise. Going lower saves nothing
++ * more on the Nexus 4: 133 MHz for the memory draws the same as 200.
++ */
++static const struct {
++	const char *id;
++	unsigned long idle_rate;
++} mdp4_bus_votes[] = {
++	{ "ebi1",  200000000 },
++	{ "afab",  200000000 },
++	{ "mmfab", 133333333 },
++	{ "sfab",  133333333 },
++};
++
++static void mdp4_bus_vote(struct mdp4_kms *mdp4_kms, bool active)
++{
++	int i, ret;
++
++	for (i = 0; i < ARRAY_SIZE(mdp4_bus_votes); i++) {
++		ret = clk_set_rate(mdp4_kms->bus_votes[i].clk,
++				   active ? INT_MAX : mdp4_bus_votes[i].idle_rate);
++		if (ret)
++			DRM_DEV_ERROR(mdp4_kms->dev->dev, "%s vote: %d\n",
++				      mdp4_bus_votes[i].id, ret);
++	}
++}
++
++/*
++ * The clocks must be prepared before their first clk_set_rate(): the RPM clock
++ * driver drops the rates of the others. They are never released, because that
++ * would be a vote for zero.
++ */
++static int mdp4_bus_votes_init(struct mdp4_kms *mdp4_kms, struct device *dev)
++{
++	int i, ret;
++
++	BUILD_BUG_ON(ARRAY_SIZE(mdp4_bus_votes) != ARRAY_SIZE(mdp4_kms->bus_votes));
++
++	for (i = 0; i < ARRAY_SIZE(mdp4_bus_votes); i++)
++		mdp4_kms->bus_votes[i].id = mdp4_bus_votes[i].id;
++
++	ret = devm_clk_bulk_get_optional(dev, ARRAY_SIZE(mdp4_kms->bus_votes),
++					 mdp4_kms->bus_votes);
++	if (ret)
++		return ret;
++
++	return clk_bulk_prepare_enable(ARRAY_SIZE(mdp4_kms->bus_votes),
++				       mdp4_kms->bus_votes);
++}
++
+ void mdp4_crtc_bus_get(struct mdp4_kms *mdp4_kms)
+ {
+ 	int ret = 0;
+ 
+ 	mutex_lock(&mdp4_kms->clock_lock);
+ 
+-	if (!mdp4_kms->crtc_bus_count)
++	if (!mdp4_kms->crtc_bus_count) {
++		mdp4_bus_vote(mdp4_kms, true);
+ 		ret = clk_prepare_enable(mdp4_kms->axi_clk);
++	}
+ 
+ 	if (!ret)
+ 		mdp4_kms->crtc_bus_count++;
+@@ -146,6 +201,7 @@ void mdp4_crtc_bus_put(struct mdp4_kms *mdp4_kms)
+ 		goto unlock;
+ 
+ 	clk_disable_unprepare(mdp4_kms->axi_clk);
++	mdp4_bus_vote(mdp4_kms, false);
+ 
+ unlock:
+ 	mutex_unlock(&mdp4_kms->clock_lock);
+@@ -673,6 +729,10 @@ static int mdp4_probe(struct platform_device *pdev)
+ 	if (IS_ERR(mdp4_kms->lut_clk))
+ 		return dev_err_probe(dev, PTR_ERR(mdp4_kms->lut_clk), "failed to get lut_clk\n");
+ 
++	ret = mdp4_bus_votes_init(mdp4_kms, &pdev->dev);
++	if (ret)
++		return dev_err_probe(dev, ret, "failed to vote for the buses\n");
++
+ 	mdp4_inherited_display_clocks_get(mdp4_kms);
+ 
+ 	ret = msm_drv_probe(&pdev->dev, mdp4_kms_init, &mdp4_kms->base.base);
+diff --git a/drivers/gpu/drm/msm/disp/mdp4/mdp4_kms.h b/drivers/gpu/drm/msm/disp/mdp4/mdp4_kms.h
+index 289b5b476..ad230650e 100644
+--- a/drivers/gpu/drm/msm/disp/mdp4/mdp4_kms.h
++++ b/drivers/gpu/drm/msm/disp/mdp4/mdp4_kms.h
+@@ -37,6 +37,9 @@ struct mdp4_kms {
+ 	bool inherited_display_clocks_held;
+ 	unsigned int crtc_bus_count;
+ 
++	/* fabrics and memory: slow while no CRTC is on */
++	struct clk_bulk_data bus_votes[4];
++
+ 	struct mdp_irq error_handler;
+ 
+ 	bool rpm_enabled;
+-- 
+2.56.1
+
