@@ -1,4 +1,4 @@
-From 6ee007c55c9d958984c05aadd6591f53530ade53 Mon Sep 17 00:00:00 2001
+From 2dd9362cd5af3b0cf508c22f090bbd9ca85e91ea Mon Sep 17 00:00:00 2001
 From: Project Nexus <nexus@localhost>
 Date: Thu, 24 Dec 2026 02:00:28 +0100
 Subject: [PATCH 127/128] clk: qcom: clk-rpm: trial knobs for the bus clock
@@ -13,7 +13,7 @@ Co-Authored-By: Claude Code <noreply@anthropic.com>
  1 file changed, 74 insertions(+)
 
 diff --git a/drivers/clk/qcom/clk-rpm.c b/drivers/clk/qcom/clk-rpm.c
-index 74f569b58..4c871882d 100644
+index 74f569b58..7f889b637 100644
 --- a/drivers/clk/qcom/clk-rpm.c
 +++ b/drivers/clk/qcom/clk-rpm.c
 @@ -15,6 +15,8 @@
@@ -25,17 +25,8 @@ index 74f569b58..4c871882d 100644
  
  #include <dt-bindings/mfd/qcom-rpm.h>
  #include <dt-bindings/clock/qcom,rpmcc.h>
-@@ -540,6 +542,8 @@ static int rpm_clk_probe(struct platform_device *pdev)
- 	rcc->clks = rpm_clks;
- 	rcc->num_clks = num_clks;
- 	mutex_init(&rcc->xo_lock);
-+	if (of_device_is_compatible(pdev->dev.of_node, "qcom,rpmcc-apq8064"))
-+		bus_rpm = rpm;
- 
- 	for (i = 0; i < num_clks; i++) {
- 		if (!rpm_clks[i])
-@@ -573,10 +577,80 @@ static int rpm_clk_probe(struct platform_device *pdev)
- 	return ret;
+@@ -511,6 +513,75 @@ static struct clk_hw *qcom_rpm_clk_hw_get(struct of_phandle_args *clkspec,
+ 	return rcc->clks[idx] ? &rcc->clks[idx]->hw : ERR_PTR(-ENOENT);
  }
  
 +/*
@@ -107,7 +98,19 @@ index 74f569b58..4c871882d 100644
 +	LATE_SYSTEM_SLEEP_PM_OPS(rpm_clk_suspend_late, rpm_clk_resume_early)
 +};
 +
- static struct platform_driver rpm_clk_driver = {
+ static int rpm_clk_probe(struct platform_device *pdev)
+ {
+ 	struct rpm_cc *rcc;
+@@ -540,6 +611,8 @@ static int rpm_clk_probe(struct platform_device *pdev)
+ 	rcc->clks = rpm_clks;
+ 	rcc->num_clks = num_clks;
+ 	mutex_init(&rcc->xo_lock);
++	if (of_device_is_compatible(pdev->dev.of_node, "qcom,rpmcc-apq8064"))
++		bus_rpm = rpm;
+ 
+ 	for (i = 0; i < num_clks; i++) {
+ 		if (!rpm_clks[i])
+@@ -577,6 +650,7 @@ static struct platform_driver rpm_clk_driver = {
  	.driver = {
  		.name = "qcom-clk-rpm",
  		.of_match_table = rpm_clk_match_table,
