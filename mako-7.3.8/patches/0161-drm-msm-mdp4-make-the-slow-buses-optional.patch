@@ -1,0 +1,39 @@
+From 6f672a50844e53d3b28ae44bfa23094eff7f569b Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Fri, 25 Dec 2026 13:32:55 +0100
+Subject: [PATCH] drm/msm/mdp4: make the slow buses optional
+
+The Nexus 4 hung twice with the screen off on kernels that slow the buses
+down. A parameter allows comparing the two without another kernel.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/gpu/drm/msm/disp/mdp4/mdp4_kms.c | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/drivers/gpu/drm/msm/disp/mdp4/mdp4_kms.c b/drivers/gpu/drm/msm/disp/mdp4/mdp4_kms.c
+index 6c4e10e73..9ef67f29c 100644
+--- a/drivers/gpu/drm/msm/disp/mdp4/mdp4_kms.c
++++ b/drivers/gpu/drm/msm/disp/mdp4/mdp4_kms.c
+@@ -136,10 +136,18 @@ static const struct {
+ 	{ "sfab",  133000000 },
+ };
+ 
++static bool slow_buses = true;
++module_param(slow_buses, bool, 0644);
++MODULE_PARM_DESC(slow_buses,
++		 "Slow the fabrics and the memory down while the display is off (default=true)");
++
+ static void mdp4_bus_vote(struct mdp4_kms *mdp4_kms, bool active)
+ {
+ 	int i, ret;
+ 
++	if (!slow_buses)
++		active = true;
++
+ 	for (i = 0; i < ARRAY_SIZE(mdp4_bus_votes); i++) {
+ 		ret = clk_set_rate(mdp4_kms->bus_votes[i].clk,
+ 				   active ? INT_MAX : mdp4_bus_votes[i].idle_rate);
+-- 
+2.56.1
+

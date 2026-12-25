@@ -1,0 +1,117 @@
+From fa684a416d4ec590275faca36d6ac9f6bba9dfba Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Fri, 25 Dec 2026 13:32:55 +0100
+Subject: [PATCH] firmware: qcom: scm: have the registers saved on a
+ watchdog bark
+
+A hang that stops every CPU leaves nothing in the log: the watchdog resets
+the phone and that is all. The secure side can take the bark as a FIQ and
+save the registers of the CPUs before the bite; Android asked for it on the
+same chip. Do it where the device tree gives an address, which must be in
+memory that survives the reset, and let the bark come some seconds before
+the bite if "qcom,secure-bark-sec" says so.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/firmware/qcom/qcom_scm.c | 31 +++++++++++++++++++++++++++++++
+ drivers/firmware/qcom/qcom_scm.h |  3 +++
+ drivers/watchdog/qcom-wdt.c      |  6 ++++++
+ 3 files changed, 40 insertions(+)
+
+diff --git a/drivers/firmware/qcom/qcom_scm.c b/drivers/firmware/qcom/qcom_scm.c
+index db23e8815..d0a6bf9f8 100644
+--- a/drivers/firmware/qcom/qcom_scm.c
++++ b/drivers/firmware/qcom/qcom_scm.c
+@@ -2800,6 +2800,35 @@ static const struct kernel_param_ops minidump_dest_param_ops = {
+ module_param_cb(minidump_dest, &minidump_dest_param_ops, NULL, 0644);
+ MODULE_PARM_DESC(minidump_dest, "Minidump SRAM destination: usb (default) or storage");
+ 
++/*
++ * Tell the secure side where to save the registers of the CPUs when the
++ * watchdog barks. It takes the bark as a FIQ, so this also works with the
++ * interrupts off. The memory must survive the reset that follows.
++ */
++static void qcom_scm_set_regsave(struct qcom_scm *scm)
++{
++	struct qcom_scm_desc desc = {
++		.svc = QCOM_SCM_SVC_UTIL,
++		.cmd = QCOM_SCM_UTIL_SET_REGSAVE,
++		.arginfo = QCOM_SCM_ARGS(2),
++		.owner = ARM_SMCCC_OWNER_SIP,
++	};
++	u32 reg[2];
++	int ret;
++
++	if (of_property_read_u32_array(scm->dev->of_node, "qcom,regsave", reg, 2))
++		return;
++
++	desc.args[0] = reg[0];
++	desc.args[1] = reg[1];
++
++	ret = qcom_scm_call(scm->dev, &desc, NULL);
++	if (ret)
++		dev_err(scm->dev, "failed to set the register save area: %d\n", ret);
++	else
++		dev_info(scm->dev, "registers saved at 0x%x on a watchdog bark\n", reg[0]);
++}
++
+ static int qcom_scm_probe(struct platform_device *pdev)
+ {
+ 	struct qcom_tzmem_pool_config pool_config;
+@@ -2919,6 +2948,8 @@ static int qcom_scm_probe(struct platform_device *pdev)
+ 		qcom_pas_ops_register(&qcom_pas_ops_scm);
+ 	}
+ 
++	qcom_scm_set_regsave(scm);
++
+ 	/*
+ 	 * If "download mode" is requested, from this point on warmboot
+ 	 * will cause the boot stages to enter download mode, unless
+diff --git a/drivers/firmware/qcom/qcom_scm.h b/drivers/firmware/qcom/qcom_scm.h
+index cf90a565f..06d750814 100644
+--- a/drivers/firmware/qcom/qcom_scm.h
++++ b/drivers/firmware/qcom/qcom_scm.h
+@@ -107,6 +107,9 @@ int qcom_scm_shm_bridge_enable(struct device *scm_dev);
+ #define QCOM_SCM_PIL_PAS_MSS_RESET	0x0a
+ #define QCOM_SCM_PIL_PAS_GET_RSCTABLE	0x21
+ 
++#define QCOM_SCM_SVC_UTIL		0x03
++#define QCOM_SCM_UTIL_SET_REGSAVE	0x02
++
+ #define QCOM_SCM_SVC_IO			0x05
+ #define QCOM_SCM_IO_READ		0x01
+ #define QCOM_SCM_IO_WRITE		0x02
+diff --git a/drivers/watchdog/qcom-wdt.c b/drivers/watchdog/qcom-wdt.c
+index 7ef84b716..03bc0db0f 100644
+--- a/drivers/watchdog/qcom-wdt.c
++++ b/drivers/watchdog/qcom-wdt.c
+@@ -57,6 +57,7 @@ struct qcom_wdt {
+ 	unsigned long		rate;
+ 	void __iomem		*base;
+ 	const u32		*layout;
++	unsigned int		secure_bark;
+ };
+ 
+ static void __iomem *wdt_addr(struct qcom_wdt *wdt, enum wdt_reg reg)
+@@ -84,6 +85,10 @@ static int qcom_wdt_start(struct watchdog_device *wdd)
+ 	struct qcom_wdt *wdt = to_qcom_wdt(wdd);
+ 	unsigned int bark = wdd->timeout - wdd->pretimeout;
+ 
++	/* leave the secure side time to save the registers before the bite */
++	if (bark > wdt->secure_bark)
++		bark -= wdt->secure_bark;
++
+ 	writel(0, wdt_addr(wdt, WDT_EN));
+ 	writel(1, wdt_addr(wdt, WDT_RST));
+ 	writel(bark * wdt->rate, wdt_addr(wdt, WDT_BARK_TIME));
+@@ -331,6 +336,7 @@ static int qcom_wdt_probe(struct platform_device *pdev)
+ 	wdt->wdd.max_timeout = data->max_tick_count / wdt->rate;
+ 	wdt->wdd.parent = dev;
+ 	wdt->layout = data->offset;
++	of_property_read_u32(np, "qcom,secure-bark-sec", &wdt->secure_bark);
+ 
+ 	ret = qcom_wdt_get_bootstatus(dev, wdt, data);
+ 	if (ret)
+-- 
+2.56.1
+
