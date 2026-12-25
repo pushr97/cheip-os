@@ -1,0 +1,310 @@
+From 8e1e0d6835efcbd8e96eb7a367f5ed42a459b815 Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Fri, 25 Dec 2026 15:49:42 +0100
+Subject: [PATCH] wifi: wcn36xx: leave the registers alone while the chip
+ sleeps
+
+With power save on, a Nexus 4 (APQ8064, WCN3660) loses its Wi-Fi after a
+minute or so: no frame leaves any more and every flush of the TX queues
+times out. If the fabrics run slowly as well, the whole SoC stops within
+seconds, so completely that not even the secure watchdog handler can save
+the CPU registers. The last thing seen before that is a received frame
+being handled while the chip is asked to enter BMPS.
+
+The driver differs from the vendor's (prima, wlan_qct_dxe.c) in how it
+treats a chip that may be asleep:
+
+- TX_ENABLE is set for the first frame and stays set. SMSM only signals
+  changes, so the chip never hears of the next ones. Toggle it.
+- The other SMSM bit always has the value from the start. Set it while
+  frames wait and clear it when they went out, so that the chip knows
+  whether it can sleep.
+- Management frames are started by writing to the register of their
+  channel. Use SMSM for both channels.
+- The receive path writes to the common DMA enable register. Do that in
+  full power only and use the register of the channel otherwise.
+- The state changes only after the firmware answered. Change it before
+  asking, as the chip may sleep before the answer is handled.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/net/wireless/ath/wcn36xx/dxe.c     | 121 +++++++++++++++++++--
+ drivers/net/wireless/ath/wcn36xx/dxe.h     |   1 +
+ drivers/net/wireless/ath/wcn36xx/pmc.c     |   5 +-
+ drivers/net/wireless/ath/wcn36xx/wcn36xx.h |  17 +++
+ 4 files changed, 134 insertions(+), 10 deletions(-)
+
+diff --git a/drivers/net/wireless/ath/wcn36xx/dxe.c b/drivers/net/wireless/ath/wcn36xx/dxe.c
+index 801f1218e..93fed27c3 100644
+--- a/drivers/net/wireless/ath/wcn36xx/dxe.c
++++ b/drivers/net/wireless/ath/wcn36xx/dxe.c
+@@ -27,6 +27,28 @@
+ #include "wcn36xx.h"
+ #include "txrx.h"
+ 
++/*
++ * Tell the chip through SMSM whether frames wait in the TX rings, and wake it
++ * up for them if asked to. Only a change of TX_ENABLE signals it, so the bit is
++ * toggled every time. Despite its name the other bit is set while the rings are
++ * not empty: the vendor driver (prima, dxeNotifySmsm()) does the same.
++ */
++static void wcn36xx_dxe_notify(struct wcn36xx *wcn, bool kick, bool frames)
++{
++	u32 val = frames ? WCN36XX_SMSM_WLAN_TX_RINGS_EMPTY : 0;
++
++	lockdep_assert_held(&wcn->tx_ps_lock);
++
++	if (kick)
++		wcn->tx_enable = !wcn->tx_enable;
++	if (wcn->tx_enable)
++		val |= WCN36XX_SMSM_WLAN_TX_ENABLE;
++
++	qcom_smem_state_update_bits(wcn->tx_rings_empty_state,
++				    WCN36XX_SMSM_WLAN_TX_ENABLE |
++				    WCN36XX_SMSM_WLAN_TX_RINGS_EMPTY, val);
++}
++
+ static void wcn36xx_ccu_write_register(struct wcn36xx *wcn, int addr, int data)
+ {
+ 	wcn36xx_dbg(WCN36XX_DBG_DXE,
+@@ -127,6 +149,12 @@ int wcn36xx_dxe_alloc_ctl_blks(struct wcn36xx *wcn)
+ 	wcn->dxe_tx_l_ch.def_ctrl = WCN36XX_DXE_CH_DEFAULT_CTL_TX_L;
+ 	wcn->dxe_tx_h_ch.def_ctrl = WCN36XX_DXE_CH_DEFAULT_CTL_TX_H;
+ 
++	wcn->dxe_rx_l_ch.reg_ctrl = WCN36XX_DXE_REG_CTL_RX_L;
++	wcn->dxe_rx_h_ch.reg_ctrl = WCN36XX_DXE_REG_CTL_RX_H;
++
++	wcn->dxe_rx_l_ch.def_ctrl = WCN36XX_DXE_CH_DEFAULT_CTL_RX_L;
++	wcn->dxe_rx_h_ch.def_ctrl = WCN36XX_DXE_CH_DEFAULT_CTL_RX_H;
++
+ 	/* DXE control block allocation */
+ 	ret = wcn36xx_dxe_allocate_ctl_block(&wcn->dxe_tx_l_ch);
+ 	if (ret)
+@@ -141,6 +169,11 @@ int wcn36xx_dxe_alloc_ctl_blks(struct wcn36xx *wcn)
+ 	if (ret)
+ 		goto out_err;
+ 
++	spin_lock_init(&wcn->tx_ps_lock);
++	wcn->tx_ps = WCN36XX_TX_FULL_POWER;
++	wcn->tx_frames = 0;
++	wcn->tx_enable = false;
++
+ 	/* Initialize SMSM state  Clear TX Enable RING EMPTY STATE */
+ 	ret = qcom_smem_state_update_bits(wcn->tx_enable_state,
+ 					  WCN36XX_SMSM_WLAN_TX_ENABLE |
+@@ -443,6 +476,10 @@ static void reap_tx_dxes(struct wcn36xx *wcn, struct wcn36xx_dxe_ch *ch)
+ 			}
+ 
+ 			ctl->skb = NULL;
++
++			spin_lock(&wcn->tx_ps_lock);
++			wcn->tx_frames--;
++			spin_unlock(&wcn->tx_ps_lock);
+ 		}
+ 		ctl = ctl->next;
+ 	} while (ctl != ch->head_blk_ctl);
+@@ -451,6 +488,26 @@ static void reap_tx_dxes(struct wcn36xx *wcn, struct wcn36xx_dxe_ch *ch)
+ 	spin_unlock_irqrestore(&ch->lock, flags);
+ }
+ 
++/*
++ * After frames went out in BMPS: let the chip sleep if there are no more, or
++ * have it look at the rings again. A frame that was added while the chip was
++ * busy with the last one was not signalled.
++ */
++static void wcn36xx_dxe_tx_ps_done(struct wcn36xx *wcn)
++{
++	spin_lock(&wcn->tx_ps_lock);
++	if (wcn->tx_ps == WCN36XX_TX_FULL_POWER) {
++		/* registers do */
++	} else if (!wcn->tx_frames) {
++		wcn->tx_ps = WCN36XX_TX_IDLE;
++		wcn36xx_dxe_notify(wcn, false, false);
++	} else if (wcn->tx_ps == WCN36XX_TX_KICKED) {
++		wcn->tx_ps = WCN36XX_TX_AWAKE;
++		wcn36xx_dxe_notify(wcn, true, true);
++	}
++	spin_unlock(&wcn->tx_ps_lock);
++}
++
+ static irqreturn_t wcn36xx_irq_tx_complete(int irq, void *dev)
+ {
+ 	struct wcn36xx *wcn = dev;
+@@ -536,6 +593,8 @@ static irqreturn_t wcn36xx_irq_tx_complete(int irq, void *dev)
+ 		}
+ 	}
+ 
++	wcn36xx_dxe_tx_ps_done(wcn);
++
+ 	return IRQ_HANDLED;
+ }
+ 
+@@ -648,7 +707,17 @@ static int wcn36xx_rx_handle_packets(struct wcn36xx *wcn,
+ 		ctl = ctl->next;
+ 		dxe = ctl->desc;
+ 	}
+-	wcn36xx_dxe_write_register(wcn, WCN36XX_DXE_ENCH_ADDR, en_mask);
++	/*
++	 * In BMPS the chip may be on its way back to sleep. The vendor driver
++	 * only writes this register in full power, and that of the channel
++	 * otherwise.
++	 */
++	spin_lock(&wcn->tx_ps_lock);
++	if (wcn->tx_ps == WCN36XX_TX_FULL_POWER)
++		wcn36xx_dxe_write_register(wcn, WCN36XX_DXE_ENCH_ADDR, en_mask);
++	else
++		wcn36xx_dxe_write_register(wcn, ch->reg_ctrl, ch->def_ctrl);
++	spin_unlock(&wcn->tx_ps_lock);
+ 
+ 	ch->head_blk_ctl = ctl;
+ 
+@@ -828,21 +897,29 @@ int wcn36xx_dxe_tx_frame(struct wcn36xx *wcn,
+ 	desc_bd->ctrl = ch->ctrl_bd;
+ 
+ 	/*
+-	 * When connected and trying to send data frame chip can be in sleep
+-	 * mode and writing to the register will not wake up the chip. Instead
+-	 * notify chip about new frame through SMSM bus.
++	 * When connected and trying to send a frame the chip can be in sleep
++	 * mode: writing to the register will not wake it up, and can hang the
++	 * bus. Instead notify it about new frames through SMSM, once until they
++	 * went out: two changes at once would look like none.
+ 	 */
+-	if (is_low &&  vif_priv->pw_state == WCN36XX_BMPS) {
+-		qcom_smem_state_update_bits(wcn->tx_rings_empty_state,
+-					    WCN36XX_SMSM_WLAN_TX_ENABLE,
+-					    WCN36XX_SMSM_WLAN_TX_ENABLE);
+-	} else {
++	spin_lock(&wcn->tx_ps_lock);
++	wcn->tx_frames++;
++	switch (wcn->tx_ps) {
++	case WCN36XX_TX_IDLE:
++		wcn->tx_ps = WCN36XX_TX_KICKED;
++		wcn36xx_dxe_notify(wcn, true, true);
++		break;
++	case WCN36XX_TX_KICKED:
++		/* wcn36xx_dxe_tx_ps_done() looks after it */
++		break;
++	default:
+ 		/* indicate End Of Packet and generate interrupt on descriptor
+ 		 * done.
+ 		 */
+ 		wcn36xx_dxe_write_register(wcn,
+ 			ch->reg_ctrl, ch->def_ctrl);
+ 	}
++	spin_unlock(&wcn->tx_ps_lock);
+ 
+ 	ret = 0;
+ unlock:
+@@ -878,6 +955,32 @@ static bool _wcn36xx_dxe_tx_channel_is_empty(struct wcn36xx_dxe_ch *ch)
+ 	return ret;
+ }
+ 
++/*
++ * To be called before the chip is asked to enter BMPS, and after it left it or
++ * refused.
++ */
++void wcn36xx_dxe_set_ps(struct wcn36xx *wcn, bool ps)
++{
++	unsigned long flags;
++
++	spin_lock_irqsave(&wcn->tx_ps_lock, flags);
++	if (ps) {
++		wcn->tx_ps = wcn->tx_frames ? WCN36XX_TX_AWAKE : WCN36XX_TX_IDLE;
++		wcn36xx_dxe_notify(wcn, false, wcn->tx_frames);
++	} else {
++		wcn->tx_ps = WCN36XX_TX_FULL_POWER;
++		wcn36xx_dxe_notify(wcn, false, false);
++		/* Frames that the chip was not told about */
++		if (wcn->tx_frames) {
++			wcn36xx_dxe_write_register(wcn, wcn->dxe_tx_l_ch.reg_ctrl,
++						   wcn->dxe_tx_l_ch.def_ctrl);
++			wcn36xx_dxe_write_register(wcn, wcn->dxe_tx_h_ch.reg_ctrl,
++						   wcn->dxe_tx_h_ch.def_ctrl);
++		}
++	}
++	spin_unlock_irqrestore(&wcn->tx_ps_lock, flags);
++}
++
+ int wcn36xx_dxe_tx_flush(struct wcn36xx *wcn)
+ {
+ 	int i = 0;
+diff --git a/drivers/net/wireless/ath/wcn36xx/dxe.h b/drivers/net/wireless/ath/wcn36xx/dxe.h
+index dd8c684a3..6605ff8c2 100644
+--- a/drivers/net/wireless/ath/wcn36xx/dxe.h
++++ b/drivers/net/wireless/ath/wcn36xx/dxe.h
+@@ -467,5 +467,6 @@ int wcn36xx_dxe_tx_frame(struct wcn36xx *wcn,
+ 			 struct sk_buff *skb,
+ 			 bool is_low);
+ int wcn36xx_dxe_tx_flush(struct wcn36xx *wcn);
++void wcn36xx_dxe_set_ps(struct wcn36xx *wcn, bool ps);
+ void wcn36xx_dxe_tx_ack_ind(struct wcn36xx *wcn, u32 status);
+ #endif	/* _DXE_H_ */
+diff --git a/drivers/net/wireless/ath/wcn36xx/pmc.c b/drivers/net/wireless/ath/wcn36xx/pmc.c
+index 2c660458b..0ecdc1e19 100644
+--- a/drivers/net/wireless/ath/wcn36xx/pmc.c
++++ b/drivers/net/wireless/ath/wcn36xx/pmc.c
+@@ -25,7 +25,8 @@ int wcn36xx_pmc_enter_bmps_state(struct wcn36xx *wcn,
+ {
+ 	int ret = 0;
+ 	struct wcn36xx_vif *vif_priv = wcn36xx_vif_to_priv(vif);
+-	/* TODO: Make sure the TX chain clean */
++	/* From now on the chip may be asleep at any time */
++	wcn36xx_dxe_set_ps(wcn, true);
+ 	ret = wcn36xx_smd_enter_bmps(wcn, vif);
+ 	if (!ret) {
+ 		wcn36xx_dbg(WCN36XX_DBG_PMC, "Entered BMPS\n");
+@@ -39,6 +40,7 @@ int wcn36xx_pmc_enter_bmps_state(struct wcn36xx *wcn,
+ 		 * received just after auth complete
+ 		 */
+ 		wcn36xx_err("Can not enter BMPS!\n");
++		wcn36xx_dxe_set_ps(wcn, false);
+ 
+ 		if (vif_priv->bmps_fail_ct++ == WCN36XX_BMPS_FAIL_THREHOLD) {
+ 			ieee80211_connection_loss(vif);
+@@ -60,6 +62,7 @@ int wcn36xx_pmc_exit_bmps_state(struct wcn36xx *wcn,
+ 		return -EALREADY;
+ 	}
+ 	wcn36xx_smd_exit_bmps(wcn, vif);
++	wcn36xx_dxe_set_ps(wcn, false);
+ 	vif_priv->pw_state = WCN36XX_FULL_POWER;
+ 	vif->driver_flags &= ~IEEE80211_VIF_BEACON_FILTER;
+ 	return 0;
+diff --git a/drivers/net/wireless/ath/wcn36xx/wcn36xx.h b/drivers/net/wireless/ath/wcn36xx/wcn36xx.h
+index 14825988d..3052c3571 100644
+--- a/drivers/net/wireless/ath/wcn36xx/wcn36xx.h
++++ b/drivers/net/wireless/ath/wcn36xx/wcn36xx.h
+@@ -201,6 +201,17 @@ struct wcn36xx_sta {
+ 
+ struct wcn36xx_dxe_ch;
+ 
++/*
++ * In BMPS the chip sleeps between beacons. Its registers must not be touched
++ * then: on the APQ8064 that stops the whole SoC. It is woken through SMSM.
++ */
++enum wcn36xx_tx_ps {
++	WCN36XX_TX_FULL_POWER,	/* registers can be used */
++	WCN36XX_TX_IDLE,	/* BMPS, nothing to send: probably asleep */
++	WCN36XX_TX_KICKED,	/* BMPS, told to wake up but no sign of it yet */
++	WCN36XX_TX_AWAKE,	/* BMPS, kept awake by frames in the rings */
++};
++
+ struct wcn36xx_chan_survey {
+ 	s8	rssi;
+ 	u8	snr;
+@@ -276,6 +287,12 @@ struct wcn36xx {
+ 	struct wcn36xx_dxe_ch	dxe_rx_l_ch;	/* RX low */
+ 	struct wcn36xx_dxe_ch	dxe_rx_h_ch;	/* RX high */
+ 
++	/* What the chip knows about the TX rings while it may be asleep */
++	spinlock_t		tx_ps_lock;	/* nests in the lock of a channel */
++	enum wcn36xx_tx_ps	tx_ps;
++	unsigned int		tx_frames;	/* in both rings */
++	bool			tx_enable;	/* last TX_ENABLE sent by SMSM */
++
+ 	/* For synchronization of DXE resources from BH, IRQ and WQ contexts */
+ 	spinlock_t	dxe_lock;
+ 	bool                    queues_stopped;
+-- 
+2.56.1
+
