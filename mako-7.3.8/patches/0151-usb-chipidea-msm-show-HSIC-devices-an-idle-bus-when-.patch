@@ -1,4 +1,4 @@
-From 71bfa59365c41b6d50bc8243ca140577b942ff59 Mon Sep 17 00:00:00 2001
+From 08a24fbf794caa2be77ad13e98bde250bf5e5cfb Mon Sep 17 00:00:00 2001
 From: Project Nexus <nexus@localhost>
 Date: Fri, 25 Dec 2026 05:03:15 +0100
 Subject: [PATCH 151/152] usb: chipidea: msm: show HSIC devices an idle bus
@@ -22,10 +22,10 @@ pull the lines low while the modem holds them.
 Co-Authored-By: Claude Code <noreply@anthropic.com>
 ---
  drivers/phy/qualcomm/phy-qcom-usb-hsic.c | 85 +++++++++++++++---------
- drivers/usb/chipidea/ci_hdrc_msm.c       | 55 +++++++++++++++
+ drivers/usb/chipidea/ci_hdrc_msm.c       | 61 +++++++++++++++++
  drivers/usb/chipidea/host.c              |  7 +-
  include/linux/usb/chipidea.h             |  1 +
- 4 files changed, 117 insertions(+), 31 deletions(-)
+ 4 files changed, 123 insertions(+), 31 deletions(-)
 
 diff --git a/drivers/phy/qualcomm/phy-qcom-usb-hsic.c b/drivers/phy/qualcomm/phy-qcom-usb-hsic.c
 index b0f6db72b..a75a642e6 100644
@@ -156,7 +156,7 @@ index b0f6db72b..a75a642e6 100644
  };
  
 diff --git a/drivers/usb/chipidea/ci_hdrc_msm.c b/drivers/usb/chipidea/ci_hdrc_msm.c
-index edfb27a37..0c1c24c65 100644
+index edfb27a37..807d18a8d 100644
 --- a/drivers/usb/chipidea/ci_hdrc_msm.c
 +++ b/drivers/usb/chipidea/ci_hdrc_msm.c
 @@ -14,8 +14,10 @@
@@ -192,7 +192,7 @@ index edfb27a37..0c1c24c65 100644
  	void __iomem *base;
  };
  
-@@ -177,6 +187,39 @@ static int ci_hdrc_msm_fs_clk_on(struct ci_hdrc_msm *ci,
+@@ -177,6 +187,44 @@ static int ci_hdrc_msm_fs_clk_on(struct ci_hdrc_msm *ci,
  	return ret;
  }
  
@@ -210,29 +210,34 @@ index edfb27a37..0c1c24c65 100644
 +	struct ci_hdrc *ci = msm_ci->hsic_ci;
 +	int ret;
 +
++	/* The registers can only be read while the clocks are on */
++	pm_runtime_get_sync(ci->dev);
++
 +	if (hw_read(ci, OP_PORTSC, PORTSC_CCS)) {
 +		dev_info(ci->dev, "HSIC device seen at try %d\n",
 +			 msm_ci->hsic_tries);
-+		return;
++		goto done;
 +	}
 +
 +	if (msm_ci->hsic_tries++ >= HSIC_TRIES)
-+		return;
++		goto done;
 +
 +	ret = phy_calibrate(ci->phy);
 +	if (ret) {
 +		dev_err(ci->dev, "failed to enable the HSIC lines: %d\n", ret);
-+		return;
++		goto done;
 +	}
 +
-+	schedule_delayed_work(&msm_ci->hsic_work,
-+			      msecs_to_jiffies(HSIC_ANSWER_MS));
++	queue_delayed_work(system_freezable_wq, &msm_ci->hsic_work,
++			   msecs_to_jiffies(HSIC_ANSWER_MS));
++done:
++	pm_runtime_put(ci->dev);
 +}
 +
  static int ci_hdrc_msm_notify_event(struct ci_hdrc *ci, unsigned event)
  {
  	struct device *dev = ci->dev->parent;
-@@ -224,8 +267,19 @@ static int ci_hdrc_msm_notify_event(struct ci_hdrc *ci, unsigned event)
+@@ -224,8 +272,20 @@ static int ci_hdrc_msm_notify_event(struct ci_hdrc *ci, unsigned event)
  
  		}
  		break;
@@ -241,7 +246,8 @@ index edfb27a37..0c1c24c65 100644
 +		if (msm_ci->hsic) {
 +			msm_ci->hsic_ci = ci;
 +			msm_ci->hsic_tries = 0;
-+			mod_delayed_work(system_wq, &msm_ci->hsic_work,
++			mod_delayed_work(system_freezable_wq,
++					 &msm_ci->hsic_work,
 +					 msecs_to_jiffies(HSIC_SETTLE_MS));
 +		}
 +		break;
@@ -252,7 +258,7 @@ index edfb27a37..0c1c24c65 100644
  		phy_power_off(ci->phy);
  		phy_exit(ci->phy);
  		break;
-@@ -285,6 +339,7 @@ static int ci_hdrc_msm_probe(struct platform_device *pdev)
+@@ -285,6 +345,7 @@ static int ci_hdrc_msm_probe(struct platform_device *pdev)
  	if (!ci)
  		return -ENOMEM;
  	platform_set_drvdata(pdev, ci);

@@ -1,4 +1,4 @@
-From 45d458fd8dddbf117a9c65c728241d93cd408860 Mon Sep 17 00:00:00 2001
+From a08f2a7f3ea5b704b9789b29ac784f0908eca164 Mon Sep 17 00:00:00 2001
 From: Project Nexus <nexus@localhost>
 Date: Fri, 25 Dec 2026 05:55:19 +0100
 Subject: [PATCH 152/152] pinctrl: qcom: apq8064: add the low voltage mode of
