@@ -1,4 +1,4 @@
-From c6420eb8e30507105cd3e2b2420d6730954161d3 Mon Sep 17 00:00:00 2001
+From f4f24bffe8f895f1d11016c94aeed4f48397242d Mon Sep 17 00:00:00 2001
 From: Alexandre MINETTE <contact@alex-min.fr>
 Date: Sun, 22 Nov 2026 18:14:28 +0100
 Subject: [PATCH] ARM: dts: qcom: apq8064: add the video codec
@@ -8,16 +8,25 @@ of its AXI ports. The stream IDs are the ones downstream assigns to the
 vcodec_a_stream, vcodec_a_mm1 and vcodec_b_mm2 contexts. All nodes are
 disabled by default.
 
+[Project Nexus: include the header of the MMCC resets]
 Signed-off-by: Alexandre MINETTE <contact@alex-min.fr>
 ---
- arch/arm/boot/dts/qcom/qcom-apq8064.dtsi | 72 ++++++++++++++++++++++++
- 1 file changed, 72 insertions(+)
+ arch/arm/boot/dts/qcom/qcom-apq8064.dtsi | 73 ++++++++++++++++++++++++
+ 1 file changed, 73 insertions(+)
 
 diff --git a/arch/arm/boot/dts/qcom/qcom-apq8064.dtsi b/arch/arm/boot/dts/qcom/qcom-apq8064.dtsi
-index c108ca363..d981a361a 100644
+index c108ca363..5b7ffbe7f 100644
 --- a/arch/arm/boot/dts/qcom/qcom-apq8064.dtsi
 +++ b/arch/arm/boot/dts/qcom/qcom-apq8064.dtsi
-@@ -16,6 +16,27 @@ / {
+@@ -4,6 +4,7 @@
+ #include <dt-bindings/clock/qcom,gcc-msm8960.h>
+ #include <dt-bindings/clock/qcom,lcc-msm8960.h>
+ #include <dt-bindings/reset/qcom,gcc-msm8960.h>
++#include <dt-bindings/reset/qcom,mmcc-msm8960.h>
+ #include <dt-bindings/clock/qcom,mmcc-msm8960.h>
+ #include <dt-bindings/clock/qcom,rpmcc.h>
+ #include <dt-bindings/soc/qcom,gsbi.h>
+@@ -16,6 +17,27 @@ / {
  	compatible = "qcom,apq8064";
  	interrupt-parent = <&intc>;
  
@@ -45,7 +54,7 @@ index c108ca363..d981a361a 100644
  	reserved-memory {
  		#address-cells = <1>;
  		#size-cells = <1>;
-@@ -1169,6 +1190,30 @@ opp-27000000 {
+@@ -1169,6 +1191,30 @@ opp-27000000 {
  			};
  		};
  
@@ -76,7 +85,7 @@ index c108ca363..d981a361a 100644
  		mmss_sfpb: syscon@5700000 {
  			compatible = "qcom,apq8064-mmss-sfpb", "syscon";
  			reg = <0x5700000 0x70>;
-@@ -1347,6 +1392,33 @@ mdp_port1: iommu@7600000 {
+@@ -1347,6 +1393,33 @@ mdp_port1: iommu@7600000 {
  			qcom,ncb = <2>;
  		};
  
