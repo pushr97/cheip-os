@@ -1,0 +1,41 @@
+From dfd0d3726881f5ff6c5d60a2575a37386a587727 Mon Sep 17 00:00:00 2001
+From: Alexandre MINETTE <contact@alex-min.fr>
+Date: Sun, 22 Nov 2026 18:09:31 +0100
+Subject: [PATCH] clk: qcom: mmcc-msm8960: fix vcodec parent mux bank offsets
+
+For the vcodec dynamic RCG, bank 0 uses MD0 and NS[18:11] for M/N and
+NS[2:0] for the parent selector; bank 1 uses MD1, NS[26:19] and
+NS[29:27]. The two parent selector shifts are swapped, so programming
+the inactive bank writes the active bank's parent bits and get_parent
+reads back the wrong field.
+
+On a running APQ8064 the PLL2 133 MHz setting ends up with bank 0
+selecting PXO, so the codec runs at 4.5 MHz instead of 133 MHz.
+Match the layout used downstream (bmnd_info_vcodec).
+
+Signed-off-by: Alexandre MINETTE <contact@alex-min.fr>
+---
+ drivers/clk/qcom/mmcc-msm8960.c | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/clk/qcom/mmcc-msm8960.c b/drivers/clk/qcom/mmcc-msm8960.c
+index 0735a52e0..16ed4e9dd 100644
+--- a/drivers/clk/qcom/mmcc-msm8960.c
++++ b/drivers/clk/qcom/mmcc-msm8960.c
+@@ -1681,11 +1681,11 @@ static struct clk_dyn_rcg vcodec_src = {
+ 		.width = 8,
+ 	},
+ 	.s[0] = {
+-		.src_sel_shift = 27,
++		.src_sel_shift = 0,
+ 		.parent_map = mmcc_pxo_pll8_pll2_map,
+ 	},
+ 	.s[1] = {
+-		.src_sel_shift = 0,
++		.src_sel_shift = 27,
+ 		.parent_map = mmcc_pxo_pll8_pll2_map,
+ 	},
+ 	.mux_sel_bit = 13,
+-- 
+2.56.1
+

@@ -1,0 +1,67 @@
+From 45f6cea7d271cd059cc153de1488a7a8ff6c65d5 Mon Sep 17 00:00:00 2001
+From: Alexandre MINETTE <contact@alex-min.fr>
+Date: Sun, 22 Nov 2026 18:09:59 +0100
+Subject: [PATCH] dt-bindings: iommu: qcom,apq8064-iommu: add the VCODEC port A
+ variant
+
+The video codec has two AXI ports, each behind its own IOMMU. Unlike
+port B, which uses one context bank, port A uses both of its context
+banks for the video domain downstream. Add a specific compatible for
+it, with the generic one as fallback, and require two context banks.
+
+Signed-off-by: Alexandre MINETTE <contact@alex-min.fr>
+---
+ .../bindings/iommu/qcom,apq8064-iommu.yaml      | 17 ++++++++++++++++-
+ drivers/iommu/msm_iommu.c                       |  1 -
+ 2 files changed, 16 insertions(+), 2 deletions(-)
+
+diff --git a/Documentation/devicetree/bindings/iommu/qcom,apq8064-iommu.yaml b/Documentation/devicetree/bindings/iommu/qcom,apq8064-iommu.yaml
+index 9f83f851e..41fd681f9 100644
+--- a/Documentation/devicetree/bindings/iommu/qcom,apq8064-iommu.yaml
++++ b/Documentation/devicetree/bindings/iommu/qcom,apq8064-iommu.yaml
+@@ -17,7 +17,11 @@ description:
+ 
+ properties:
+   compatible:
+-    const: qcom,apq8064-iommu
++    oneOf:
++      - const: qcom,apq8064-iommu
++      - items:
++          - const: qcom,apq8064-vcodec-a-iommu
++          - const: qcom,apq8064-iommu
+ 
+   clocks:
+     items:
+@@ -56,6 +60,17 @@ required:
+   - clock-names
+   - qcom,ncb
+ 
++allOf:
++  - if:
++      properties:
++        compatible:
++          contains:
++            const: qcom,apq8064-vcodec-a-iommu
++    then:
++      properties:
++        qcom,ncb:
++          const: 2
++
+ additionalProperties: false
+ 
+ examples:
+diff --git a/drivers/iommu/msm_iommu.c b/drivers/iommu/msm_iommu.c
+index 83d3f74ec..53aa32cc3 100644
+--- a/drivers/iommu/msm_iommu.c
++++ b/drivers/iommu/msm_iommu.c
+@@ -6,7 +6,6 @@
+ 
+ #define pr_fmt(fmt)	KBUILD_MODNAME ": " fmt
+ #include <linux/kernel.h>
+-#include <linux/moduleparam.h>
+ #include <linux/init.h>
+ #include <linux/platform_device.h>
+ #include <linux/errno.h>
+-- 
+2.56.1
+

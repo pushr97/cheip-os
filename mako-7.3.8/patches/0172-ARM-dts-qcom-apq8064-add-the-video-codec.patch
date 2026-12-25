@@ -1,0 +1,115 @@
+From c6420eb8e30507105cd3e2b2420d6730954161d3 Mon Sep 17 00:00:00 2001
+From: Alexandre MINETTE <contact@alex-min.fr>
+Date: Sun, 22 Nov 2026 18:14:28 +0100
+Subject: [PATCH] ARM: dts: qcom: apq8064: add the video codec
+
+Describe the VIDC codec, its footswitch power domain and the two IOMMUs
+of its AXI ports. The stream IDs are the ones downstream assigns to the
+vcodec_a_stream, vcodec_a_mm1 and vcodec_b_mm2 contexts. All nodes are
+disabled by default.
+
+Signed-off-by: Alexandre MINETTE <contact@alex-min.fr>
+---
+ arch/arm/boot/dts/qcom/qcom-apq8064.dtsi | 72 ++++++++++++++++++++++++
+ 1 file changed, 72 insertions(+)
+
+diff --git a/arch/arm/boot/dts/qcom/qcom-apq8064.dtsi b/arch/arm/boot/dts/qcom/qcom-apq8064.dtsi
+index c108ca363..d981a361a 100644
+--- a/arch/arm/boot/dts/qcom/qcom-apq8064.dtsi
++++ b/arch/arm/boot/dts/qcom/qcom-apq8064.dtsi
+@@ -16,6 +16,27 @@ / {
+ 	compatible = "qcom,apq8064";
+ 	interrupt-parent = <&intc>;
+ 
++	vidc_pd: power-controller-vidc {
++		compatible = "qcom,apq8064-vidc-pd";
++		#power-domain-cells = <0>;
++		clocks = <&mmcc SMMU_AHB_CLK>,
++			 <&mmcc VCODEC_AXI_B_CLK>,
++			 <&mmcc VCODEC_AXI_A_CLK>,
++			 <&mmcc VCODEC_AXI_CLK>,
++			 <&mmcc VCODEC_AHB_CLK>,
++			 <&mmcc VCODEC_CLK>;
++		clock-names = "smmu", "bus-b", "bus-a", "bus", "iface", "core";
++		resets = <&mmcc VCODEC_AXI_RESET>,
++			 <&mmcc VCODEC_AHB_RESET>,
++			 <&mmcc VCODEC_RESET>;
++		reset-names = "bus", "iface", "core";
++		qcom,mmcc = <&mmcc>;
++		qcom,rpm = <&rpm>;
++		assigned-clocks = <&mmcc VCODEC_CLK>;
++		assigned-clock-rates = <48000000>;
++		status = "disabled";
++	};
++
+ 	reserved-memory {
+ 		#address-cells = <1>;
+ 		#size-cells = <1>;
+@@ -1169,6 +1190,30 @@ opp-27000000 {
+ 			};
+ 		};
+ 
++		vidc: video-codec@4400000 {
++			compatible = "qcom,apq8064-vidc";
++			reg = <0x04400000 0x100000>;
++			interrupts = <GIC_SPI 49 IRQ_TYPE_LEVEL_HIGH>;
++			clocks = <&mmcc VCODEC_CLK>;
++			clock-names = "core";
++			power-domains = <&vidc_pd>;
++			/* Downstream vcodec_a_stream + vcodec_a_mm1 + vcodec_b_mm2. */
++			iommus = <&vidc_iommu_a 0>, <&vidc_iommu_a 1>,
++				 <&vidc_iommu_a 2>, <&vidc_iommu_a 5>,
++				 <&vidc_iommu_a 6>, <&vidc_iommu_a 7>,
++				 <&vidc_iommu_a 8>, <&vidc_iommu_a 9>,
++				 <&vidc_iommu_a 10>, <&vidc_iommu_a 11>,
++				 <&vidc_iommu_a 12>, <&vidc_iommu_a 13>,
++				 <&vidc_iommu_a 14>, <&vidc_iommu_a 15>,
++				 <&vidc_iommu_b 0>, <&vidc_iommu_b 1>,
++				 <&vidc_iommu_b 6>, <&vidc_iommu_b 7>,
++				 <&vidc_iommu_b 8>, <&vidc_iommu_b 9>,
++				 <&vidc_iommu_b 10>, <&vidc_iommu_b 11>,
++				 <&vidc_iommu_b 12>, <&vidc_iommu_b 13>,
++				 <&vidc_iommu_b 14>, <&vidc_iommu_b 15>;
++			status = "disabled";
++		};
++
+ 		mmss_sfpb: syscon@5700000 {
+ 			compatible = "qcom,apq8064-mmss-sfpb", "syscon";
+ 			reg = <0x5700000 0x70>;
+@@ -1347,6 +1392,33 @@ mdp_port1: iommu@7600000 {
+ 			qcom,ncb = <2>;
+ 		};
+ 
++		vidc_iommu_a: iommu@7a00000 {
++			compatible = "qcom,apq8064-vcodec-a-iommu",
++				     "qcom,apq8064-iommu";
++			#iommu-cells = <1>;
++			reg = <0x07a00000 0x100000>;
++			clocks = <&mmcc SMMU_AHB_CLK>,
++				 <&mmcc VCODEC_AXI_A_CLK>;
++			clock-names = "smmu_pclk", "iommu_clk";
++			interrupts = <GIC_SPI 57 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 58 IRQ_TYPE_LEVEL_HIGH>;
++			qcom,ncb = <2>;
++			status = "disabled";
++		};
++
++		vidc_iommu_b: iommu@7b00000 {
++			compatible = "qcom,apq8064-iommu";
++			#iommu-cells = <1>;
++			reg = <0x07b00000 0x100000>;
++			clocks = <&mmcc SMMU_AHB_CLK>,
++				 <&mmcc VCODEC_AXI_B_CLK>;
++			clock-names = "smmu_pclk", "iommu_clk";
++			interrupts = <GIC_SPI 55 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 56 IRQ_TYPE_LEVEL_HIGH>;
++			qcom,ncb = <2>;
++			status = "disabled";
++		};
++
+ 		gfx3d: iommu@7c00000 {
+ 			compatible = "qcom,apq8064-iommu";
+ 			#iommu-cells = <1>;
+-- 
+2.56.1
+
