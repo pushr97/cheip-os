@@ -1,0 +1,94 @@
+From 475c857b52bd99e0055d203d6aa22564965c7c51 Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Fri, 25 Dec 2026 14:10:17 +0100
+Subject: [PATCH] clk: qcom: krait-cc: let the L2 rate be set by hand
+
+The vendor kernel ties the L2 and the memory to the fastest CPU: with the L2
+at 1134 MHz the memory never runs below 533 MHz, and the L2 goes down to
+384 MHz with the CPUs. Here the L2 stays at the rate of the device tree, also
+while the buses are slowed down with the display off.
+
+Add the parameter l2_khz to compare the two, in power and in stability.
+Nothing changes by default.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/clk/qcom/krait-cc.c | 48 +++++++++++++++++++++++++++++++++++++
+ 1 file changed, 48 insertions(+)
+
+diff --git a/drivers/clk/qcom/krait-cc.c b/drivers/clk/qcom/krait-cc.c
+index cbb6d717e..aabcfb704 100644
+--- a/drivers/clk/qcom/krait-cc.c
++++ b/drivers/clk/qcom/krait-cc.c
+@@ -6,6 +6,7 @@
+ #include <linux/cpumask.h>
+ #include <linux/init.h>
+ #include <linux/module.h>
++#include <linux/mutex.h>
+ #include <linux/platform_device.h>
+ #include <linux/err.h>
+ #include <linux/io.h>
+@@ -145,6 +146,51 @@ static const struct kernel_param_ops hold_hfpll_ops = {
+ module_param_cb(hold_hfpll, &hold_hfpll_ops, &hold_hfpll, 0644);
+ MODULE_PARM_DESC(hold_hfpll, "Keep the HFPLLs running even when nobody uses them (default=true)");
+ 
++/*
++ * The vendor kernel never leaves the L2 above 384 MHz with the memory below
++ * 200 MHz, nor above 864 MHz with the memory below 533 MHz. Nothing scales the
++ * L2 here: let the rate be changed by hand, to compare.
++ */
++static struct clk *l2_khz_clk;
++static DEFINE_MUTEX(l2_khz_lock);
++
++static int l2_khz_set(const char *val, const struct kernel_param *kp)
++{
++	unsigned int khz;
++	int ret;
++
++	ret = kstrtouint(val, 0, &khz);
++	if (ret)
++		return ret;
++	/* The levels of the vendor kernel: PLL8, then steps of 54 MHz. */
++	if (khz < 384000 || khz > 1134000 || (khz != 384000 && khz % 54000))
++		return -EINVAL;
++	/* The secondary mux is where l2_idle leaves it: not while that runs. */
++	if (READ_ONCE(l2_idle))
++		return -EBUSY;
++
++	guard(mutex)(&l2_khz_lock);
++	if (!l2_khz_clk)
++		return -ENODEV;
++
++	return clk_set_rate(l2_khz_clk, khz * 1000UL);
++}
++
++static int l2_khz_get(char *buffer, const struct kernel_param *kp)
++{
++	guard(mutex)(&l2_khz_lock);
++
++	return sysfs_emit(buffer, "%lu\n",
++			  l2_khz_clk ? clk_get_rate(l2_khz_clk) / 1000 : 0);
++}
++
++static const struct kernel_param_ops l2_khz_ops = {
++	.set = l2_khz_set,
++	.get = l2_khz_get,
++};
++module_param_cb(l2_khz, &l2_khz_ops, NULL, 0644);
++MODULE_PARM_DESC(l2_khz, "Rate of the L2 clock in kHz, 384000 to 1134000 in steps of 54000");
++
+ /*
+  * Notifier function for switching the muxes to safe parent
+  * while the hfpll is getting reprogrammed.
+@@ -541,6 +587,8 @@ static int krait_cc_probe(struct platform_device *pdev)
+ 
+ 	of_clk_add_provider(dev->of_node, krait_of_get, clks);
+ 
++	scoped_guard(mutex, &l2_khz_lock)
++		l2_khz_clk = clks[l2_mux];
+ 	l2_idle_mux = l2_pri_mux;
+ 	cpu_pm_register_notifier(&krait_l2_idle_nb);
+ 
+-- 
+2.56.1
+
