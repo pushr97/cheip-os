@@ -1,0 +1,127 @@
+From b671ecc94e2b8e8b56afa12bbc8ba20525ab2609 Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Fri, 25 Dec 2026 02:14:06 +0100
+Subject: [PATCH 138/139] media: qcom: camss: vfe-3-2: poll for the end of the
+ bus halt
+
+The halt acknowledge interrupt stays up for as long as the bus interface is
+halted, so clearing it only makes it come back: about 480000 times in a second
+on APQ8064. The CPU that takes the interrupts does nothing else any more, at the
+end of a capture or, if the interrupt is still pending, at the start of the next
+one. It took 6 short captures in a row to see it.
+
+Poll the status with all the interrupts off instead, as Qualcomm's driver does.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ .../media/platform/qcom/camss/camss-vfe-3-2.c | 44 ++++++++++++-------
+ 1 file changed, 29 insertions(+), 15 deletions(-)
+
+diff --git a/drivers/media/platform/qcom/camss/camss-vfe-3-2.c b/drivers/media/platform/qcom/camss/camss-vfe-3-2.c
+index 1d93d371d..e5e7f8d3d 100644
+--- a/drivers/media/platform/qcom/camss/camss-vfe-3-2.c
++++ b/drivers/media/platform/qcom/camss/camss-vfe-3-2.c
+@@ -10,6 +10,7 @@
+ 
+ #include <linux/interrupt.h>
+ #include <linux/io.h>
++#include <linux/iopoll.h>
+ 
+ #include "camss.h"
+ #include "camss-vfe.h"
+@@ -35,7 +36,6 @@
+ #define VFE_IRQ_1_IMAGE_MASTER_BUS_OVERFLOW	GENMASK(14, 8)
+ #define VFE_IRQ_1_AXI_ERROR			BIT(22)
+ #define VFE_IRQ_1_RESET_ACK			BIT(23)
+-#define VFE_IRQ_1_AXI_HALT_ACK			BIT(24)
+ #define VFE_IRQ_1_RDIn_REG_UPDATE(n)		BIT((n) + 26)
+ 
+ #define VFE_BUS_CMD			0x038
+@@ -62,6 +62,8 @@
+ 
+ #define VFE_AXI_CMD			0x1d8
+ #define VFE_AXI_CMD_HALT		BIT(0)
++#define VFE_AXI_STATUS			0x1dc
++#define VFE_AXI_STATUS_HALTED		BIT(0)
+ 
+ #define VFE_REG_UPDATE			0x260
+ #define VFE_REG_UPDATE_RDIn(n)		BIT((n) + 1)
+@@ -105,14 +107,32 @@ static void vfe_global_reset(struct vfe_device *vfe)
+ 	writel(VFE_GLOBAL_RESET_ALL, vfe->base + VFE_GLOBAL_RESET);
+ }
+ 
+-static void vfe_halt_request(struct vfe_device *vfe)
++/*
++ * vfe_halt - Stop the bus interface before the clocks go away
++ *
++ * The bus interface can acknowledge it with an interrupt, but holds that for as
++ * long as it is halted: clearing it only brings the next one, and the CPU does
++ * nothing else any more. So look at the status, with all the interrupts off. The
++ * reset at the next start turns the ones in use on again.
++ */
++static int vfe_halt(struct vfe_device *vfe)
+ {
+-	writel_relaxed(VFE_AXI_CMD_HALT, vfe->base + VFE_AXI_CMD);
+-}
++	u32 status;
++	int ret;
+ 
+-static void vfe_halt_clear(struct vfe_device *vfe)
+-{
+-	writel_relaxed(0x0, vfe->base + VFE_AXI_CMD);
++	writel_relaxed(0, vfe->base + VFE_IRQ_MASK_0);
++	writel_relaxed(0, vfe->base + VFE_IRQ_MASK_1);
++	writel(VFE_AXI_CMD_HALT, vfe->base + VFE_AXI_CMD);
++
++	ret = readl_poll_timeout(vfe->base + VFE_AXI_STATUS, status,
++				 status & VFE_AXI_STATUS_HALTED, 10,
++				 VFE_HALT_TIMEOUT_MS * USEC_PER_MSEC);
++	if (ret)
++		dev_err(vfe->camss->dev, "VFE halt timeout\n");
++
++	writel(0, vfe->base + VFE_AXI_CMD);
++
++	return ret;
+ }
+ 
+ /*
+@@ -270,8 +290,7 @@ static void vfe_enable_irq_common(struct vfe_device *vfe)
+ 	writel_relaxed(VFE_CGC_OVERRIDE_ALL, vfe->base + VFE_CGC_OVERRIDE);
+ 
+ 	vfe_reg_set(vfe, VFE_IRQ_MASK_1, VFE_IRQ_1_VIOLATION |
+-		    VFE_IRQ_1_AXI_ERROR | VFE_IRQ_1_RESET_ACK |
+-		    VFE_IRQ_1_AXI_HALT_ACK);
++		    VFE_IRQ_1_AXI_ERROR | VFE_IRQ_1_RESET_ACK);
+ }
+ 
+ static void vfe_enable_irq_wm_line(struct vfe_device *vfe, u8 wm,
+@@ -357,9 +376,6 @@ static irqreturn_t vfe_isr(int irq, void *dev)
+ 		dev_err_ratelimited(vfe->camss->dev, "VFE: bus error 0x%08x\n",
+ 				    value1);
+ 
+-	if (value1 & VFE_IRQ_1_AXI_HALT_ACK)
+-		vfe->isr_ops.halt_ack(vfe);
+-
+ 	for (i = VFE_LINE_RDI0; i <= VFE_LINE_RDI2; i++) {
+ 		if (!(value1 & VFE_IRQ_1_RDIn_REG_UPDATE(i)))
+ 			continue;
+@@ -398,8 +414,6 @@ static const struct vfe_hw_ops_gen1 vfe_ops_gen1_3_2 = {
+ 	.enable_irq_common = vfe_enable_irq_common,
+ 	.enable_irq_wm_line = vfe_enable_irq_wm_line,
+ 	.get_ub_size = vfe_get_ub_size,
+-	.halt_clear = vfe_halt_clear,
+-	.halt_request = vfe_halt_request,
+ 	.set_cgc_override = vfe_set_cgc_override,
+ 	.set_ds = vfe_set_ds,
+ 	.set_qos = vfe_set_qos,
+@@ -434,6 +448,6 @@ const struct vfe_hw_ops vfe_ops_3_2 = {
+ 	.subdev_init = vfe_subdev_init,
+ 	.vfe_disable = vfe_gen1_disable,
+ 	.vfe_enable = vfe_gen1_enable,
+-	.vfe_halt = vfe_gen1_halt,
++	.vfe_halt = vfe_halt,
+ 	.violation_read = vfe_violation_read,
+ };
+-- 
+2.56.1
+

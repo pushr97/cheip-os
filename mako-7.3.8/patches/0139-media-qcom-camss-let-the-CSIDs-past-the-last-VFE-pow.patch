@@ -1,0 +1,36 @@
+From bb9f69d3bb3421191ec2592b1f423d5c5b42c9d0 Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Fri, 25 Dec 2026 02:14:06 +0100
+Subject: [PATCH 139/139] media: qcom: camss: let the CSIDs past the last VFE
+ power up
+
+A CSID powers up the VFE with its own number first. Where there are more CSIDs
+than VFEs (APQ8064, but MSM8916, MSM8939, MSM8953 and MSM8996 too) there is none
+for the last ones, and any capture from them fails with -EINVAL. The VFE that a
+capture does use is powered up with the rest of its pipeline, and the opposite
+function already accepts it.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/media/platform/qcom/camss/camss.c | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/media/platform/qcom/camss/camss.c b/drivers/media/platform/qcom/camss/camss.c
+index b803d85b9..2f9ffcf76 100644
+--- a/drivers/media/platform/qcom/camss/camss.c
++++ b/drivers/media/platform/qcom/camss/camss.c
+@@ -4830,9 +4830,10 @@ void camss_pm_domain_off(struct camss *camss, int id)
+ 	}
+ }
+ 
++/* There may be more CSIDs than VFEs: the last ones have none to wait for. */
+ static int vfe_parent_dev_ops_get(struct camss *camss, int id)
+ {
+-	int ret = -EINVAL;
++	int ret = 0;
+ 
+ 	if (id < camss->res->vfe_num) {
+ 		struct vfe_device *vfe = &camss->vfe[id];
+-- 
+2.56.1
+
