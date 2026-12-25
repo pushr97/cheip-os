@@ -1,0 +1,52 @@
+From 8499f267aa20f4741e9500faa1412d1ec9a674d4 Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Fri, 25 Dec 2026 04:13:22 +0100
+Subject: [PATCH] media: i2c: imx111: use the bit depth of the new format
+
+imx111_set_format() takes the number of bits per pixel from the format in
+the subdev state, but stores the requested one there only at the end. The
+sensor is then set up for the depth of the format before: after a change
+from RAW10 to RAW8 it goes on sending ten bits, while the receiver
+expects eight, and the pixel rate and the exposure follow the wrong depth
+too. Asking for the same format a second time hides it.
+
+Store the new format first.
+
+Found by reading the code; the capture side of the Nexus 4 was tried with
+both depths, but only with the test generator of its receiver.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/media/i2c/imx111.c | 9 ++++-----
+ 1 file changed, 4 insertions(+), 5 deletions(-)
+
+diff --git a/drivers/media/i2c/imx111.c b/drivers/media/i2c/imx111.c
+index 8eb919788..0d027a84d 100644
+--- a/drivers/media/i2c/imx111.c
++++ b/drivers/media/i2c/imx111.c
+@@ -1135,6 +1135,10 @@ static int imx111_set_format(struct v4l2_subdev *sd,
+ 				      mbus_fmt->width, mbus_fmt->height);
+ 
+ 	fmt = v4l2_subdev_state_get_format(state, format->pad);
++	fmt->code = imx111_get_format_code(sensor, mbus_fmt->code, false);
++	fmt->width = mode->width;
++	fmt->height = mode->height;
++	fmt->colorspace = V4L2_COLORSPACE_RAW;
+ 
+ 	if (format->which == V4L2_SUBDEV_FORMAT_ACTIVE)	{
+ 		int ret;
+@@ -1176,11 +1180,6 @@ static int imx111_set_format(struct v4l2_subdev *sd,
+ 			return ret;
+ 	}
+ 
+-	fmt->code = imx111_get_format_code(sensor, mbus_fmt->code, false);
+-	fmt->width = mode->width;
+-	fmt->height = mode->height;
+-	fmt->colorspace = V4L2_COLORSPACE_RAW;
+-
+ 	*mbus_fmt = *fmt;
+ 
+ 	return 0;
+-- 
+2.56.1
+
