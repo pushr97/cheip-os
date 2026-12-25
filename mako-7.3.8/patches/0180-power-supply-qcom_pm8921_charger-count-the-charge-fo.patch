@@ -1,0 +1,304 @@
+From 50b7c0534455fd5921d133155d85fa2c5d19ed5e Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Fri, 25 Dec 2026 19:48:09 +0100
+Subject: [PATCH] power: supply: qcom_pm8921_charger: count the charge for the
+ capacity
+
+The capacity came from a single reading of the voltage each time, less the
+drop over the cell's resistance. On a Nexus 4 it went from 68 to 80 percent
+in six minutes of charging and down to 61 within twelve minutes after it
+stopped, with jumps of seven percent from one minute to the next: a cell
+takes minutes to settle, and voltage and current were not read at the same
+moment.
+
+Add up the charge with the coulomb counter instead, and let the voltage
+correct it slowly, quicker while little current flows. Never let the
+capacity rise while discharging or fall while charging.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/power/supply/qcom_pm8921_charger.c | 190 +++++++++++++++++++--
+ 1 file changed, 173 insertions(+), 17 deletions(-)
+
+diff --git a/drivers/power/supply/qcom_pm8921_charger.c b/drivers/power/supply/qcom_pm8921_charger.c
+index f53d8d46d..d0c678504 100644
+--- a/drivers/power/supply/qcom_pm8921_charger.c
++++ b/drivers/power/supply/qcom_pm8921_charger.c
+@@ -22,8 +22,8 @@
+  * channel, as the vendor pm8xxx-ccadc driver does but without touching its
+  * trim registers: offset and gain are measured against the internal ground
+  * and 25 mV references and kept in the driver. With the cell's internal
+- * resistance from "monitored-battery", the capacity estimate then reads the
+- * open circuit voltage table at the voltage less the IR drop.
++ * resistance and open circuit voltage table from "monitored-battery" and the
++ * coulomb counter this gives the capacity, see pm8921_fg_step().
+  *
+  * The coulomb counter behind the same ADC adds up the charge by itself, also
+  * while the system sleeps, and is reported as charge_counter. Its ADC offset is
+@@ -142,9 +142,8 @@ static const u16 pm8921_chg_iusb_ma[] = {
+ #define CHG_TEMP_HYST_MC	2000
+ #define CHG_POLL_MS		30000
+ /*
+- * Charge limit: a state change stays for at least this long, because the
+- * capacity estimate comes from the voltage, which reads high while charging
+- * and settles a little lower when charging stops.
++ * Charge limit: a state change stays for at least this long, for the capacity
++ * to settle.
+  */
+ #define CHG_LIMIT_HOLD_MS	(10 * 60 * 1000)
+ /* Paused this far above the end threshold, the battery runs the phone down to it. */
+@@ -221,6 +220,103 @@ static const char * const pm8921_chg_irq_names[IRQ_COUNT] = {
+ #define BMS_CC_TICKS		56
+ #define BMS_CC_CLK_HZ		32764
+ 
++/*
++ * The fuel gauge. What the coulomb counter adds up is right over minutes and
++ * drifts over days, what the voltage says is the other way round: count the
++ * charge, and let the voltage pull the result slowly to where it belongs.
++ *
++ * The voltage of the cell follows a change of the current for minutes after the
++ * drop over its resistance: "slow_uv" models that part, with values measured on
++ * a Nexus 4.
++ */
++#define FG_SLOW_MOHM		80
++#define FG_SLOW_MS		600000
++/* How long the voltage takes to win over the counter, at rest and under load */
++#define FG_REST_MS		(15 * 60 * 1000)
++#define FG_LOAD_MS		(2 * 60 * 60 * 1000)
++#define FG_REST_UA		250000
++/* Almost empty: before the phone goes off, the voltage is what counts */
++#define FG_LOW			10000
++#define FG_LOW_MS		(2 * 60 * 1000)
++#define FG_SAMPLES		4
++#define FG_SHOWN_MS		(60 * 1000)
++#define FG_FULL			100000	/* the state of charge in 1/1000 percent */
++
++struct pm8921_fg {
++	bool valid;
++	int soc;		/* estimate, 1/1000 percent */
++	int shown;		/* percent */
++	int cc_uah;		/* the coulomb counter at the last step */
++	int slow_uv;
++};
++
++struct pm8921_fg_in {
++	int ms;			/* since the last step, suspend included */
++	int uv;
++	int ua;			/* positive while charging */
++	int cc_uah;
++	int full_uah;
++	int mohm;
++	int status;		/* POWER_SUPPLY_STATUS_* */
++};
++
++static int pm8921_fg_ocv_soc(const struct power_supply_battery_ocv_table *t, int len, int uv)
++{
++	int i;
++
++	if (uv >= t[0].ocv)
++		return t[0].capacity * 1000;
++	for (i = 1; i < len; i++)
++		if (uv >= t[i].ocv)
++			return t[i].capacity * 1000 +
++			       div_s64((s64)(uv - t[i].ocv) * 1000 *
++				       (t[i - 1].capacity - t[i].capacity),
++				       t[i - 1].ocv - t[i].ocv);
++	return t[len - 1].capacity * 1000;
++}
++
++static void pm8921_fg_step(struct pm8921_fg *fg, const struct pm8921_fg_in *in,
++			   const struct power_supply_battery_ocv_table *t, int len)
++{
++	int soc, slow_uv, tau, cap, most, cc;
++
++	/* mA * mOhm = uV */
++	slow_uv = in->ua / 1000 * FG_SLOW_MOHM;
++	if (!fg->valid)
++		fg->slow_uv = in->status == POWER_SUPPLY_STATUS_CHARGING ? slow_uv : 0;
++	else
++		fg->slow_uv += div_s64((s64)(slow_uv - fg->slow_uv) *
++				       min(in->ms, FG_SLOW_MS), FG_SLOW_MS);
++	soc = pm8921_fg_ocv_soc(t, len, in->uv - in->ua / 1000 * in->mohm - fg->slow_uv);
++
++	if (!fg->valid) {
++		fg->soc = soc;
++		fg->shown = DIV_ROUND_CLOSEST(soc, 1000);
++		fg->valid = true;
++	} else {
++		/* More than 3 A was a counter that started again */
++		cc = in->cc_uah - fg->cc_uah;
++		if (abs(cc) < 1000 + div_s64((s64)in->ms * 5, 6))
++			fg->soc += div_s64((s64)cc * FG_FULL, in->full_uah);
++		tau = abs(in->ua) < FG_REST_UA ? FG_REST_MS : FG_LOAD_MS;
++		if (soc < FG_LOW && soc < fg->soc)
++			tau = FG_LOW_MS;
++		fg->soc += div_s64((s64)(soc - fg->soc) * min(in->ms, tau), tau);
++	}
++	fg->cc_uah = in->cc_uah;
++	if (in->status == POWER_SUPPLY_STATUS_FULL)
++		fg->soc = FG_FULL;
++	fg->soc = clamp(fg->soc, 0, FG_FULL);
++
++	/* Never the wrong way, and one percent at a time unless it was asleep */
++	cap = DIV_ROUND_CLOSEST(fg->soc, 1000);
++	most = 1 + in->ms / FG_SHOWN_MS;
++	if (cap > fg->shown && in->status != POWER_SUPPLY_STATUS_DISCHARGING)
++		fg->shown = min(cap, fg->shown + most);
++	else if (cap < fg->shown && in->status != POWER_SUPPLY_STATUS_CHARGING)
++		fg->shown = max(cap, fg->shown - most);
++}
++
+ static const unsigned int pm8921_chg_extcon_cable[] = {
+ 	EXTCON_USB,
+ 	EXTCON_NONE,
+@@ -258,6 +354,9 @@ struct pm8921_chg {
+ 	int ccadc_offset;		/* counts at 0 V */
+ 	int ccadc_gain_uv;		/* the 25 mV reference as read */
+ 	bool ccadc_ok;
++	struct pm8921_fg fg;		/* under fg_lock */
++	struct mutex fg_lock;
++	ktime_t fg_when;
+ };
+ 
+ static bool pm8921_chg_irq_state(struct pm8921_chg *chg, enum pm8921_chg_irq i)
+@@ -625,6 +724,7 @@ static void pm8921_chg_check_fsm(struct pm8921_chg *chg)
+ 	}
+ }
+ 
++static int pm8921_chg_fg_update(struct pm8921_chg *chg);
+ static void pm8921_chg_check_limit(struct pm8921_chg *chg);
+ 
+ static void pm8921_chg_poll(struct work_struct *work)
+@@ -632,6 +732,7 @@ static void pm8921_chg_poll(struct work_struct *work)
+ 	struct pm8921_chg *chg = container_of(work, struct pm8921_chg, poll.work);
+ 
+ 	pm8921_chg_check_temp(chg);
++	pm8921_chg_fg_update(chg);
+ 	pm8921_chg_check_limit(chg);
+ 	pm8921_chg_check_fsm(chg);
+ 	power_supply_changed(chg->usb_psy);
+@@ -811,6 +912,7 @@ static void pm8921_ccadc_calibrate(struct work_struct *work)
+ 	struct pm8921_chg *chg = container_of(work, struct pm8921_chg, ccadc_calib.work);
+ 	unsigned int cntrl;
+ 	int offset, ref, gain_uv, ret;
++	bool first = false;
+ 
+ 	mutex_lock(&chg->ccadc_lock);
+ 	ret = regmap_read(chg->regmap, ADC_ARB_SECP_CNTRL, &cntrl);
+@@ -827,7 +929,8 @@ static void pm8921_ccadc_calibrate(struct work_struct *work)
+ 		ret = -ERANGE;
+ 		goto out;
+ 	}
+-	if (!chg->ccadc_ok)
++	first = !chg->ccadc_ok;
++	if (first)
+ 		dev_info(chg->dev, "CCADC: offset %d counts, 25 mV reference read as %d uV\n",
+ 			 offset, gain_uv);
+ 	chg->ccadc_offset = offset;
+@@ -837,6 +940,9 @@ static void pm8921_ccadc_calibrate(struct work_struct *work)
+ 	mutex_unlock(&chg->ccadc_lock);
+ 	if (ret)
+ 		dev_warn(chg->dev, "CCADC calibration failed: %d\n", ret);
++	/* now the gauge can start */
++	if (first)
++		mod_delayed_work(system_wq, &chg->poll, 0);
+ 	schedule_delayed_work(&chg->ccadc_calib, msecs_to_jiffies(CCADC_CALIB_MS));
+ }
+ 
+@@ -867,25 +973,72 @@ static int pm8921_chg_read_ibat(struct pm8921_chg *chg, int *ua)
+ 	return ret;
+ }
+ 
+-/*
+- * From the open circuit voltage table: the voltage read under load reads low,
+- * while charging it reads high. A first estimate until the fuel gauge (BMS) is
+- * supported.
+- */
++/* Reads what the gauge needs and moves it on, from the poll work */
++static int pm8921_chg_fg_update(struct pm8921_chg *chg)
++{
++	const struct power_supply_battery_ocv_table *table;
++	struct pm8921_fg_in in = { };
++	int i, len, mc, ua, uv, ret;
++	ktime_t now;
++
++	if (!chg->info || !chg->info->ocv_table_size[0] ||
++	    chg->info->charge_full_design_uah <= 0)
++		return -ENODATA;
++	if (pm8921_chg_read_temp(chg, &mc))
++		mc = 25000;
++	table = power_supply_find_ocv2cap_table(chg->info, mc / 1000, &len);
++	if (!table)
++		return -ENODATA;
++
++	/* The current changes all the time: take it before and after the voltage */
++	ret = pm8921_chg_read_ibat(chg, &ua);
++	if (ret)
++		return ret;
++	in.ua = ua / 2;
++	for (i = 0; i < FG_SAMPLES; i++) {
++		ret = iio_read_channel_processed(chg->vbat, &uv);
++		if (!ret)
++			ret = pm8921_chg_read_ibat(chg, &ua);
++		if (ret)
++			return ret;
++		in.uv += uv / FG_SAMPLES;
++		in.ua += i == FG_SAMPLES - 1 ? ua / 2 : ua;
++	}
++	in.ua /= FG_SAMPLES;
++	ret = pm8921_chg_read_cc(chg, &in.cc_uah);
++	if (ret)
++		return ret;
++	in.full_uah = chg->info->charge_full_design_uah;
++	in.mohm = max(chg->info->factory_internal_resistance_uohm, 0) / 1000;
++	in.status = pm8921_chg_status(chg);
++
++	mutex_lock(&chg->fg_lock);
++	now = ktime_get_boottime();
++	in.ms = clamp(ktime_ms_delta(now, chg->fg_when), 0, INT_MAX);
++	chg->fg_when = now;
++	pm8921_fg_step(&chg->fg, &in, table, len);
++	mutex_unlock(&chg->fg_lock);
++	return 0;
++}
++
+ static int pm8921_chg_capacity(struct pm8921_chg *chg, int *cap)
+ {
+-	int uv, ua, mc, ret;
++	int uv, mc, ret;
++	bool valid;
++
++	mutex_lock(&chg->fg_lock);
++	valid = chg->fg.valid;
++	*cap = chg->fg.shown;
++	mutex_unlock(&chg->fg_lock);
++	if (valid)
++		return 0;
+ 
++	/* The first seconds, until the current can be measured: the voltage alone */
+ 	if (!chg->info || !chg->info->ocv_table_size[0])
+ 		return -ENODATA;
+ 	ret = iio_read_channel_processed(chg->vbat, &uv);
+ 	if (ret)
+ 		return ret;
+-	/* the IR drop out, when the current and the resistance are known */
+-	if (chg->info->factory_internal_resistance_uohm > 0 &&
+-	    !pm8921_chg_read_ibat(chg, &ua))
+-		uv -= div_s64((s64)ua * chg->info->factory_internal_resistance_uohm,
+-			      1000000);
+ 	if (pm8921_chg_read_temp(chg, &mc))
+ 		mc = 25000;
+ 	*cap = clamp(power_supply_batinfo_ocv2cap(chg->info, uv, mc / 1000), 0, 100);
+@@ -1217,6 +1370,9 @@ static int pm8921_chg_probe(struct platform_device *pdev)
+ 	cfg.drv_data = chg;
+ 	cfg.fwnode = dev_fwnode(dev);
+ 	ret = devm_mutex_init(dev, &chg->ccadc_lock);
++	if (ret)
++		return ret;
++	ret = devm_mutex_init(dev, &chg->fg_lock);
+ 	if (ret)
+ 		return ret;
+ 	chg->usb_psy = devm_power_supply_register(dev, &pm8921_chg_usb_desc, &cfg);
+-- 
+2.56.1
+
