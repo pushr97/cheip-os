@@ -1,0 +1,52 @@
+From 30ac8e5c7ebe735a0708d5689638312ea8cefc67 Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Fri, 25 Dec 2026 10:26:59 +0100
+Subject: [PATCH 153/156] media: i2c: imx111: report the real pixel rate
+
+The sensor reads its pixel array at the clock of its logic, which is the
+system clock times the number of lanes, divided by the bits of a pixel, as
+the comment where that clock is worked out says. The control reports half
+of it.
+
+With 24 MHz and two lanes, the 1640x1232 mode has 3536 x 1254 clocks in a
+frame: 65 ms with the 67.8 MHz that are reported, 32.7 ms with the real
+135.6 MHz. On a Nexus 4 the frames come every 32 ms. Exposure times that
+are worked out from the control are twice as long as the real ones.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/media/i2c/imx111.c | 6 ++----
+ 1 file changed, 2 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/media/i2c/imx111.c b/drivers/media/i2c/imx111.c
+index 0d027a84d..daaa471a8 100644
+--- a/drivers/media/i2c/imx111.c
++++ b/drivers/media/i2c/imx111.c
+@@ -897,14 +897,13 @@ static int imx111_init_controls(struct imx111 *sensor)
+ 	v4l2_ctrl_handler_init(hdl, 15);
+ 
+ 	pixel_rate_min = div_u64(sensor->pixel_clk_raw,
+-				 2 * IMX111_DATA_DEPTH_RAW10);
++				 IMX111_DATA_DEPTH_RAW10);
+ 	pixel_rate_max = div_u64(sensor->pixel_clk_raw,
+-				 2 * IMX111_DATA_DEPTH_RAW8);
++				 IMX111_DATA_DEPTH_RAW8);
+ 	sensor->pixel_rate = v4l2_ctrl_new_std(hdl, NULL, V4L2_CID_PIXEL_RATE,
+ 					       pixel_rate_min, pixel_rate_max,
+ 					       1,
+ 					       div_u64(sensor->pixel_clk_raw,
+-						       2 *
+ 						       sensor->data_depth));
+ 
+ 	sensor->link_freq = v4l2_ctrl_new_int_menu(hdl, NULL,
+@@ -1148,7 +1147,6 @@ static int imx111_set_format(struct v4l2_subdev *sd,
+ 
+ 		ret = __v4l2_ctrl_s_ctrl_int64(sensor->pixel_rate,
+ 					       div_u64(sensor->pixel_clk_raw,
+-						       2 *
+ 						       sensor->data_depth));
+ 		if (ret)
+ 			return ret;
+-- 
+2.56.1
+

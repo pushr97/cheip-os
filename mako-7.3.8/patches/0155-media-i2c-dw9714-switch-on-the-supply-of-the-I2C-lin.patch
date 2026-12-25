@@ -1,0 +1,106 @@
+From 92360a60beb464c370f98a0e75ad864cd9bee439 Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Fri, 25 Dec 2026 10:27:27 +0100
+Subject: [PATCH 155/156] media: i2c: dw9714: switch on the supply of the I2C
+ lines too
+
+In a camera module the lens driver often shares its I2C lines with the
+sensor, and the I/O supply of the sensor pulls them up. The sensor's driver
+switches that supply off whenever the camera is not used, and the lens
+driver knows nothing of it: it writes to the chip while it powers up and
+down, on lines that are both low.
+
+On the Nexus 4 each of those writes takes 15 seconds to time out, from the
+probe on, and holds the bus all the time, so the sensor cannot be reached
+either. Let the device tree name that supply.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ .../bindings/media/i2c/dongwoon,dw9714.yaml   |  5 ++++
+ drivers/media/i2c/dw9714.c                    | 29 +++++++++++++++++--
+ 2 files changed, 32 insertions(+), 2 deletions(-)
+
+diff --git a/Documentation/devicetree/bindings/media/i2c/dongwoon,dw9714.yaml b/Documentation/devicetree/bindings/media/i2c/dongwoon,dw9714.yaml
+index 66229a3dc..39bb77e32 100644
+--- a/Documentation/devicetree/bindings/media/i2c/dongwoon,dw9714.yaml
++++ b/Documentation/devicetree/bindings/media/i2c/dongwoon,dw9714.yaml
+@@ -27,6 +27,11 @@ properties:
+   vcc-supply:
+     description: VDD power supply
+ 
++  iovdd-supply:
++    description:
++      Supply of the I2C lines, where it is not always on. Camera modules often
++      pull the lines up with the I/O supply of their sensor.
++
+ required:
+   - compatible
+   - reg
+diff --git a/drivers/media/i2c/dw9714.c b/drivers/media/i2c/dw9714.c
+index 1d686b1d2..d8799424e 100644
+--- a/drivers/media/i2c/dw9714.c
++++ b/drivers/media/i2c/dw9714.c
+@@ -39,6 +39,7 @@ struct dw9714_device {
+ 	struct v4l2_subdev sd;
+ 	u16 current_val;
+ 	struct regulator *vcc;
++	struct regulator *iovdd;
+ 	struct gpio_desc *powerdown_gpio;
+ };
+ 
+@@ -143,9 +144,18 @@ static int dw9714_power_up(struct dw9714_device *dw9714_dev)
+ {
+ 	int ret;
+ 
++	if (dw9714_dev->iovdd) {
++		ret = regulator_enable(dw9714_dev->iovdd);
++		if (ret)
++			return ret;
++	}
++
+ 	ret = regulator_enable(dw9714_dev->vcc);
+-	if (ret)
++	if (ret) {
++		if (dw9714_dev->iovdd)
++			regulator_disable(dw9714_dev->iovdd);
+ 		return ret;
++	}
+ 
+ 	gpiod_set_value_cansleep(dw9714_dev->powerdown_gpio, 0);
+ 
+@@ -156,9 +166,15 @@ static int dw9714_power_up(struct dw9714_device *dw9714_dev)
+ 
+ static int dw9714_power_down(struct dw9714_device *dw9714_dev)
+ {
++	int ret;
++
+ 	gpiod_set_value_cansleep(dw9714_dev->powerdown_gpio, 1);
+ 
+-	return regulator_disable(dw9714_dev->vcc);
++	ret = regulator_disable(dw9714_dev->vcc);
++	if (ret || !dw9714_dev->iovdd)
++		return ret;
++
++	return regulator_disable(dw9714_dev->iovdd);
+ }
+ 
+ static int dw9714_probe(struct i2c_client *client)
+@@ -175,6 +191,15 @@ static int dw9714_probe(struct i2c_client *client)
+ 	if (IS_ERR(dw9714_dev->vcc))
+ 		return PTR_ERR(dw9714_dev->vcc);
+ 
++	dw9714_dev->iovdd = devm_regulator_get_optional(&client->dev, "iovdd");
++	if (IS_ERR(dw9714_dev->iovdd)) {
++		if (PTR_ERR(dw9714_dev->iovdd) != -ENODEV)
++			return dev_err_probe(&client->dev,
++					     PTR_ERR(dw9714_dev->iovdd),
++					     "could not get iovdd supply\n");
++		dw9714_dev->iovdd = NULL;
++	}
++
+ 	dw9714_dev->powerdown_gpio = devm_gpiod_get_optional(&client->dev,
+ 							     "powerdown",
+ 							     GPIOD_OUT_HIGH);
+-- 
+2.56.1
+

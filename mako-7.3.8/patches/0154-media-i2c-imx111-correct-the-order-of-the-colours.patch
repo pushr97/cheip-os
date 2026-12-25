@@ -1,0 +1,53 @@
+From b870cf72270ac7b83341bf006154a6785767bb2a Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Fri, 25 Dec 2026 10:26:59 +0100
+Subject: [PATCH 154/156] media: i2c: imx111: correct the order of the colours
+
+Without flips the first line of a frame starts with red, green and not with
+green, blue. In a frame of a Nexus 4 the pixels that agree with each other
+everywhere, the two greens, are the second one of the first line and the
+first one of the second line; of the other two, the first one is brighter
+than on a white wall where the picture shows a yellowish window frame. With
+the order that was reported, white walls got purple and brown got green.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/media/i2c/imx111.c | 10 +++++-----
+ 1 file changed, 5 insertions(+), 5 deletions(-)
+
+diff --git a/drivers/media/i2c/imx111.c b/drivers/media/i2c/imx111.c
+index daaa471a8..f91703d2a 100644
+--- a/drivers/media/i2c/imx111.c
++++ b/drivers/media/i2c/imx111.c
+@@ -218,15 +218,15 @@ static const struct imx111_pll imx111_pll[] = {
+  * - h&v flips
+  */
+ static const u32 imx111_mbus_formats[] = {
+-	MEDIA_BUS_FMT_SGBRG10_1X10,
+-	MEDIA_BUS_FMT_SBGGR10_1X10,
+ 	MEDIA_BUS_FMT_SRGGB10_1X10,
+ 	MEDIA_BUS_FMT_SGRBG10_1X10,
++	MEDIA_BUS_FMT_SGBRG10_1X10,
++	MEDIA_BUS_FMT_SBGGR10_1X10,
+ 
+-	MEDIA_BUS_FMT_SGBRG8_1X8,
+-	MEDIA_BUS_FMT_SBGGR8_1X8,
+ 	MEDIA_BUS_FMT_SRGGB8_1X8,
+ 	MEDIA_BUS_FMT_SGRBG8_1X8,
++	MEDIA_BUS_FMT_SGBRG8_1X8,
++	MEDIA_BUS_FMT_SBGGR8_1X8,
+ };
+ 
+ static const struct cci_reg_sequence imx111_global_init[] = {
+@@ -1192,7 +1192,7 @@ static int imx111_init_state(struct v4l2_subdev *sd,
+ 
+ 	fmt = v4l2_subdev_state_get_format(sd_state, 0);
+ 
+-	fmt->code = MEDIA_BUS_FMT_SGBRG10_1X10;
++	fmt->code = MEDIA_BUS_FMT_SRGGB10_1X10;
+ 	fmt->width = mode->width;
+ 	fmt->height = mode->height;
+ 	fmt->field = V4L2_FIELD_NONE;
+-- 
+2.56.1
+

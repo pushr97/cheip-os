@@ -1,0 +1,169 @@
+From df157bbf9879cdaa9884549a5810935c9520c798 Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Fri, 25 Dec 2026 10:27:27 +0100
+Subject: [PATCH 156/156] media: i2c: lm3560: make the controls reach the chip
+
+The controls are written to the chip only while it is powered, but since
+the driver got runtime PM nothing powers it for user space: every control
+is accepted and none has an effect.
+
+Keep the chip on while one of its devices is open, as other drivers of
+lenses and flashes do. It forgets its registers while it is off, and the
+values it wakes up with can be more than the leds of a board can take, 787
+mA in a LM3559. So write the brightness and the timeout again each time.
+Switch the light off when the device is closed.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/media/i2c/lm3560.c | 89 +++++++++++++++++++++++++++++++++-----
+ 1 file changed, 77 insertions(+), 12 deletions(-)
+
+diff --git a/drivers/media/i2c/lm3560.c b/drivers/media/i2c/lm3560.c
+index 6b28a5fcd..f4e10e3b0 100644
+--- a/drivers/media/i2c/lm3560.c
++++ b/drivers/media/i2c/lm3560.c
+@@ -86,6 +86,9 @@ struct lm3560_flash_config {
+  * @vin_supply: line connected to IN supply (2.5V - 5.5V)
+  * @led_mode: V4L2 LED mode
+  * @ctrls_led: V4L2 controls
++ * @flash_brt: flash mode led brightness controls
++ * @torch_brt: torch mode led brightness controls
++ * @timeout: flash timeout control
+  * @subdev_led: V4L2 subdev
+  * @led_id: LED status holder
+  * @peak: peak current
+@@ -104,6 +107,9 @@ struct lm3560_flash {
+ 
+ 	enum v4l2_flash_led_mode led_mode;
+ 	struct v4l2_ctrl_handler ctrls_led[LM3560_LED_MAX];
++	struct v4l2_ctrl *flash_brt[LM3560_LED_MAX];
++	struct v4l2_ctrl *torch_brt[LM3560_LED_MAX];
++	struct v4l2_ctrl *timeout;
+ 	struct v4l2_subdev subdev_led[LM3560_LED_MAX];
+ 
+ 	DECLARE_BITMAP(led_id, LM3560_LED_MAX);
+@@ -371,22 +377,25 @@ static int lm3560_init_controls(struct lm3560_flash *flash,
+ 	/* flash strobe stop */
+ 	v4l2_ctrl_new_std(hdl, ops, V4L2_CID_FLASH_STROBE_STOP, 0, 0, 0, 0);
+ 
+-	/* flash strobe timeout */
+-	v4l2_ctrl_new_std(hdl, ops, V4L2_CID_FLASH_TIMEOUT,
+-			  LM3560_FLASH_TOUT_MIN,
+-			  flash->max_flash_timeout,
+-			  LM3560_FLASH_TOUT_STEP,
+-			  flash->max_flash_timeout);
++	/* flash strobe timeout, one for both leds */
++	flash->timeout =
++		v4l2_ctrl_new_std(hdl, ops, V4L2_CID_FLASH_TIMEOUT,
++				  LM3560_FLASH_TOUT_MIN,
++				  flash->max_flash_timeout,
++				  LM3560_FLASH_TOUT_STEP,
++				  flash->max_flash_timeout);
+ 
+ 	/* flash brt */
+-	v4l2_ctrl_new_std(hdl, ops, V4L2_CID_FLASH_INTENSITY,
+-			  config->flash_brt_min_ua, max_flash_brt,
+-			  config->flash_brt_step_ua, max_flash_brt);
++	flash->flash_brt[led_no] =
++		v4l2_ctrl_new_std(hdl, ops, V4L2_CID_FLASH_INTENSITY,
++				  config->flash_brt_min_ua, max_flash_brt,
++				  config->flash_brt_step_ua, max_flash_brt);
+ 
+ 	/* torch brt */
+-	v4l2_ctrl_new_std(hdl, ops, V4L2_CID_FLASH_TORCH_INTENSITY,
+-			  config->torch_brt_min_ua, max_torch_brt,
+-			  config->torch_brt_step_ua, max_torch_brt);
++	flash->torch_brt[led_no] =
++		v4l2_ctrl_new_std(hdl, ops, V4L2_CID_FLASH_TORCH_INTENSITY,
++				  config->torch_brt_min_ua, max_torch_brt,
++				  config->torch_brt_step_ua, max_torch_brt);
+ 
+ 	/* fault */
+ 	fault = v4l2_ctrl_new_std(hdl, ops, V4L2_CID_FLASH_FAULT, 0,
+@@ -406,6 +415,55 @@ static int lm3560_init_controls(struct lm3560_flash *flash,
+ 	return 0;
+ }
+ 
++/*
++ * The chip forgets everything while it is off, and its own values are higher
++ * than what the leds of some boards can take.
++ */
++static int lm3560_restore(struct lm3560_flash *flash)
++{
++	int led_no, rval;
++
++	if (bitmap_empty(flash->led_id, LM3560_LED_MAX))
++		return 0;
++
++	for_each_set_bit(led_no, flash->led_id, LM3560_LED_MAX) {
++		rval = lm3560_torch_brt_ctrl(flash, led_no,
++					     flash->torch_brt[led_no]->cur.val);
++		if (rval < 0)
++			return rval;
++
++		rval = lm3560_flash_brt_ctrl(flash, led_no,
++					     flash->flash_brt[led_no]->cur.val);
++		if (rval < 0)
++			return rval;
++	}
++
++	return regmap_update_bits(flash->regmap, REG_FLASH_TOUT, 0x1f,
++				  LM3560_FLASH_TOUT_ms_TO_REG(flash->timeout->cur.val));
++}
++
++/* The controls reach the chip only while it is on: as long as it is open. */
++static int lm3560_open(struct v4l2_subdev *sd, struct v4l2_subdev_fh *fh)
++{
++	return pm_runtime_resume_and_get(sd->dev);
++}
++
++static int lm3560_close(struct v4l2_subdev *sd, struct v4l2_subdev_fh *fh)
++{
++	/* Do not leave a light on that nobody can switch off any more. */
++	v4l2_ctrl_s_ctrl(v4l2_ctrl_find(sd->ctrl_handler,
++					V4L2_CID_FLASH_LED_MODE),
++			 V4L2_FLASH_LED_MODE_NONE);
++	pm_runtime_put_autosuspend(sd->dev);
++
++	return 0;
++}
++
++static const struct v4l2_subdev_internal_ops lm3560_internal_ops = {
++	.open = lm3560_open,
++	.close = lm3560_close,
++};
++
+ /* initialize device */
+ static const struct v4l2_subdev_ops lm3560_ops = {
+ 	.core = NULL,
+@@ -426,6 +484,7 @@ static int lm3560_subdev_init(struct lm3560_flash *flash,
+ 
+ 	v4l2_i2c_subdev_init(&flash->subdev_led[led_no], client, &lm3560_ops);
+ 	flash->subdev_led[led_no].flags |= V4L2_SUBDEV_FL_HAS_DEVNODE;
++	flash->subdev_led[led_no].internal_ops = &lm3560_internal_ops;
+ 	snprintf(flash->subdev_led[led_no].name,
+ 		 sizeof(flash->subdev_led[led_no].name),
+ 		 "lm3560-led%d", led_no);
+@@ -497,6 +556,8 @@ static int __maybe_unused lm3560_power_on(struct device *dev)
+ 	gpiod_set_value_cansleep(flash->hwen_gpio, 1);
+ 
+ 	rval = lm3560_init_device(flash);
++	if (!rval)
++		rval = lm3560_restore(flash);
+ 	if (rval < 0) {
+ 		lm3560_power_off(dev);
+ 		return rval;
+@@ -633,6 +694,10 @@ static int lm3560_probe(struct i2c_client *client)
+ 		}
+ 	}
+ 
++	rval = lm3560_restore(flash);
++	if (rval < 0)
++		goto error_clean;
++
+ 	i2c_set_clientdata(client, flash);
+ 
+ 	pm_runtime_set_autosuspend_delay(flash->dev, 1000);
+-- 
+2.56.1
+
