@@ -1,0 +1,46 @@
+From c150c48f78029101706be486330a0f93504037d6 Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Fri, 25 Dec 2026 12:25:21 +0100
+Subject: [PATCH] media: i2c: imx119: correct the order of the colours and the
+ mirroring
+
+The vendor kernel turns both flips on and calls the result BGGR. On the
+Nexus 4 those pictures have red and blue exchanged, and they are mirror
+images: a scene with a known left and right shows both. With the
+horizontal flip only they are as the scene is, and the first row has
+green and blue.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/media/i2c/imx119.c | 8 ++++++--
+ 1 file changed, 6 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/media/i2c/imx119.c b/drivers/media/i2c/imx119.c
+index 3ce5e738a..592d7efd4 100644
+--- a/drivers/media/i2c/imx119.c
++++ b/drivers/media/i2c/imx119.c
+@@ -37,7 +37,7 @@
+ 
+ #define IMX119_WIDTH			1296
+ #define IMX119_HEIGHT			1040
+-#define IMX119_CODE			MEDIA_BUS_FMT_SBGGR10_1X10
++#define IMX119_CODE			MEDIA_BUS_FMT_SGBRG10_1X10
+ #define IMX119_LINE_LENGTH		1392
+ #define IMX119_FRAME_LENGTH		1074
+ #define IMX119_FRAME_LENGTH_MAX		0xffff
+@@ -82,7 +82,11 @@ static const struct cci_reg_sequence imx119_common_regs[] = {
+ 	{ CCI_REG8(0x308c), 0x00 },
+ 	{ CCI_REG8(0x302e), 0x8c },
+ 	{ CCI_REG8(0x302f), 0x81 },
+-	{ CCI_REG8(0x0101), 0x03 },	/* Both flips */
++	/*
++	 * Columns from the other end, rows as they are: with both or none of the
++	 * two flips the picture is a mirror image.
++	 */
++	{ CCI_REG8(0x0101), 0x01 },
+ };
+ 
+ static const struct cci_reg_sequence imx119_1296x1040_regs[] = {
+-- 
+2.56.1
+

@@ -1,0 +1,32 @@
+From 5fa6d01b11b9acbfcef9e61b96e125d639d5c0e9 Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Fri, 25 Dec 2026 12:25:21 +0100
+Subject: [PATCH] media: qcom: camss: offer only the links that APQ8064 has
+
+The CSID of APQ8064 has no field that selects the CSIPHY: each one is
+wired to the CSIPHY with its own number. The links to the others were
+offered as well, and a stream through them never gets a frame.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/media/platform/qcom/camss/camss.c | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/drivers/media/platform/qcom/camss/camss.c b/drivers/media/platform/qcom/camss/camss.c
+index 20a7833b6..c23c5c85c 100644
+--- a/drivers/media/platform/qcom/camss/camss.c
++++ b/drivers/media/platform/qcom/camss/camss.c
+@@ -5072,6 +5072,10 @@ static int camss_link_entities(struct camss *camss)
+ 
+ 	for (i = 0; i < camss->res->csiphy_num; i++) {
+ 		for (j = 0; j < camss->res->csid_num; j++) {
++			/* APQ8064 can't choose: CSID n is wired to CSIPHY n */
++			if (camss->res->version == CAMSS_8064 && i != j)
++				continue;
++
+ 			ret = media_create_pad_link(&camss->csiphy[i].subdev.entity,
+ 						    MSM_CSIPHY_PAD_SRC,
+ 						    &camss->csid[j].subdev.entity,
+-- 
+2.56.1
+
