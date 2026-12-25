@@ -1,0 +1,83 @@
+From 8971f379159e60bc104344bfc93356b9cfe7a80c Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Fri, 25 Dec 2026 17:22:44 +0100
+Subject: [PATCH] drm/msm/mdp4: keep the memory or the apps fabric fast
+
+On the Nexus 4 the SoC stops for good when the Wi-Fi processor goes to sleep
+while neither the memory nor the apps fabric runs at 533 MHz. That is when
+the RPM has turned the 1066 MHz PLL at 0x00903180 off: with both at 400 MHz
+it stops as well, with either of them at 533 MHz it does not, whatever the
+other fabrics do.
+
+Only slow the memory down with the display off, not the apps fabric. Let
+the rates be set by hand, to compare what they save.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/gpu/drm/msm/disp/mdp4/mdp4_kms.c | 31 +++++++++++++-----------
+ 1 file changed, 17 insertions(+), 14 deletions(-)
+
+diff --git a/drivers/gpu/drm/msm/disp/mdp4/mdp4_kms.c b/drivers/gpu/drm/msm/disp/mdp4/mdp4_kms.c
+index 9ef67f29c..3b4652222 100644
+--- a/drivers/gpu/drm/msm/disp/mdp4/mdp4_kms.c
++++ b/drivers/gpu/drm/msm/disp/mdp4/mdp4_kms.c
+@@ -122,19 +122,20 @@ static long mdp4_round_pixclk(struct msm_kms *kms, unsigned long rate,
+  * The RPM keeps the fabrics and the memory at the highest rate the apps
+  * processor votes for, and there is no interconnect driver for APQ8064 to ask
+  * for less. The scanout is the only user that cannot wait, so vote for full
+- * speed while the MDP clocks run and for this otherwise. Going lower saves
+- * nothing more on the Nexus 4: 133 MHz for the memory draws the same as 200.
++ * speed while the MDP clocks run and for this otherwise.
++ *
++ * Either the memory or the apps fabric must stay at 533 MHz. If both go lower
++ * the RPM turns the 1066 MHz PLL off, and then the whole SoC stops as soon as
++ * the Wi-Fi processor goes to sleep between two beacons.
++ *
+  * The RPM rounds up to its next step, so 133333 kHz would give 160 MHz.
+  */
+-static const struct {
+-	const char *id;
+-	unsigned long idle_rate;
+-} mdp4_bus_votes[] = {
+-	{ "ebi1",  200000000 },
+-	{ "afab",  200000000 },
+-	{ "mmfab", 133000000 },
+-	{ "sfab",  133000000 },
+-};
++static const char * const mdp4_bus_votes[] = { "ebi1", "afab", "mmfab", "sfab" };
++
++static unsigned int idle_khz[] = { 200000, 0, 133000, 133000 };
++module_param_array(idle_khz, uint, NULL, 0644);
++MODULE_PARM_DESC(idle_khz,
++		 "Rates of ebi1, afab, mmfab and sfab while the display is off, 0 for full speed. Never lower both ebi1 and afab");
+ 
+ static bool slow_buses = true;
+ module_param(slow_buses, bool, 0644);
+@@ -149,11 +150,13 @@ static void mdp4_bus_vote(struct mdp4_kms *mdp4_kms, bool active)
+ 		active = true;
+ 
+ 	for (i = 0; i < ARRAY_SIZE(mdp4_bus_votes); i++) {
++		unsigned int khz = active ? 0 : READ_ONCE(idle_khz[i]);
++
+ 		ret = clk_set_rate(mdp4_kms->bus_votes[i].clk,
+-				   active ? INT_MAX : mdp4_bus_votes[i].idle_rate);
++				   khz && khz < INT_MAX / 1000 ? khz * 1000 : INT_MAX);
+ 		if (ret)
+ 			DRM_DEV_ERROR(mdp4_kms->dev->dev, "%s vote: %d\n",
+-				      mdp4_bus_votes[i].id, ret);
++				      mdp4_bus_votes[i], ret);
+ 	}
+ }
+ 
+@@ -169,7 +172,7 @@ static int mdp4_bus_votes_init(struct mdp4_kms *mdp4_kms, struct device *dev)
+ 	BUILD_BUG_ON(ARRAY_SIZE(mdp4_bus_votes) != ARRAY_SIZE(mdp4_kms->bus_votes));
+ 
+ 	for (i = 0; i < ARRAY_SIZE(mdp4_bus_votes); i++)
+-		mdp4_kms->bus_votes[i].id = mdp4_bus_votes[i].id;
++		mdp4_kms->bus_votes[i].id = mdp4_bus_votes[i];
+ 
+ 	ret = devm_clk_bulk_get_optional(dev, ARRAY_SIZE(mdp4_kms->bus_votes),
+ 					 mdp4_kms->bus_votes);
+-- 
+2.56.1
+
