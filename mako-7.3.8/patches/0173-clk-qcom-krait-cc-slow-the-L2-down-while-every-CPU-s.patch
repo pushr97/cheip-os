@@ -1,0 +1,182 @@
+From 290dd180ebe1205cebe77ea0189adc084e06fafb Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Fri, 25 Dec 2026 13:41:29 +0100
+Subject: [PATCH 173/176] clk: qcom: krait-cc: slow the L2 down while every CPU
+ sleeps
+
+The L2 of APQ8064 runs at 1134 MHz all the time, also with every CPU in
+power collapse, and the dividers hold all the HFPLLs on even for CPUs that
+run from PLL8. The vendor kernel lowers the L2 with the CPUs and stops the
+HFPLLs that nobody uses.
+
+Add two parameters to measure what this costs: l2_idle moves the L2 to
+PLL8 (384 MHz) from the moment the last CPU goes down until the first one
+wakes up, and hold_hfpll=0 lets unused HFPLLs stop. Nothing changes by
+default.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/clk/qcom/krait-cc.c | 119 +++++++++++++++++++++++++++++++++---
+ 1 file changed, 112 insertions(+), 7 deletions(-)
+
+diff --git a/drivers/clk/qcom/krait-cc.c b/drivers/clk/qcom/krait-cc.c
+index 1706ef32d..cbb6d717e 100644
+--- a/drivers/clk/qcom/krait-cc.c
++++ b/drivers/clk/qcom/krait-cc.c
+@@ -2,6 +2,8 @@
+ // Copyright (c) 2018, The Linux Foundation. All rights reserved.
+ 
+ #include <linux/kernel.h>
++#include <linux/cpu_pm.h>
++#include <linux/cpumask.h>
+ #include <linux/init.h>
+ #include <linux/module.h>
+ #include <linux/platform_device.h>
+@@ -43,6 +45,106 @@ static unsigned int pri_mux_map[] = {
+ 	0,
+ };
+ 
++/*
++ * With every CPU in power collapse nobody needs a fast L2, but its clock never
++ * stops: move it from the HFPLL to the secondary mux (PLL8, 384 MHz) when the
++ * last CPU goes down and back before the first one runs again. Only the mux
++ * changes, the HFPLL stays locked.
++ */
++static bool l2_idle;
++module_param(l2_idle, bool, 0644);
++MODULE_PARM_DESC(l2_idle, "Slow the L2 clock down while every CPU is in power collapse (default=false)");
++
++static unsigned long l2_idle_count;
++module_param(l2_idle_count, ulong, 0444);
++MODULE_PARM_DESC(l2_idle_count, "Times the L2 clock was slowed down");
++
++#define KRAIT_PRI_SEC_MUX	2	/* index of the secondary mux */
++
++static DEFINE_RAW_SPINLOCK(l2_idle_lock);
++static struct cpumask l2_idle_cpus;
++static struct clk_hw *l2_idle_mux;
++static int l2_idle_parent = -1;
++
++static int krait_l2_idle_notify(struct notifier_block *nb, unsigned long cmd,
++				void *v)
++{
++	unsigned long flags;
++
++	raw_spin_lock_irqsave(&l2_idle_lock, flags);
++
++	switch (cmd) {
++	case CPU_PM_ENTER:
++		cpumask_set_cpu(smp_processor_id(), &l2_idle_cpus);
++		if (!READ_ONCE(l2_idle) ||
++		    !cpumask_subset(cpu_online_mask, &l2_idle_cpus))
++			break;
++		l2_idle_parent = krait_mux_clk_ops.get_parent(l2_idle_mux);
++		if (l2_idle_parent == KRAIT_PRI_SEC_MUX) {
++			l2_idle_parent = -1;
++			break;
++		}
++		krait_mux_clk_ops.set_parent(l2_idle_mux, KRAIT_PRI_SEC_MUX);
++		l2_idle_count++;
++		break;
++	case CPU_PM_ENTER_FAILED:
++	case CPU_PM_EXIT:
++		if (l2_idle_parent >= 0) {
++			krait_mux_clk_ops.set_parent(l2_idle_mux, l2_idle_parent);
++			l2_idle_parent = -1;
++		}
++		cpumask_clear_cpu(smp_processor_id(), &l2_idle_cpus);
++		break;
++	}
++
++	raw_spin_unlock_irqrestore(&l2_idle_lock, flags);
++
++	return NOTIFY_OK;
++}
++
++static struct notifier_block krait_l2_idle_nb = {
++	.notifier_call = krait_l2_idle_notify,
++};
++
++/*
++ * The dividers are held enabled from probe on, and with them all the HFPLLs,
++ * even those of the CPUs that run from PLL8. hold_hfpll=0 lets them stop.
++ */
++static struct clk *krait_divs[clks_max];
++static bool hold_hfpll = true;
++static DEFINE_MUTEX(hold_hfpll_lock);
++
++static int hold_hfpll_set(const char *val, const struct kernel_param *kp)
++{
++	bool hold;
++	int i, ret;
++
++	ret = kstrtobool(val, &hold);
++	if (ret)
++		return ret;
++
++	mutex_lock(&hold_hfpll_lock);
++	for (i = 0; hold != hold_hfpll && i < clks_max; i++) {
++		if (!krait_divs[i])
++			continue;
++		if (hold)
++			clk_prepare_enable(krait_divs[i]);
++		else
++			clk_disable_unprepare(krait_divs[i]);
++	}
++	hold_hfpll = hold;
++	mutex_unlock(&hold_hfpll_lock);
++
++	return 0;
++}
++
++static const struct kernel_param_ops hold_hfpll_ops = {
++	.set = hold_hfpll_set,
++	.get = param_get_bool,
++};
++module_param_cb(hold_hfpll, &hold_hfpll_ops, &hold_hfpll, 0644);
++MODULE_PARM_DESC(hold_hfpll, "Keep the HFPLLs running even when nobody uses them (default=true)");
++
+ /*
+  * Notifier function for switching the muxes to safe parent
+  * while the hfpll is getting reprogrammed.
+@@ -98,7 +200,7 @@ krait_add_div(struct device *dev, int id, const char *s, unsigned int offset)
+ 	};
+ 	struct clk_hw *clk;
+ 	char *parent_name;
+-	int cpu, ret;
++	int ret;
+ 
+ 	div = devm_kzalloc(dev, sizeof(*div), GFP_KERNEL);
+ 	if (!div)
+@@ -132,12 +234,12 @@ krait_add_div(struct device *dev, int id, const char *s, unsigned int offset)
+ 
+ 	clk = &div->hw;
+ 
+-	/* clk-krait ignore any rate change if mux is not flagged as enabled */
+-	if (id < 0)
+-		for_each_online_cpu(cpu)
+-			clk_prepare_enable(div->hw.clk);
+-	else
+-		clk_prepare_enable(div->hw.clk);
++	/*
++	 * clk-krait ignore any rate change if mux is not flagged as enabled.
++	 * One reference is enough: hold_hfpll drops it.
++	 */
++	clk_prepare_enable(div->hw.clk);
++	krait_divs[id < 0 ? l2_mux : id] = div->hw.clk;
+ 
+ err_clk:
+ 	kfree(parent_name);
+@@ -439,6 +541,9 @@ static int krait_cc_probe(struct platform_device *pdev)
+ 
+ 	of_clk_add_provider(dev->of_node, krait_of_get, clks);
+ 
++	l2_idle_mux = l2_pri_mux;
++	cpu_pm_register_notifier(&krait_l2_idle_nb);
++
+ 	return 0;
+ }
+ 
+-- 
+2.56.1
+

@@ -1,0 +1,29 @@
+From eaac37a51b99973179a8f699dece3f2ae175be67 Mon Sep 17 00:00:00 2001
+From: Alexandre MINETTE <contact@alex-min.fr>
+Date: Sun, 8 Nov 2026 08:09:04 +0100
+Subject: [PATCH 174/176] mfd: qcom_rpm: fix APQ8064 MM fabric halt request
+ size
+
+The MMSS fabric halt resource consists of a halt value at request word 89 and a port mask at word 90. Downstream msm_bus_rpm_port_halt() and msm_bus_rpm_port_unhalt() always submit both words, as do the MSM8660 and IPQ806x tables here.
+
+Describe both words so codec power sequencing can halt and unhalt only the video encoder and decoder ports. A two-word request currently fails the resource-size check in qcom_rpm_write(); a single-word request cannot supply the required mask.
+---
+ drivers/mfd/qcom_rpm.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/drivers/mfd/qcom_rpm.c b/drivers/mfd/qcom_rpm.c
+index 0defb3279..ff5d4e891 100644
+--- a/drivers/mfd/qcom_rpm.c
++++ b/drivers/mfd/qcom_rpm.c
+@@ -87,7 +87,7 @@ static const struct qcom_rpm_resource apq8064_rpm_resource_table[] = {
+ 	[QCOM_RPM_SYS_FABRIC_MODE] =		{ 55, 24, 23, 1 },
+ 	[QCOM_RPM_SYS_FABRIC_IOCTL] =		{ 58, 25, 24, 1 },
+ 	[QCOM_RPM_SYS_FABRIC_ARB] =		{ 59, 26, 25, 30 },
+-	[QCOM_RPM_MM_FABRIC_HALT] =		{ 89, 27, 26, 1 },
++	[QCOM_RPM_MM_FABRIC_HALT] =		{ 89, 27, 26, 2 },
+ 	[QCOM_RPM_MM_FABRIC_MODE] =		{ 91, 28, 27, 1 },
+ 	[QCOM_RPM_MM_FABRIC_IOCTL] =		{ 94, 29, 28, 1 },
+ 	[QCOM_RPM_MM_FABRIC_ARB] =		{ 95, 30, 29, 21 },
+-- 
+2.56.1
+
