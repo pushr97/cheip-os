@@ -1,27 +1,23 @@
-From 368a631df1aaf449cdc846c41d9c7c72d029f944 Mon Sep 17 00:00:00 2001
+From 71bfa59365c41b6d50bc8243ca140577b942ff59 Mon Sep 17 00:00:00 2001
 From: Project Nexus <nexus@localhost>
 Date: Fri, 25 Dec 2026 05:03:15 +0100
-Subject: [PATCH] usb: chipidea: msm: show HSIC devices an idle bus when the
- host has settled
+Subject: [PATCH 151/152] usb: chipidea: msm: show HSIC devices an idle bus
+ when the host has settled
 
 An HSIC device that is on connects when it sees the bus getting idle, with
-a short pulse on the strobe line, and it does that only once. The PHY
-driver makes the bus idle in power_on, while the controller is still being
-reset and started, and the MDM9215 modem of the Nexus 4 is often missed.
+a short pulse on the strobe line. The PHY driver makes the bus idle in
+power_on, while the controller is still being reset and started, so the
+pulse can get lost. The MDM9215 modem of the Nexus 4 is often missed.
 
-Making the bus idle as soon as the controller runs, or when its port gets
-power, is not enough: many pulses are still lost then. With a controller
-that has been running for 300 ms or more, a modem that had been off for
-30 s was found ten times out of ten, no matter how long it had been waiting
-for the bus. Doing it again 20 ms after a pulse was lost is worse: the
-modem takes the short time with low lines for a reset and does not answer
-any more.
+A device connects again when both lines are low for a moment and get idle
+once more. So leave the lines low in power_on, and make the bus idle some
+time after the port got its power, up to five times if nobody answers. The
+glue drivers did not hear of the port's power yet, so add an event for it.
+This also gives user space, or a driver that switches the device on, a way
+to repeat it: turn the port off and on again.
 
-So leave the lines low in power_on, and make the bus idle some time after
-the port got its power, up to five times if nobody answers. The glue
-drivers did not hear of the port's power yet, so add an event for it. This
-also gives user space, or a driver that switches the device on, a way to
-repeat it: turn the port off and on again.
+The "init" pins have to be strong enough for this: with 2 mA they can't
+pull the lines low while the modem holds them.
 
 Co-Authored-By: Claude Code <noreply@anthropic.com>
 ---
@@ -32,7 +28,7 @@ Co-Authored-By: Claude Code <noreply@anthropic.com>
  4 files changed, 117 insertions(+), 31 deletions(-)
 
 diff --git a/drivers/phy/qualcomm/phy-qcom-usb-hsic.c b/drivers/phy/qualcomm/phy-qcom-usb-hsic.c
-index b0f6db72b..b0cd9dbb4 100644
+index b0f6db72b..a75a642e6 100644
 --- a/drivers/phy/qualcomm/phy-qcom-usb-hsic.c
 +++ b/drivers/phy/qualcomm/phy-qcom-usb-hsic.c
 @@ -23,11 +23,27 @@ struct qcom_usb_hsic_phy {
@@ -132,7 +128,7 @@ index b0f6db72b..b0cd9dbb4 100644
 +	ret = qcom_usb_hsic_phy_lines_low(uphy);
 +	if (ret)
 +		return ret;
-+	/* Shorter, and a device that was missed before may take it for a reset */
++	/* A device that was missed has to see this before it connects again */
 +	msleep(50);
 +
 +	/* Configure pins for HSIC functionality */

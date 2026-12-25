@@ -1,0 +1,154 @@
+From 45d458fd8dddbf117a9c65c728241d93cd408860 Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Fri, 25 Dec 2026 05:55:19 +0100
+Subject: [PATCH 152/152] pinctrl: qcom: apq8064: add the low voltage mode of
+ the HSIC pads
+
+GPIO 88 and 89 have one more register each for their use as HSIC lines.
+HSIC signals have 1.2 V, and without the LV mode of the data pad the host
+does not understand what a device sends: the MDM9215 modem of the Nexus 4
+connects, but every "get descriptor" fails.
+
+	pads as they are after reset	 0 of 8 times
+	LV mode on the strobe pad only	 0 of 3
+	LV mode on the data pad only	 3 of 3
+	LV mode on both			 4 of 4
+
+Add the two pads as pin groups, as for the MSM8974, with the function
+"hsic_lv".
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ .../pinctrl/qcom,apq8064-pinctrl.yaml         |  9 ++--
+ drivers/pinctrl/qcom/pinctrl-apq8064.c        | 46 +++++++++++++++++++
+ 2 files changed, 51 insertions(+), 4 deletions(-)
+
+diff --git a/Documentation/devicetree/bindings/pinctrl/qcom,apq8064-pinctrl.yaml b/Documentation/devicetree/bindings/pinctrl/qcom,apq8064-pinctrl.yaml
+index f251dcd4b..95968d961 100644
+--- a/Documentation/devicetree/bindings/pinctrl/qcom,apq8064-pinctrl.yaml
++++ b/Documentation/devicetree/bindings/pinctrl/qcom,apq8064-pinctrl.yaml
+@@ -53,7 +53,8 @@ $defs:
+         items:
+           oneOf:
+             - pattern: "^gpio([0-9]|[1-8][0-9])$"
+-            - enum: [ sdc1_clk, sdc1_cmd, sdc1_data, sdc3_clk, sdc3_cmd, sdc3_data ]
++            - enum: [ hsic_data, hsic_strobe, sdc1_clk, sdc1_cmd, sdc1_data,
++                      sdc3_clk, sdc3_cmd, sdc3_data ]
+         minItems: 1
+         maxItems: 36
+ 
+@@ -67,9 +68,9 @@ $defs:
+                 gsbi5, gsbi5_spi_cs1, gsbi5_spi_cs2, gsbi5_spi_cs3,
+                 gsbi6, gsbi6_spi_cs1, gsbi6_spi_cs2, gsbi6_spi_cs3,
+                 gsbi7, gsbi7_spi_cs1, gsbi7_spi_cs2, gsbi7_spi_cs3,
+-                gsbi_cam_i2c, hdmi, mi2s, riva_bt, riva_fm, riva_wlan,
+-                sdc2, sdc4, slimbus, spkr_i2s, tsif1, tsif2, usb2_hsic,
+-                ps_hold ]
++                gsbi_cam_i2c, hdmi, hsic_lv, mi2s, riva_bt, riva_fm,
++                riva_wlan, sdc2, sdc4, slimbus, spkr_i2s, tsif1, tsif2,
++                usb2_hsic, ps_hold ]
+ 
+     required:
+       - pins
+diff --git a/drivers/pinctrl/qcom/pinctrl-apq8064.c b/drivers/pinctrl/qcom/pinctrl-apq8064.c
+index 75b43c72f..830efd74d 100644
+--- a/drivers/pinctrl/qcom/pinctrl-apq8064.c
++++ b/drivers/pinctrl/qcom/pinctrl-apq8064.c
+@@ -107,6 +107,9 @@ static const struct pinctrl_pin_desc apq8064_pins[] = {
+ 	PINCTRL_PIN(93, "SDC3_CLK"),
+ 	PINCTRL_PIN(94, "SDC3_CMD"),
+ 	PINCTRL_PIN(95, "SDC3_DATA"),
++
++	PINCTRL_PIN(96, "HSIC_STROBE"),
++	PINCTRL_PIN(97, "HSIC_DATA"),
+ };
+ 
+ #define DECLARE_APQ_GPIO_PINS(pin) static const unsigned int gpio##pin##_pins[] = { pin }
+@@ -208,6 +211,9 @@ static const unsigned int sdc3_clk_pins[] = { 93 };
+ static const unsigned int sdc3_cmd_pins[] = { 94 };
+ static const unsigned int sdc3_data_pins[] = { 95 };
+ 
++static const unsigned int hsic_strobe_pins[] = { 96 };
++static const unsigned int hsic_data_pins[] = { 97 };
++
+ #define PINGROUP(id, f1, f2, f3, f4, f5, f6, f7, f8, f9, f10) \
+ 	{						\
+ 		.grp = PINCTRL_PINGROUP("gpio" #id, 	\
+@@ -275,6 +281,38 @@ static const unsigned int sdc3_data_pins[] = { 95 };
+ 		.intr_detection_width = -1,		\
+ 	}
+ 
++/* The pads of GPIO 88 and 89: HSIC has 1.2 V signals and needs the LV mode */
++#define HSIC_PINGROUP(pg_name, ctl)			\
++	{						\
++		.grp = PINCTRL_PINGROUP(#pg_name,	\
++			pg_name##_pins,		\
++			ARRAY_SIZE(pg_name##_pins)),	\
++		.funcs = (int[]){			\
++			APQ_MUX_gpio,			\
++			APQ_MUX_hsic_lv,		\
++		},					\
++		.nfuncs = 2,				\
++		.ctl_reg = ctl,				\
++		.io_reg = 0,				\
++		.intr_cfg_reg = 0,			\
++		.intr_status_reg = 0,			\
++		.intr_target_reg = 0,			\
++		.mux_bit = 27,				\
++		.pull_bit = -1,				\
++		.drv_bit = -1,				\
++		.oe_bit = -1,				\
++		.in_bit = -1,				\
++		.out_bit = -1,				\
++		.intr_enable_bit = -1,			\
++		.intr_status_bit = -1,			\
++		.intr_target_bit = -1,			\
++		.intr_target_kpss_val = -1,		\
++		.intr_raw_status_bit = -1,		\
++		.intr_polarity_bit = -1,		\
++		.intr_detection_bit = -1,		\
++		.intr_detection_width = -1,		\
++	}
++
+ enum apq8064_functions {
+ 	APQ_MUX_cam_mclk,
+ 	APQ_MUX_codec_mic_i2s,
+@@ -305,6 +343,7 @@ enum apq8064_functions {
+ 	APQ_MUX_gsbi7_spi_cs3,
+ 	APQ_MUX_gsbi_cam_i2c,
+ 	APQ_MUX_hdmi,
++	APQ_MUX_hsic_lv,
+ 	APQ_MUX_mi2s,
+ 	APQ_MUX_riva_bt,
+ 	APQ_MUX_riva_fm,
+@@ -422,6 +461,9 @@ static const char * const gsbi_cam_i2c_groups[] = {
+ static const char * const hdmi_groups[] = {
+ 	"gpio69", "gpio70", "gpio71", "gpio72"
+ };
++static const char * const hsic_lv_groups[] = {
++	"hsic_strobe", "hsic_data"
++};
+ static const char * const mi2s_groups[] = {
+ 	"gpio27", "gpio28", "gpio29", "gpio30", "gpio31", "gpio32", "gpio33"
+ };
+@@ -486,6 +528,7 @@ static const struct pinfunction apq8064_functions[] = {
+ 	APQ_PIN_FUNCTION(gsbi7_spi_cs3),
+ 	APQ_PIN_FUNCTION(gsbi_cam_i2c),
+ 	APQ_PIN_FUNCTION(hdmi),
++	APQ_PIN_FUNCTION(hsic_lv),
+ 	APQ_PIN_FUNCTION(mi2s),
+ 	APQ_PIN_FUNCTION(riva_bt),
+ 	APQ_PIN_FUNCTION(riva_fm),
+@@ -599,6 +642,9 @@ static const struct msm_pingroup apq8064_groups[] = {
+ 	SDC_PINGROUP(sdc3_clk, 0x20a4, 14, 6),
+ 	SDC_PINGROUP(sdc3_cmd, 0x20a4, 11, 3),
+ 	SDC_PINGROUP(sdc3_data, 0x20a4, 9, 0),
++
++	HSIC_PINGROUP(hsic_strobe, 0x20c0),
++	HSIC_PINGROUP(hsic_data, 0x20c4),
+ };
+ 
+ #define NUM_GPIO_PINGROUPS 90
+-- 
+2.56.1
+
