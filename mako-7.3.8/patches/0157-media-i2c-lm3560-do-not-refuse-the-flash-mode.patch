@@ -1,0 +1,30 @@
+From 39ad305d836d54ddf9421929e8fbd017311f0752 Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Fri, 25 Dec 2026 10:44:00 +0100
+Subject: [PATCH] media: i2c: lm3560: do not refuse the flash mode
+
+Setting the LED mode to flash is remembered, for the strobe that has to
+come next, but it returns -EINVAL. Programs that look at the result never
+get to the strobe.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/media/i2c/lm3560.c | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/drivers/media/i2c/lm3560.c b/drivers/media/i2c/lm3560.c
+index f4e10e3b0..85a654b35 100644
+--- a/drivers/media/i2c/lm3560.c
++++ b/drivers/media/i2c/lm3560.c
+@@ -271,6 +271,8 @@ static int lm3560_set_ctrl(struct v4l2_ctrl *ctrl, enum lm3560_led_id led_no)
+ 	switch (ctrl->id) {
+ 	case V4L2_CID_FLASH_LED_MODE:
+ 		flash->led_mode = ctrl->val;
++		/* The flash starts with the strobe, not here. */
++		rval = 0;
+ 		if (flash->led_mode != V4L2_FLASH_LED_MODE_FLASH)
+ 			rval = lm3560_mode_ctrl(flash);
+ 		break;
+-- 
+2.56.1
+
