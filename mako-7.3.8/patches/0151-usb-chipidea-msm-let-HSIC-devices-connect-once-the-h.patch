@@ -1,0 +1,152 @@
+From fc7fe90ceff212b0c1e5f00a4712ecb72e6eb7f6 Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Fri, 25 Dec 2026 04:21:34 +0100
+Subject: [PATCH] usb: chipidea: msm: let HSIC devices connect once the host
+ runs
+
+An HSIC device that is on connects as soon as the bus looks idle, with a
+short pulse on the strobe line, and it does that only once. The PHY driver
+makes the bus idle in power_on, while the controller is still being reset
+and started, so whether the pulse is seen depends on how soon the device
+answers. The MDM9215 modem of the Nexus 4 is often missed when it has been
+off for half a minute or more, and nearly never when it was on just before.
+
+Leave the lines low in power_on, and hand them to the PHY when the host
+controller runs. The chipidea core already tells its glue drivers when that
+is, with CI_HDRC_IMX_HSIC_ACTIVE_EVENT for the i.MX ones, which have the
+same need. The flag that asks for it also keeps the wakeup bits for a
+connection off while the bus sleeps, which is what HSIC wants here too.
+
+Tried by hand on the Nexus 4, with the lines raised from user space while
+the controller was running: a modem that had been off for 30 s was found
+three times out of three. With the order of before, in between, it was
+missed twice out of twice.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/phy/qualcomm/phy-qcom-usb-hsic.c | 46 ++++++++++++++----------
+ drivers/usb/chipidea/ci_hdrc_msm.c       | 13 ++++++-
+ 2 files changed, 39 insertions(+), 20 deletions(-)
+
+diff --git a/drivers/phy/qualcomm/phy-qcom-usb-hsic.c b/drivers/phy/qualcomm/phy-qcom-usb-hsic.c
+index b0f6db72b..7a2692e02 100644
+--- a/drivers/phy/qualcomm/phy-qcom-usb-hsic.c
++++ b/drivers/phy/qualcomm/phy-qcom-usb-hsic.c
+@@ -27,7 +27,7 @@ static int qcom_usb_hsic_phy_power_on(struct phy *phy)
+ {
+ 	struct qcom_usb_hsic_phy *uphy = phy_get_drvdata(phy);
+ 	struct ulpi *ulpi = uphy->ulpi;
+-	struct pinctrl_state *pins_init, *pins_default;
++	struct pinctrl_state *pins_init;
+ 	int ret;
+ 
+ 	ret = clk_prepare_enable(uphy->phy_clk);
+@@ -46,14 +46,13 @@ static int qcom_usb_hsic_phy_power_on(struct phy *phy)
+ 	 * A device connects as soon as it sees an idle bus, and only once. If
+ 	 * it was on before us it may have done so already, when the driver core
+ 	 * left the "init" state behind at the end of our probe. Hold the lines
+-	 * low, as if nobody was here, and it connects again later.
++	 * low, as if nobody was here, until the controller listens.
+ 	 */
+ 	pins_init = pinctrl_lookup_state(uphy->pctl, PINCTRL_STATE_INIT);
+ 	if (!IS_ERR(pins_init)) {
+ 		ret = pinctrl_select_state(uphy->pctl, pins_init);
+ 		if (ret)
+ 			goto err_ulpi;
+-		usleep_range(1000, 2000);
+ 	}
+ 
+ 	/* Set periodic calibration interval to ~2.048sec in HSIC_IO_CAL_REG */
+@@ -66,22 +65,6 @@ static int qcom_usb_hsic_phy_power_on(struct phy *phy)
+ 	if (ret)
+ 		goto err_ulpi;
+ 
+-	/* Configure pins for HSIC functionality */
+-	pins_default = pinctrl_lookup_state(uphy->pctl, PINCTRL_STATE_DEFAULT);
+-	if (IS_ERR(pins_default)) {
+-		ret = PTR_ERR(pins_default);
+-		goto err_ulpi;
+-	}
+-
+-	ret = pinctrl_select_state(uphy->pctl, pins_default);
+-	if (ret)
+-		goto err_ulpi;
+-
+-	 /* Enable HSIC mode in HSIC_CFG register */
+-	ret = ulpi_write(ulpi, ULPI_SET(ULPI_HSIC_CFG), 0x01);
+-	if (ret)
+-		goto err_ulpi;
+-
+ 	/* Disable auto-resume */
+ 	ret = ulpi_write(ulpi, ULPI_CLR(ULPI_IFC_CTRL),
+ 			 ULPI_IFC_CTRL_AUTORESUME);
+@@ -98,6 +81,30 @@ static int qcom_usb_hsic_phy_power_on(struct phy *phy)
+ 	return ret;
+ }
+ 
++/*
++ * Called when the controller runs and its port has power. A device that is on
++ * already answers the idle bus within less than a millisecond, and nothing
++ * remembers that for a controller that is still starting.
++ */
++static int qcom_usb_hsic_phy_calibrate(struct phy *phy)
++{
++	struct qcom_usb_hsic_phy *uphy = phy_get_drvdata(phy);
++	struct pinctrl_state *pins_default;
++	int ret;
++
++	/* Configure pins for HSIC functionality */
++	pins_default = pinctrl_lookup_state(uphy->pctl, PINCTRL_STATE_DEFAULT);
++	if (IS_ERR(pins_default))
++		return PTR_ERR(pins_default);
++
++	ret = pinctrl_select_state(uphy->pctl, pins_default);
++	if (ret)
++		return ret;
++
++	/* Enable HSIC mode in HSIC_CFG register */
++	return ulpi_write(uphy->ulpi, ULPI_SET(ULPI_HSIC_CFG), 0x01);
++}
++
+ static int qcom_usb_hsic_phy_power_off(struct phy *phy)
+ {
+ 	struct qcom_usb_hsic_phy *uphy = phy_get_drvdata(phy);
+@@ -112,6 +119,7 @@ static int qcom_usb_hsic_phy_power_off(struct phy *phy)
+ static const struct phy_ops qcom_usb_hsic_phy_ops = {
+ 	.power_on = qcom_usb_hsic_phy_power_on,
+ 	.power_off = qcom_usb_hsic_phy_power_off,
++	.calibrate = qcom_usb_hsic_phy_calibrate,
+ 	.owner = THIS_MODULE,
+ };
+ 
+diff --git a/drivers/usb/chipidea/ci_hdrc_msm.c b/drivers/usb/chipidea/ci_hdrc_msm.c
+index edfb27a37..9938038ce 100644
+--- a/drivers/usb/chipidea/ci_hdrc_msm.c
++++ b/drivers/usb/chipidea/ci_hdrc_msm.c
+@@ -224,6 +224,16 @@ static int ci_hdrc_msm_notify_event(struct ci_hdrc *ci, unsigned event)
+ 
+ 		}
+ 		break;
++	case CI_HDRC_IMX_HSIC_ACTIVE_EVENT:
++		dev_dbg(dev, "CI_HDRC_IMX_HSIC_ACTIVE_EVENT received\n");
++		/* The host runs: let a device on the HSIC lines see it */
++		ret = phy_calibrate(ci->phy);
++		if (ret) {
++			dev_err(dev, "failed to enable the HSIC lines: %d\n",
++				ret);
++			return ret;
++		}
++		break;
+ 	case CI_HDRC_CONTROLLER_STOPPED_EVENT:
+ 		dev_dbg(dev, "CI_HDRC_CONTROLLER_STOPPED_EVENT received\n");
+ 		phy_power_off(ci->phy);
+@@ -380,7 +390,8 @@ static int ci_hdrc_msm_probe(struct platform_device *pdev)
+ 		phy_node = of_get_next_available_child(ulpi_node, NULL);
+ 		ci->hsic = of_device_is_compatible(phy_node, "qcom,usb-hsic-phy");
+ 		if (ci->hsic)
+-			ci->pdata.flags |= CI_HDRC_NO_EMPTY_SUSPEND;
++			ci->pdata.flags |= CI_HDRC_NO_EMPTY_SUSPEND |
++					   CI_HDRC_IMX_IS_HSIC;
+ 		of_node_put(phy_node);
+ 	}
+ 	of_node_put(ulpi_node);
