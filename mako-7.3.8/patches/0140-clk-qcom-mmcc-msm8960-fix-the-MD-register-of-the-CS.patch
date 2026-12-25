@@ -1,0 +1,33 @@
+From 706b600fdb82291474a84fcc83199bbd7b2a027f Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Fri, 25 Dec 2026 02:42:16 +0100
+Subject: [PATCH] clk: qcom: mmcc-msm8960: fix the MD register of the CSI2
+ clock source
+
+The MD register of the third CSI clock is at 0x230, between its CC register at
+0x22c and its NS register at 0x234 (compare with clock-8960.c of the vendor
+kernel). Here it had the address of the CC one, so programming the rate wrote
+the M and D values over the enable bits: csi2_clk got stuck at "off" and the
+third CSID received nothing.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/clk/qcom/mmcc-msm8960.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/drivers/clk/qcom/mmcc-msm8960.c b/drivers/clk/qcom/mmcc-msm8960.c
+index 8b6e5cf98..0735a52e0 100644
+--- a/drivers/clk/qcom/mmcc-msm8960.c
++++ b/drivers/clk/qcom/mmcc-msm8960.c
+@@ -489,7 +489,7 @@ static struct clk_branch csi1_phy_clk = {
+ 
+ static struct clk_rcg csi2_src = {
+ 	.ns_reg = 0x0234,
+-	.md_reg = 0x022c,
++	.md_reg = 0x0230,
+ 	.mn = {
+ 		.mnctr_en_bit = 5,
+ 		.mnctr_reset_bit = 7,
+-- 
+2.56.1
+
