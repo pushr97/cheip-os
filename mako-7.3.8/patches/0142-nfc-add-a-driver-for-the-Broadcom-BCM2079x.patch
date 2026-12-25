@@ -1,0 +1,466 @@
+From ed57517a32a80a101f2b9df3d5a84eb3893a58fc Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Fri, 25 Dec 2026 02:55:44 +0100
+Subject: [PATCH 142/142] nfc: add a driver for the Broadcom BCM2079x
+
+These controllers speak NCI over I2C with one more byte in front of each
+packet. After power on they have a 10 bit address, 0x1fa, and need a
+message to its 7 bit alias to get a normal one: the first message after
+that is often not acknowledged, so writes are tried again for a while.
+
+The BCM20791B3 in the LG Nexus 4 keeps the patch it got from Android in
+its own memory, so nothing has to be downloaded. The way the antenna is
+driven depends on the board and comes from the device tree.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/nfc/Kconfig    |  11 ++
+ drivers/nfc/Makefile   |   1 +
+ drivers/nfc/bcm2079x.c | 401 +++++++++++++++++++++++++++++++++++++++++
+ 3 files changed, 413 insertions(+)
+ create mode 100644 drivers/nfc/bcm2079x.c
+
+diff --git a/drivers/nfc/Kconfig b/drivers/nfc/Kconfig
+index 288c6f1c6..0686a170a 100644
+--- a/drivers/nfc/Kconfig
++++ b/drivers/nfc/Kconfig
+@@ -18,6 +18,17 @@ config NFC_TRF7970A
+ 	  say M  to compile it as a module. The module will be called
+ 	  trf7970a.ko.
+ 
++config NFC_BCM2079X
++	tristate "Broadcom BCM2079x NFC driver"
++	depends on NFC_NCI && I2C
++	depends on GPIOLIB || COMPILE_TEST
++	help
++	  This enables the driver for the Broadcom BCM20791 NFC controller
++	  connected to an I2C bus, as in the LG Nexus 4.
++
++	  Say Y here to compile support for it into the kernel or say M to
++	  compile it as a module. The module will be called bcm2079x.
++
+ config NFC_MEI_PHY
+ 	tristate "MEI bus NFC device support"
+ 	depends on INTEL_MEI && NFC_HCI
+diff --git a/drivers/nfc/Makefile b/drivers/nfc/Makefile
+index 7b1bfde1d..8c3fc63f7 100644
+--- a/drivers/nfc/Makefile
++++ b/drivers/nfc/Makefile
+@@ -3,6 +3,7 @@
+ # Makefile for nfc devices
+ #
+ 
++obj-$(CONFIG_NFC_BCM2079X)	+= bcm2079x.o
+ obj-$(CONFIG_NFC_FDP)		+= fdp/
+ obj-$(CONFIG_NFC_PN544)		+= pn544/
+ obj-$(CONFIG_NFC_MICROREAD)	+= microread/
+diff --git a/drivers/nfc/bcm2079x.c b/drivers/nfc/bcm2079x.c
+new file mode 100644
+index 000000000..d5f2360d1
+--- /dev/null
++++ b/drivers/nfc/bcm2079x.c
+@@ -0,0 +1,401 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Broadcom BCM2079x NFC controllers on an I2C bus
++ *
++ * They speak NCI, with a byte in front of every packet that tells it from the
++ * older HCI. After power on they answer at the 10 bit address 0x1fa only. A
++ * message to the 7 bit address whose bits are the same as the beginning of that
++ * one (0x79) gives them a normal address.
++ *
++ * Copyright (C) 2026 Project Nexus
++ *
++ * The sequence and the timings come from the vendor driver, bcm2079x-i2c.c, and
++ * from Android's libnfc-nci.
++ */
++
++#include <linux/delay.h>
++#include <linux/gpio/consumer.h>
++#include <linux/i2c.h>
++#include <linux/interrupt.h>
++#include <linux/module.h>
++#include <linux/nfc.h>
++#include <linux/property.h>
++#include <linux/unaligned.h>
++#include <net/nfc/nci.h>
++#include <net/nfc/nci_core.h>
++
++/* The first seven bits of the 10 bit address, and its other bits */
++#define BCM2079X_ALIAS_ADDR		0x79
++#define BCM2079X_ALIAS_ADDR_LOW		0xfa
++#define BCM2079X_SET_ADDR		0xf2
++
++#define BCM2079X_PACKET_NCI		0x10
++#define BCM2079X_PACKET_TYPE_SIZE	1
++
++/* While it starts, and when it has been asleep, it does not acknowledge */
++#define BCM2079X_POWER_ON_MS		300
++#define BCM2079X_POWER_OFF_MS		10
++#define BCM2079X_TRIES			25
++#define BCM2079X_RETRY_MS		20
++
++#define BCM2079X_PROP_GET_BUILD_INFO	0x04
++#define BCM2079X_PROP_GET_PATCH_VERSION	0x2d
++
++#define BCM2079X_PARAM_PREINIT_DSP	0xc8
++#define BCM2079X_PREINIT_DSP_MAX	64
++
++/* In the answer to GET_BUILD_INFO, after the NCI header */
++#define BCM2079X_BUILD_HW_ID		24
++#define BCM2079X_BUILD_MIN_SIZE		(BCM2079X_BUILD_HW_ID + sizeof(__le32))
++
++/* In the answer to GET_PATCH_VERSION, after the NCI header */
++#define BCM2079X_PATCH_PROJECT		0
++#define BCM2079X_PATCH_MAJOR		20
++#define BCM2079X_PATCH_MINOR		22
++#define BCM2079X_PATCH_FULL_POWER_SIZE	30
++#define BCM2079X_PATCH_MIN_SIZE		32
++
++#define BCM2079X_PROTOCOLS	(NFC_PROTO_JEWEL_MASK | \
++				 NFC_PROTO_MIFARE_MASK | \
++				 NFC_PROTO_FELICA_MASK | \
++				 NFC_PROTO_ISO14443_MASK | \
++				 NFC_PROTO_ISO14443_B_MASK | \
++				 NFC_PROTO_NFC_DEP_MASK)
++
++struct bcm2079x {
++	struct i2c_client *client;
++	struct nci_dev *ndev;
++	struct gpio_desc *enable;
++	struct gpio_desc *wake;
++	/* How this board's antenna is driven */
++	u8 dsp[3 + BCM2079X_PREINIT_DSP_MAX];
++	int dsp_len;
++	bool told;
++};
++
++static int bcm2079x_write(struct bcm2079x *bcm, u16 addr, const u8 *data,
++			  size_t len, int tries)
++{
++	struct i2c_msg msg = {
++		.addr = addr,
++		.len = len,
++		.buf = (u8 *)data,
++	};
++	int ret;
++
++	while (true) {
++		ret = i2c_transfer(bcm->client->adapter, &msg, 1);
++		if (ret == 1)
++			return 0;
++		if (ret >= 0)
++			ret = -EIO;
++		if (ret != -ENXIO || !--tries)
++			return ret;
++		msleep(BCM2079X_RETRY_MS);
++	}
++}
++
++static int bcm2079x_set_addr(struct bcm2079x *bcm)
++{
++	u8 data[] = {
++		BCM2079X_ALIAS_ADDR_LOW, BCM2079X_SET_ADDR,
++		0, 0, 0, bcm->client->addr, 0, 0, 0,
++		(u8)(BCM2079X_SET_ADDR + bcm->client->addr),
++	};
++
++	return bcm2079x_write(bcm, BCM2079X_ALIAS_ADDR, data, sizeof(data),
++			      BCM2079X_TRIES);
++}
++
++static irqreturn_t bcm2079x_irq(int irq, void *data)
++{
++	struct bcm2079x *bcm = data;
++	struct device *dev = &bcm->client->dev;
++	u8 header[BCM2079X_PACKET_TYPE_SIZE + NCI_CTRL_HDR_SIZE];
++	struct sk_buff *skb;
++	u8 len;
++	int ret;
++
++	ret = i2c_master_recv(bcm->client, header, sizeof(header));
++	if (ret != sizeof(header)) {
++		/* Nothing to read yet although the line is up */
++		if (ret != -ENXIO)
++			dev_err_ratelimited(dev, "cannot read a header: %d\n",
++					    ret);
++		usleep_range(1000, 2000);
++		return IRQ_HANDLED;
++	}
++
++	if (header[0] != BCM2079X_PACKET_NCI) {
++		dev_err_ratelimited(dev, "unknown packet type %#x\n",
++				    header[0]);
++		return IRQ_HANDLED;
++	}
++
++	len = header[sizeof(header) - 1];
++	skb = nci_skb_alloc(bcm->ndev, NCI_CTRL_HDR_SIZE + len, GFP_KERNEL);
++	if (!skb)
++		return IRQ_HANDLED;
++
++	skb_put_data(skb, header + BCM2079X_PACKET_TYPE_SIZE,
++		     NCI_CTRL_HDR_SIZE);
++	if (len) {
++		ret = i2c_master_recv(bcm->client, skb_put(skb, len), len);
++		if (ret != len) {
++			dev_err_ratelimited(dev, "cannot read a packet: %d\n",
++					    ret);
++			kfree_skb(skb);
++			return IRQ_HANDLED;
++		}
++	}
++
++	nci_recv_frame(bcm->ndev, skb);
++
++	return IRQ_HANDLED;
++}
++
++static int bcm2079x_open(struct nci_dev *ndev)
++{
++	struct bcm2079x *bcm = nci_get_drvdata(ndev);
++	int ret;
++
++	gpiod_set_value_cansleep(bcm->wake, 1);
++	gpiod_set_value_cansleep(bcm->enable, 1);
++	msleep(BCM2079X_POWER_ON_MS);
++
++	ret = bcm2079x_set_addr(bcm);
++	if (ret) {
++		dev_err(&bcm->client->dev, "does not take its address: %d\n",
++			ret);
++		gpiod_set_value_cansleep(bcm->enable, 0);
++		return ret;
++	}
++
++	enable_irq(bcm->client->irq);
++
++	return 0;
++}
++
++static int bcm2079x_close(struct nci_dev *ndev)
++{
++	struct bcm2079x *bcm = nci_get_drvdata(ndev);
++
++	disable_irq(bcm->client->irq);
++	gpiod_set_value_cansleep(bcm->enable, 0);
++	msleep(BCM2079X_POWER_OFF_MS);
++
++	return 0;
++}
++
++static int bcm2079x_send(struct nci_dev *ndev, struct sk_buff *skb)
++{
++	struct bcm2079x *bcm = nci_get_drvdata(ndev);
++	int ret;
++
++	*(u8 *)skb_push(skb, BCM2079X_PACKET_TYPE_SIZE) = BCM2079X_PACKET_NCI;
++
++	ret = bcm2079x_write(bcm, bcm->client->addr, skb->data, skb->len,
++			     BCM2079X_TRIES);
++	if (ret) {
++		dev_err(&bcm->client->dev, "cannot write a packet: %d\n", ret);
++		kfree_skb(skb);
++		return ret;
++	}
++
++	consume_skb(skb);
++
++	return 0;
++}
++
++/* Which chip it is, and the patch it has in its own memory: only for the log */
++static int bcm2079x_build_info(struct nci_dev *ndev, struct sk_buff *skb)
++{
++	struct bcm2079x *bcm = nci_get_drvdata(ndev);
++
++	if (skb->len >= BCM2079X_BUILD_MIN_SIZE)
++		dev_info(&bcm->client->dev, "chip %08x\n",
++			 get_unaligned_le32(skb->data + BCM2079X_BUILD_HW_ID));
++
++	nci_req_complete(ndev, NCI_STATUS_OK);
++
++	return 0;
++}
++
++static int bcm2079x_patch_version(struct nci_dev *ndev, struct sk_buff *skb)
++{
++	struct bcm2079x *bcm = nci_get_drvdata(ndev);
++
++	if (skb->len >= BCM2079X_PATCH_MIN_SIZE)
++		dev_info(&bcm->client->dev,
++			 "project %#x, patch %u.%u of %u bytes, NCI %#x\n",
++			 get_unaligned_le16(skb->data + BCM2079X_PATCH_PROJECT),
++			 get_unaligned_le16(skb->data + BCM2079X_PATCH_MAJOR),
++			 get_unaligned_le16(skb->data + BCM2079X_PATCH_MINOR),
++			 get_unaligned_le16(skb->data +
++					    BCM2079X_PATCH_FULL_POWER_SIZE),
++			 ndev->nci_ver);
++
++	nci_req_complete(ndev, NCI_STATUS_OK);
++
++	return 0;
++}
++
++static int bcm2079x_post_setup(struct nci_dev *ndev)
++{
++	struct bcm2079x *bcm = nci_get_drvdata(ndev);
++	int ret;
++
++	if (!bcm->told) {
++		ret = nci_prop_cmd(ndev, BCM2079X_PROP_GET_BUILD_INFO, 0, NULL);
++		if (ret)
++			return ret;
++
++		ret = nci_prop_cmd(ndev, BCM2079X_PROP_GET_PATCH_VERSION, 0,
++				   NULL);
++		if (ret)
++			return ret;
++
++		bcm->told = true;
++	}
++
++	if (!bcm->dsp_len)
++		return 0;
++
++	return nci_core_cmd(ndev, NCI_OP_CORE_SET_CONFIG_CMD, bcm->dsp_len,
++			    bcm->dsp);
++}
++
++static const struct nci_driver_ops bcm2079x_prop_ops[] = {
++	{
++		.opcode = nci_opcode_pack(NCI_GID_PROPRIETARY,
++					  BCM2079X_PROP_GET_BUILD_INFO),
++		.rsp = bcm2079x_build_info,
++	}, {
++		.opcode = nci_opcode_pack(NCI_GID_PROPRIETARY,
++					  BCM2079X_PROP_GET_PATCH_VERSION),
++		.rsp = bcm2079x_patch_version,
++	},
++};
++
++static const struct nci_ops bcm2079x_ops = {
++	.open = bcm2079x_open,
++	.close = bcm2079x_close,
++	.send = bcm2079x_send,
++	.post_setup = bcm2079x_post_setup,
++	.prop_ops = bcm2079x_prop_ops,
++	.n_prop_ops = ARRAY_SIZE(bcm2079x_prop_ops),
++};
++
++static int bcm2079x_read_dsp_config(struct bcm2079x *bcm)
++{
++	struct device *dev = &bcm->client->dev;
++	int len, ret;
++
++	len = device_property_count_u8(dev, "brcm,dsp-config");
++	if (len <= 0)
++		return 0;
++	if (len > BCM2079X_PREINIT_DSP_MAX)
++		return dev_err_probe(dev, -EINVAL, "brcm,dsp-config too long\n");
++
++	/* One parameter: its number, its size, its value */
++	bcm->dsp[0] = 1;
++	bcm->dsp[1] = BCM2079X_PARAM_PREINIT_DSP;
++	bcm->dsp[2] = len;
++	ret = device_property_read_u8_array(dev, "brcm,dsp-config",
++					    bcm->dsp + 3, len);
++	if (ret)
++		return ret;
++	bcm->dsp_len = len + 3;
++
++	return 0;
++}
++
++static int bcm2079x_probe(struct i2c_client *client)
++{
++	struct device *dev = &client->dev;
++	struct bcm2079x *bcm;
++	int ret;
++
++	if (!i2c_check_functionality(client->adapter, I2C_FUNC_I2C))
++		return dev_err_probe(dev, -ENODEV, "needs plain I2C\n");
++
++	bcm = devm_kzalloc(dev, sizeof(*bcm), GFP_KERNEL);
++	if (!bcm)
++		return -ENOMEM;
++	bcm->client = client;
++	i2c_set_clientdata(client, bcm);
++
++	bcm->enable = devm_gpiod_get(dev, "enable", GPIOD_OUT_LOW);
++	if (IS_ERR(bcm->enable))
++		return dev_err_probe(dev, PTR_ERR(bcm->enable), "no enable GPIO\n");
++
++	bcm->wake = devm_gpiod_get_optional(dev, "wake", GPIOD_OUT_HIGH);
++	if (IS_ERR(bcm->wake))
++		return dev_err_probe(dev, PTR_ERR(bcm->wake), "no wake GPIO\n");
++
++	ret = bcm2079x_read_dsp_config(bcm);
++	if (ret)
++		return ret;
++
++	bcm->ndev = nci_allocate_device(&bcm2079x_ops, BCM2079X_PROTOCOLS,
++					BCM2079X_PACKET_TYPE_SIZE, 0);
++	if (!bcm->ndev)
++		return -ENOMEM;
++	nci_set_drvdata(bcm->ndev, bcm);
++	nci_set_parent_dev(bcm->ndev, dev);
++
++	/* The line is up as long as there is something to read */
++	ret = devm_request_threaded_irq(dev, client->irq, NULL, bcm2079x_irq,
++					IRQF_ONESHOT | IRQF_NO_AUTOEN,
++					dev_name(dev), bcm);
++	if (ret) {
++		dev_err_probe(dev, ret, "no interrupt\n");
++		goto err_free;
++	}
++
++	ret = nci_register_device(bcm->ndev);
++	if (ret) {
++		dev_err_probe(dev, ret, "cannot register\n");
++		goto err_free;
++	}
++
++	return 0;
++
++err_free:
++	nci_free_device(bcm->ndev);
++	return ret;
++}
++
++static void bcm2079x_remove(struct i2c_client *client)
++{
++	struct bcm2079x *bcm = i2c_get_clientdata(client);
++
++	nci_unregister_device(bcm->ndev);
++	nci_free_device(bcm->ndev);
++}
++
++static const struct of_device_id bcm2079x_of_match[] = {
++	{ .compatible = "brcm,bcm20791" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, bcm2079x_of_match);
++
++static const struct i2c_device_id bcm2079x_id[] = {
++	{ .name = "bcm20791" },
++	{ }
++};
++MODULE_DEVICE_TABLE(i2c, bcm2079x_id);
++
++static struct i2c_driver bcm2079x_driver = {
++	.driver = {
++		.name = "bcm2079x",
++		.of_match_table = bcm2079x_of_match,
++	},
++	.probe = bcm2079x_probe,
++	.remove = bcm2079x_remove,
++	.id_table = bcm2079x_id,
++};
++module_i2c_driver(bcm2079x_driver);
++
++MODULE_DESCRIPTION("Broadcom BCM2079x NFC driver");
++MODULE_LICENSE("GPL");
+-- 
+2.56.1
+
