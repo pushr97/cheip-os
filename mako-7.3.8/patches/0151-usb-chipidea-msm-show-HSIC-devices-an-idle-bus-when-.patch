@@ -1,40 +1,38 @@
-From 1b8d04c55986960fee4e6d09cebe272bce1285d0 Mon Sep 17 00:00:00 2001
+From 368a631df1aaf449cdc846c41d9c7c72d029f944 Mon Sep 17 00:00:00 2001
 From: Project Nexus <nexus@localhost>
 Date: Fri, 25 Dec 2026 05:03:15 +0100
 Subject: [PATCH] usb: chipidea: msm: show HSIC devices an idle bus when the
- port gets power
+ host has settled
 
 An HSIC device that is on connects when it sees the bus getting idle, with
 a short pulse on the strobe line, and it does that only once. The PHY
 driver makes the bus idle in power_on, while the controller is still being
-reset and started, so whether the pulse is seen is a matter of luck. The
-MDM9215 modem of the Nexus 4 is often missed when it has been off for half
-a minute or more.
+reset and started, and the MDM9215 modem of the Nexus 4 is often missed.
 
-Leave the lines low in power_on, and make the bus idle when the port gets
-its power, which is when the host controller runs. The glue drivers did not
-hear of that yet, so add an event for it. This also gives user space, or a
-driver that switches the device on, a way to repeat it: turn the port off
-and on again.
+Making the bus idle as soon as the controller runs, or when its port gets
+power, is not enough: many pulses are still lost then. With a controller
+that has been running for 300 ms or more, a modem that had been off for
+30 s was found ten times out of ten, no matter how long it had been waiting
+for the bus. Doing it again 20 ms after a pulse was lost is worse: the
+modem takes the short time with low lines for a reset and does not answer
+any more.
 
-Even so the first pulse after the start of the controller is lost now and
-then, about one time out of three on an idle phone. When the lines are
-pulled low for a millisecond and the bus gets idle again the device
-answers, so try that up to five times.
-
-Tried by hand on the Nexus 4 with a controller that was already running: a
-modem that had been off for 30 s was found ten times out of ten.
+So leave the lines low in power_on, and make the bus idle some time after
+the port got its power, up to five times if nobody answers. The glue
+drivers did not hear of the port's power yet, so add an event for it. This
+also gives user space, or a driver that switches the device on, a way to
+repeat it: turn the port off and on again.
 
 Co-Authored-By: Claude Code <noreply@anthropic.com>
 ---
- drivers/phy/qualcomm/phy-qcom-usb-hsic.c | 86 +++++++++++++++---------
- drivers/usb/chipidea/ci_hdrc_msm.c       | 31 +++++++++
+ drivers/phy/qualcomm/phy-qcom-usb-hsic.c | 85 +++++++++++++++---------
+ drivers/usb/chipidea/ci_hdrc_msm.c       | 55 +++++++++++++++
  drivers/usb/chipidea/host.c              |  7 +-
  include/linux/usb/chipidea.h             |  1 +
- 4 files changed, 94 insertions(+), 31 deletions(-)
+ 4 files changed, 117 insertions(+), 31 deletions(-)
 
 diff --git a/drivers/phy/qualcomm/phy-qcom-usb-hsic.c b/drivers/phy/qualcomm/phy-qcom-usb-hsic.c
-index b0f6db72b..776f4ad59 100644
+index b0f6db72b..b0cd9dbb4 100644
 --- a/drivers/phy/qualcomm/phy-qcom-usb-hsic.c
 +++ b/drivers/phy/qualcomm/phy-qcom-usb-hsic.c
 @@ -23,11 +23,27 @@ struct qcom_usb_hsic_phy {
@@ -113,15 +111,13 @@ index b0f6db72b..776f4ad59 100644
  	/* Disable auto-resume */
  	ret = ulpi_write(ulpi, ULPI_CLR(ULPI_IFC_CTRL),
  			 ULPI_IFC_CTRL_AUTORESUME);
-@@ -98,6 +89,40 @@ static int qcom_usb_hsic_phy_power_on(struct phy *phy)
+@@ -98,6 +89,39 @@ static int qcom_usb_hsic_phy_power_on(struct phy *phy)
  	return ret;
  }
  
 +/*
 + * Shows an idle bus to a device, as if the host had just come. Called when the
-+ * controller runs and its port gets power: the device answers within a few
-+ * milliseconds, and nothing remembers that for a controller that is still
-+ * starting.
++ * controller listens: the device answers within a few milliseconds.
 + */
 +static int qcom_usb_hsic_phy_calibrate(struct phy *phy)
 +{
@@ -136,7 +132,8 @@ index b0f6db72b..776f4ad59 100644
 +	ret = qcom_usb_hsic_phy_lines_low(uphy);
 +	if (ret)
 +		return ret;
-+	usleep_range(1000, 2000);
++	/* Shorter, and a device that was missed before may take it for a reset */
++	msleep(50);
 +
 +	/* Configure pins for HSIC functionality */
 +	pins_default = pinctrl_lookup_state(uphy->pctl, PINCTRL_STATE_DEFAULT);
@@ -154,7 +151,7 @@ index b0f6db72b..776f4ad59 100644
  static int qcom_usb_hsic_phy_power_off(struct phy *phy)
  {
  	struct qcom_usb_hsic_phy *uphy = phy_get_drvdata(phy);
-@@ -112,6 +137,7 @@ static int qcom_usb_hsic_phy_power_off(struct phy *phy)
+@@ -112,6 +136,7 @@ static int qcom_usb_hsic_phy_power_off(struct phy *phy)
  static const struct phy_ops qcom_usb_hsic_phy_ops = {
  	.power_on = qcom_usb_hsic_phy_power_on,
  	.power_off = qcom_usb_hsic_phy_power_off,
@@ -163,61 +160,110 @@ index b0f6db72b..776f4ad59 100644
  };
  
 diff --git a/drivers/usb/chipidea/ci_hdrc_msm.c b/drivers/usb/chipidea/ci_hdrc_msm.c
-index edfb27a37..9b7f7600a 100644
+index edfb27a37..0c1c24c65 100644
 --- a/drivers/usb/chipidea/ci_hdrc_msm.c
 +++ b/drivers/usb/chipidea/ci_hdrc_msm.c
-@@ -16,6 +16,7 @@
+@@ -14,8 +14,10 @@
+ #include <linux/reset-controller.h>
+ #include <linux/extcon.h>
  #include <linux/of.h>
++#include <linux/workqueue.h>
  
  #include "ci.h"
 +#include "bits.h"
  
  #define HS_PHY_AHB_MODE			0x0098
  
-@@ -177,6 +178,31 @@ static int ci_hdrc_msm_fs_clk_on(struct ci_hdrc_msm *ci,
+@@ -42,6 +44,11 @@
+ /* APQ8064 global clock controller, from 0x00902000 (registers 0x2900-0x3fff) */
+ #define CI_MSM_GCC_BASE			0x00902000
+ 
++/* HSIC: before the device may connect, for its answer, and how many times */
++#define HSIC_SETTLE_MS			300
++#define HSIC_ANSWER_MS			100
++#define HSIC_TRIES			5
++
+ struct ci_hdrc_msm {
+ 	struct platform_device *ci;
+ 	struct clk *core_clk;
+@@ -52,6 +59,9 @@ struct ci_hdrc_msm {
+ 	struct reset_controller_dev rcdev;
+ 	bool secondary_phy;
+ 	bool hsic;
++	struct ci_hdrc *hsic_ci;
++	struct delayed_work hsic_work;
++	int hsic_tries;
+ 	void __iomem *base;
+ };
+ 
+@@ -177,6 +187,39 @@ static int ci_hdrc_msm_fs_clk_on(struct ci_hdrc_msm *ci,
  	return ret;
  }
  
 +/*
 + * A device on HSIC lines connects with one short pulse when the bus gets idle.
-+ * The controller misses some of them, most of all right after its start, so
-+ * give the device a few more chances.
++ * The controller misses many of them in the first moments after its port got
++ * power, so the lines stay low until it had time to settle. Should it miss one
++ * later, give the device a few more chances.
 + */
-+static int ci_hdrc_msm_hsic_connect(struct ci_hdrc *ci)
++static void ci_hdrc_msm_hsic_work(struct work_struct *work)
 +{
-+	int ret, tries;
++	struct ci_hdrc_msm *msm_ci = container_of(to_delayed_work(work),
++						  struct ci_hdrc_msm,
++						  hsic_work);
++	struct ci_hdrc *ci = msm_ci->hsic_ci;
++	int ret;
 +
-+	for (tries = 1; tries <= 5; tries++) {
-+		ret = phy_calibrate(ci->phy);
-+		if (ret)
-+			return ret;
-+
-+		msleep(20);
-+		if (hw_read(ci, OP_PORTSC, PORTSC_CCS)) {
-+			dev_info(ci->dev, "HSIC device seen at try %d\n",
-+				 tries);
-+			break;
-+		}
++	if (hw_read(ci, OP_PORTSC, PORTSC_CCS)) {
++		dev_info(ci->dev, "HSIC device seen at try %d\n",
++			 msm_ci->hsic_tries);
++		return;
 +	}
 +
-+	return 0;
++	if (msm_ci->hsic_tries++ >= HSIC_TRIES)
++		return;
++
++	ret = phy_calibrate(ci->phy);
++	if (ret) {
++		dev_err(ci->dev, "failed to enable the HSIC lines: %d\n", ret);
++		return;
++	}
++
++	schedule_delayed_work(&msm_ci->hsic_work,
++			      msecs_to_jiffies(HSIC_ANSWER_MS));
 +}
 +
  static int ci_hdrc_msm_notify_event(struct ci_hdrc *ci, unsigned event)
  {
  	struct device *dev = ci->dev->parent;
-@@ -224,6 +250,11 @@ static int ci_hdrc_msm_notify_event(struct ci_hdrc *ci, unsigned event)
+@@ -224,8 +267,19 @@ static int ci_hdrc_msm_notify_event(struct ci_hdrc *ci, unsigned event)
  
  		}
  		break;
 +	case CI_HDRC_CONTROLLER_PORT_POWER_EVENT:
 +		dev_dbg(dev, "CI_HDRC_CONTROLLER_PORT_POWER_EVENT received\n");
-+		if (msm_ci->hsic)
-+			return ci_hdrc_msm_hsic_connect(ci);
++		if (msm_ci->hsic) {
++			msm_ci->hsic_ci = ci;
++			msm_ci->hsic_tries = 0;
++			mod_delayed_work(system_wq, &msm_ci->hsic_work,
++					 msecs_to_jiffies(HSIC_SETTLE_MS));
++		}
 +		break;
  	case CI_HDRC_CONTROLLER_STOPPED_EVENT:
  		dev_dbg(dev, "CI_HDRC_CONTROLLER_STOPPED_EVENT received\n");
++		if (msm_ci->hsic)
++			cancel_delayed_work_sync(&msm_ci->hsic_work);
  		phy_power_off(ci->phy);
+ 		phy_exit(ci->phy);
+ 		break;
+@@ -285,6 +339,7 @@ static int ci_hdrc_msm_probe(struct platform_device *pdev)
+ 	if (!ci)
+ 		return -ENOMEM;
+ 	platform_set_drvdata(pdev, ci);
++	INIT_DELAYED_WORK(&ci->hsic_work, ci_hdrc_msm_hsic_work);
+ 
+ 	ci->pdata.name = "ci_hdrc_msm";
+ 	ci->pdata.capoffset = DEF_CAPOFFSET;
 diff --git a/drivers/usb/chipidea/host.c b/drivers/usb/chipidea/host.c
 index d3def815c..54297194e 100644
 --- a/drivers/usb/chipidea/host.c
