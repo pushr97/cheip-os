@@ -1,0 +1,37 @@
+From 927e99514040b89879995495290d17bcf2710daf Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Fri, 25 Dec 2026 03:15:01 +0100
+Subject: [PATCH 143/145] clk: qcom: gcc-msm8960: fix the halt bit of the HSIC
+ transceiver clock
+
+usb_hsic_xcvr_fs_clk looked for its status in bit 2 of 0x2fc8, which is
+the one of usb_hs4_xcvr_clk. The clock runs, but turning it on fails:
+
+  usb_hsic_xcvr_fs_clk status stuck at 'off'
+
+It is bit 26 of 0x2fcc, next to the other HSIC clocks, as in Qualcomm's
+own clock-8960.c.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/clk/qcom/gcc-msm8960.c | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/clk/qcom/gcc-msm8960.c b/drivers/clk/qcom/gcc-msm8960.c
+index 412bb5063..92f2d8d2a 100644
+--- a/drivers/clk/qcom/gcc-msm8960.c
++++ b/drivers/clk/qcom/gcc-msm8960.c
+@@ -2316,8 +2316,8 @@ static struct clk_rcg usb_hsic_xcvr_fs_src = {
+ };
+ 
+ static struct clk_branch usb_hsic_xcvr_fs_clk = {
+-	.halt_reg = 0x2fc8,
+-	.halt_bit = 2,
++	.halt_reg = 0x2fcc,
++	.halt_bit = 26,
+ 	.clkr = {
+ 		.enable_reg = 0x2928,
+ 		.enable_mask = BIT(9),
+-- 
+2.56.1
+

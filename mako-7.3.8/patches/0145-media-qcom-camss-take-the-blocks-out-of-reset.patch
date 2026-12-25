@@ -1,0 +1,58 @@
+From 2513f082c917888e14f606be181423b12b59fe5f Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Fri, 25 Dec 2026 03:15:34 +0100
+Subject: [PATCH 145/145] media: qcom: camss: take the blocks out of reset
+
+On APQ8064 the third CSID and the second and third RDI clocks are in
+reset after power on (bits 0 to 2 of SW_RESET_CORE2), and boot loaders do
+not release them. Their registers answer all the same, only no frame ever
+comes out. Qualcomm's kernels clear all the resets of the multimedia
+clock controller at boot.
+
+Release what the device tree lists in "resets", if anything.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/media/platform/qcom/camss/camss.c | 12 ++++++++++++
+ 1 file changed, 12 insertions(+)
+
+diff --git a/drivers/media/platform/qcom/camss/camss.c b/drivers/media/platform/qcom/camss/camss.c
+index 2f9ffcf76..20a7833b6 100644
+--- a/drivers/media/platform/qcom/camss/camss.c
++++ b/drivers/media/platform/qcom/camss/camss.c
+@@ -18,6 +18,7 @@
+ #include <linux/of_graph.h>
+ #include <linux/pm_runtime.h>
+ #include <linux/pm_domain.h>
++#include <linux/reset.h>
+ #include <linux/slab.h>
+ #include <linux/videodev2.h>
+ 
+@@ -5502,6 +5503,7 @@ static void camss_genpd_cleanup(struct camss *camss)
+ static int camss_probe(struct platform_device *pdev)
+ {
+ 	struct device *dev = &pdev->dev;
++	struct reset_control *resets;
+ 	struct camss *camss;
+ 	int ret;
+ 
+@@ -5509,6 +5511,16 @@ static int camss_probe(struct platform_device *pdev)
+ 	if (!camss)
+ 		return -ENOMEM;
+ 
++	/* APQ8064 starts with some of the blocks in reset */
++	resets = devm_reset_control_array_get_optional_exclusive(dev);
++	if (IS_ERR(resets))
++		return dev_err_probe(dev, PTR_ERR(resets),
++				     "failed to get the resets\n");
++
++	ret = reset_control_deassert(resets);
++	if (ret)
++		return dev_err_probe(dev, ret, "failed to release the resets\n");
++
+ 	camss->res = of_device_get_match_data(dev);
+ 
+ 	atomic_set(&camss->ref_count, 0);
+-- 
+2.56.1
+

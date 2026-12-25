@@ -1,0 +1,142 @@
+From fcd5f8e73bca1688f72e055318511f3f971a86ab Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Fri, 25 Dec 2026 03:15:11 +0100
+Subject: [PATCH 144/145] clk: qcom: gcc-msm8960: feed the HSIC clock from its
+ 480 MHz source
+
+usb_hsic_hsic_clk hung directly from PLL14, but between the two there is
+one more gate, in 0x2b40. And on APQ8064 boot loaders do not set PLL14
+up, since nothing but the HSIC port uses it: its L, M and N are still 0.
+
+Add the gate, and program the PLL to 480 MHz if it is not running, with
+the numbers of Qualcomm's clock-8960.c. They put something in the upper
+bits of the L register as well, so pll_config's l grows to 32 bits.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/clk/qcom/clk-pll.h     |  2 +-
+ drivers/clk/qcom/gcc-msm8960.c | 53 ++++++++++++++++++++++++++++++++--
+ 2 files changed, 52 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/clk/qcom/clk-pll.h b/drivers/clk/qcom/clk-pll.h
+index 532f5a9d2..b0e834b07 100644
+--- a/drivers/clk/qcom/clk-pll.h
++++ b/drivers/clk/qcom/clk-pll.h
+@@ -59,7 +59,7 @@ extern const struct clk_ops clk_pll_sr2_ops;
+ #define to_clk_pll(_hw) container_of(to_clk_regmap(_hw), struct clk_pll, clkr)
+ 
+ struct pll_config {
+-	u16 l;
++	u32 l;
+ 	u32 m;
+ 	u32 n;
+ 	u32 vco_val;
+diff --git a/drivers/clk/qcom/gcc-msm8960.c b/drivers/clk/qcom/gcc-msm8960.c
+index 92f2d8d2a..c2d8a72de 100644
+--- a/drivers/clk/qcom/gcc-msm8960.c
++++ b/drivers/clk/qcom/gcc-msm8960.c
+@@ -273,6 +273,21 @@ static struct clk_pll pll14 = {
+ 	},
+ };
+ 
++/* 27 MHz * (17 + 7 / 9) = 480 MHz. The upper bits of L are not part of it. */
++static const struct pll_config pll14_config = {
++	.l = 17 | 0x620 << 7,
++	.m = 7,
++	.n = 9,
++	.vco_val = 0x0,
++	.vco_mask = GENMASK(17, 16),
++	.pre_div_val = 0x0,
++	.pre_div_mask = BIT(19),
++	.post_div_val = 0x0,
++	.post_div_mask = GENMASK(21, 20),
++	.mn_ena_mask = BIT(22),
++	.main_output_mask = BIT(23),
++};
++
+ static struct clk_regmap pll14_vote = {
+ 	.enable_reg = 0x34c0,
+ 	.enable_mask = BIT(14),
+@@ -2351,6 +2366,22 @@ static struct clk_branch usb_hsic_system_clk = {
+ 	},
+ };
+ 
++static struct clk_branch usb_hsic_hsic_src = {
++	.halt_check = BRANCH_HALT_SKIP,
++	.clkr = {
++		.enable_reg = 0x2b40,
++		.enable_mask = BIT(0),
++		.hw.init = &(struct clk_init_data){
++			.parent_hws = (const struct clk_hw*[]){
++				&pll14_vote.hw
++			},
++			.num_parents = 1,
++			.name = "usb_hsic_hsic_src",
++			.ops = &clk_branch_ops,
++		},
++	},
++};
++
+ static struct clk_branch usb_hsic_hsic_clk = {
+ 	.halt_reg = 0x2fcc,
+ 	.halt_bit = 19,
+@@ -2359,7 +2390,7 @@ static struct clk_branch usb_hsic_hsic_clk = {
+ 		.enable_mask = BIT(0),
+ 		.hw.init = &(struct clk_init_data){
+ 			.parent_hws = (const struct clk_hw*[]){
+-				&pll14_vote.hw
++				&usb_hsic_hsic_src.clkr.hw
+ 			},
+ 			.num_parents = 1,
+ 			.name = "usb_hsic_hsic_clk",
+@@ -3322,6 +3353,7 @@ static struct clk_regmap *gcc_msm8960_clks[] = {
+ 	[USB_HSIC_XCVR_FS_SRC] = &usb_hsic_xcvr_fs_src.clkr,
+ 	[USB_HSIC_XCVR_FS_CLK] = &usb_hsic_xcvr_fs_clk.clkr,
+ 	[USB_HSIC_SYSTEM_CLK] = &usb_hsic_system_clk.clkr,
++	[USB_HSIC_HSIC_CLK_SRC] = &usb_hsic_hsic_src.clkr,
+ 	[USB_HSIC_HSIC_CLK] = &usb_hsic_hsic_clk.clkr,
+ 	[USB_HSIC_HSIO_CAL_CLK] = &usb_hsic_hsio_cal_clk.clkr,
+ 	[USB_FS1_XCVR_FS_SRC] = &usb_fs1_xcvr_fs_src.clkr,
+@@ -3532,6 +3564,7 @@ static struct clk_regmap *gcc_apq8064_clks[] = {
+ 	[USB_HSIC_XCVR_FS_SRC] = &usb_hsic_xcvr_fs_src.clkr,
+ 	[USB_HSIC_XCVR_FS_CLK] = &usb_hsic_xcvr_fs_clk.clkr,
+ 	[USB_HSIC_SYSTEM_CLK] = &usb_hsic_system_clk.clkr,
++	[USB_HSIC_HSIC_CLK_SRC] = &usb_hsic_hsic_src.clkr,
+ 	[USB_HSIC_HSIC_CLK] = &usb_hsic_hsic_clk.clkr,
+ 	[USB_HSIC_HSIO_CAL_CLK] = &usb_hsic_hsio_cal_clk.clkr,
+ 	[USB_FS1_XCVR_FS_SRC] = &usb_fs1_xcvr_fs_src.clkr,
+@@ -3721,6 +3754,8 @@ static int gcc_msm8960_probe(struct platform_device *pdev)
+ 	struct device *dev = &pdev->dev;
+ 	struct platform_device *tsens;
+ 	const struct qcom_cc_desc *desc = device_get_match_data(dev);
++	struct regmap *regmap;
++	u32 status;
+ 	int ret;
+ 
+ 	ret = qcom_cc_register_board_clk(dev, "cxo_board", "cxo", 19200000);
+@@ -3731,7 +3766,21 @@ static int gcc_msm8960_probe(struct platform_device *pdev)
+ 	if (ret)
+ 		return ret;
+ 
+-	ret = qcom_cc_probe(pdev, desc);
++	regmap = qcom_cc_map(pdev, desc);
++	if (IS_ERR(regmap))
++		return PTR_ERR(regmap);
++
++	/* Only the HSIC port uses PLL14: most boot loaders leave it alone */
++	if (desc == &gcc_apq8064_desc) {
++		ret = regmap_read(regmap, pll14.status_reg, &status);
++		if (ret)
++			return ret;
++		if (!(status & BIT(pll14.status_bit)))
++			clk_pll_configure_sr(&pll14, regmap, &pll14_config,
++					     true);
++	}
++
++	ret = qcom_cc_really_probe(dev, desc, regmap);
+ 	if (ret)
+ 		return ret;
+ 
+-- 
+2.56.1
+
