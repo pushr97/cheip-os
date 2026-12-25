@@ -1,0 +1,66 @@
+From 3a81f297ade1c2d6a6220dda7e61eb233ac240f8 Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Fri, 25 Dec 2026 03:21:49 +0100
+Subject: [PATCH] pinctrl: qcom: apq8064, apq8084: mark "gpio" as a GPIO
+ function
+
+Since the pin controllers of Qualcomm became strict, a pin whose state
+says function = "gpio" can only be requested as a GPIO if that function
+carries PINFUNCTION_FLAG_GPIO. These two drivers have their own macro and
+were left behind, so that no driver gets a GPIO with a pinctrl state:
+
+  pin GPIO_55 already requested by 0-0077; cannot claim for 800000.pinctrl:567
+  bcm2079x 0-0077: error -EINVAL: no enable GPIO
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/pinctrl/qcom/pinctrl-apq8064.c | 2 +-
+ drivers/pinctrl/qcom/pinctrl-apq8084.c | 2 +-
+ drivers/pinctrl/qcom/pinctrl-msm.h     | 5 +++++
+ 3 files changed, 7 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/pinctrl/qcom/pinctrl-apq8064.c b/drivers/pinctrl/qcom/pinctrl-apq8064.c
+index db0eb3251..75b43c72f 100644
+--- a/drivers/pinctrl/qcom/pinctrl-apq8064.c
++++ b/drivers/pinctrl/qcom/pinctrl-apq8064.c
+@@ -466,7 +466,7 @@ static const struct pinfunction apq8064_functions[] = {
+ 	APQ_PIN_FUNCTION(gp_clk_1b),
+ 	APQ_PIN_FUNCTION(gp_clk_2a),
+ 	APQ_PIN_FUNCTION(gp_clk_2b),
+-	APQ_PIN_FUNCTION(gpio),
++	APQ_GPIO_PIN_FUNCTION(gpio),
+ 	APQ_PIN_FUNCTION(gsbi1),
+ 	APQ_PIN_FUNCTION(gsbi2),
+ 	APQ_PIN_FUNCTION(gsbi3),
+diff --git a/drivers/pinctrl/qcom/pinctrl-apq8084.c b/drivers/pinctrl/qcom/pinctrl-apq8084.c
+index e3c1f86ab..284228ed1 100644
+--- a/drivers/pinctrl/qcom/pinctrl-apq8084.c
++++ b/drivers/pinctrl/qcom/pinctrl-apq8084.c
+@@ -981,7 +981,7 @@ static const struct pinfunction apq8084_functions[] = {
+ 	APQ_PIN_FUNCTION(gp_pdm2),
+ 	APQ_PIN_FUNCTION(gp0_clk),
+ 	APQ_PIN_FUNCTION(gp1_clk),
+-	APQ_PIN_FUNCTION(gpio),
++	APQ_GPIO_PIN_FUNCTION(gpio),
+ 	APQ_PIN_FUNCTION(hdmi_cec),
+ 	APQ_PIN_FUNCTION(hdmi_ddc),
+ 	APQ_PIN_FUNCTION(hdmi_dtest),
+diff --git a/drivers/pinctrl/qcom/pinctrl-msm.h b/drivers/pinctrl/qcom/pinctrl-msm.h
+index b94ba1a41..6ceefe0aa 100644
+--- a/drivers/pinctrl/qcom/pinctrl-msm.h
++++ b/drivers/pinctrl/qcom/pinctrl-msm.h
+@@ -19,6 +19,11 @@ struct pinctrl_pin_desc;
+ 					fname##_groups,		\
+ 					ARRAY_SIZE(fname##_groups))
+ 
++#define APQ_GPIO_PIN_FUNCTION(fname)				\
++	[APQ_MUX_##fname] = PINCTRL_GPIO_PINFUNCTION(#fname,	\
++					fname##_groups,		\
++					ARRAY_SIZE(fname##_groups))
++
+ #define IPQ_PIN_FUNCTION(fname)					\
+ 	[IPQ_MUX_##fname] = PINCTRL_PINFUNCTION(#fname,		\
+ 					fname##_groups,		\
+-- 
+2.56.1
+

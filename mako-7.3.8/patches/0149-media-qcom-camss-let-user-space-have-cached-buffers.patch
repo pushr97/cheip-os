@@ -1,0 +1,30 @@
+From b97a36cab89887cd765d6178824df749664c912f Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Fri, 25 Dec 2026 03:42:50 +0100
+Subject: [PATCH] media: qcom: camss: let user space have cached buffers
+
+The raw frames of camss are read by the CPU: nothing after the VFE turns
+them into pictures. From uncached memory that takes a processor of the
+APQ8064 20 ms for a preview of 2 MB. Accept V4L2_MEMORY_FLAG_NON_COHERENT,
+which leaves the choice to user space.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/media/platform/qcom/camss/camss-video.c | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/drivers/media/platform/qcom/camss/camss-video.c b/drivers/media/platform/qcom/camss/camss-video.c
+index b5fee6725..247d16d14 100644
+--- a/drivers/media/platform/qcom/camss/camss-video.c
++++ b/drivers/media/platform/qcom/camss/camss-video.c
+@@ -711,6 +711,7 @@ int msm_video_register(struct camss_video *video, struct v4l2_device *v4l2_dev,
+ 	q->type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
+ 	q->io_modes = VB2_DMABUF | VB2_MMAP | VB2_READ;
+ 	q->timestamp_flags = V4L2_BUF_FLAG_TIMESTAMP_MONOTONIC;
++	q->allow_cache_hints = 1;
+ 	q->buf_struct_size = sizeof(struct camss_buffer);
+ 	q->dev = video->camss->dev;
+ 	q->lock = &video->q_lock;
+-- 
+2.56.1
+

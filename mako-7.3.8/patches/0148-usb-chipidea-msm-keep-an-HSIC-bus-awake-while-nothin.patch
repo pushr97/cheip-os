@@ -1,0 +1,86 @@
+From c881191a1e28aa701302f6f532b82fd8193efe35 Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Fri, 25 Dec 2026 03:42:21 +0100
+Subject: [PATCH] usb: chipidea: msm: keep an HSIC bus awake while nothing is
+ connected
+
+The root hub goes to sleep as soon as it finds its port empty. Over HSIC
+on APQ8064 a device that connects after that is seen, but the ULPI
+registers of the PHY then read as 0 and the port never gets enabled.
+Qualcomm's ehci-msm-hsic.c refuses to suspend the bus until the port is
+enabled, for the same reason.
+
+Do the same at runtime. When the whole system goes to sleep the bus still
+follows, as this must not keep it from doing so.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/usb/chipidea/ci_hdrc_msm.c |  2 ++
+ drivers/usb/chipidea/host.c        | 16 +++++++++++++++-
+ include/linux/usb/chipidea.h       |  1 +
+ 3 files changed, 18 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/usb/chipidea/ci_hdrc_msm.c b/drivers/usb/chipidea/ci_hdrc_msm.c
+index 7e7df8273..edfb27a37 100644
+--- a/drivers/usb/chipidea/ci_hdrc_msm.c
++++ b/drivers/usb/chipidea/ci_hdrc_msm.c
+@@ -379,6 +379,8 @@ static int ci_hdrc_msm_probe(struct platform_device *pdev)
+ 	if (ulpi_node) {
+ 		phy_node = of_get_next_available_child(ulpi_node, NULL);
+ 		ci->hsic = of_device_is_compatible(phy_node, "qcom,usb-hsic-phy");
++		if (ci->hsic)
++			ci->pdata.flags |= CI_HDRC_NO_EMPTY_SUSPEND;
+ 		of_node_put(phy_node);
+ 	}
+ 	of_node_put(ulpi_node);
+diff --git a/drivers/usb/chipidea/host.c b/drivers/usb/chipidea/host.c
+index ced6076a8..d3def815c 100644
+--- a/drivers/usb/chipidea/host.c
++++ b/drivers/usb/chipidea/host.c
+@@ -14,6 +14,7 @@
+ #include <linux/usb/chipidea.h>
+ #include <linux/regulator/consumer.h>
+ #include <linux/string_choices.h>
++#include <linux/suspend.h>
+ #include <linux/pinctrl/consumer.h>
+ 
+ #include "../host/ehci.h"
+@@ -340,9 +341,22 @@ static int ci_ehci_bus_suspend(struct usb_hcd *hcd)
+ 	struct ci_hdrc *ci = dev_get_drvdata(dev);
+ 	int port;
+ 	u32 tmp;
++	int ret;
+ 
+-	int ret = orig_bus_suspend(hcd);
++	/*
++	 * Some HSIC controllers lose a device that connects while they sleep.
++	 * This only holds at runtime: it must not stop the system from sleeping.
++	 */
++	if (ci->platdata->flags & CI_HDRC_NO_EMPTY_SUSPEND &&
++	    pm_suspend_target_state == PM_SUSPEND_ON) {
++		port = HCS_N_PORTS(ehci->hcs_params);
++		while (port--)
++			if (!(ehci_readl(ehci, &ehci->regs->port_status[port]) &
++			      PORT_PE))
++				return -EBUSY;
++	}
+ 
++	ret = orig_bus_suspend(hcd);
+ 	if (ret)
+ 		return ret;
+ 
+diff --git a/include/linux/usb/chipidea.h b/include/linux/usb/chipidea.h
+index c6451191d..43bcc162b 100644
+--- a/include/linux/usb/chipidea.h
++++ b/include/linux/usb/chipidea.h
+@@ -67,6 +67,7 @@ struct ci_hdrc_platform_data {
+ #define CI_HDRC_FORCE_VBUS_ACTIVE_ALWAYS	BIT(18)
+ #define	CI_HDRC_HAS_SHORT_PKT_LIMIT	BIT(19)
+ #define	CI_HDRC_OUT_BAND_WAKEUP		BIT(20)
++#define	CI_HDRC_NO_EMPTY_SUSPEND	BIT(21) /* Only sleeps with a device */
+ 	enum usb_dr_mode	dr_mode;
+ #define CI_HDRC_CONTROLLER_RESET_EVENT		0
+ #define CI_HDRC_CONTROLLER_STOPPED_EVENT	1
+-- 
+2.56.1
+
