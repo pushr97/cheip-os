@@ -1,0 +1,112 @@
+#!/usr/bin/env bash
+# Project Nexus: Hammerhead (Nexus 5), kernel H1+: Linux 7.3.8 stable built
+# like the Mako kernels (Alpine edge, clang/LLVM 23), with the configuration of
+# Nura's linux-postmarketos-qcom-msm8974 6.16.12 brought forward by olddefconfig.
+set -euo pipefail
+cd /workspace
+ROOT=$PWD
+HERE=$ROOT/hammerhead-7.3.8
+SRC=$ROOT/.h-work/linux
+OUT=$ROOT/.h-work/out
+STAGE=$ROOT/.h-work/stage
+ART=$ROOT/h-artifacts
+TAG=v7.3.8
+COMMIT=5c986616994475d0e5f56f22dfddd2fadcd2c07b
+REV=H1
+DTB=qcom-msm8974-lge-nexus5-hammerhead
+mkdir -p "$ART" "$OUT" "$STAGE" "$ROOT/.ccache-h"
+exec > >(tee "$ART/build.log") 2>&1
+
+apk add --no-cache bash build-base clang llvm lld ccache git curl \
+    flex bison bc perl python3 elfutils-dev openssl openssl-dev \
+    pahole cpio rsync xz zstd zstd-dev kmod coreutils diffutils findutils linux-headers
+clang --version
+ld.lld --version
+apk info -vv > "$ART/toolchain-packages.txt"
+clang --version | grep -Eq 'clang version 23\.'
+echo 'd2f30a9c7a50ed7a3b9959381bfa1da0dc1c8376c7ad37c6a59560f7a680caab  hammerhead-7.3.8/nura-6.16.12.config' | sha256sum -c -
+
+# Upstream stable tree, pinned by commit hash (the same one as mako-7.3.8).
+git clone --depth=1 --branch "$TAG" \
+    https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git "$SRC"
+[[ "$(git -C "$SRC" rev-parse HEAD)" == "$COMMIT" ]]
+printf '%s %s\n' "$TAG" "$COMMIT" > "$ART/source-commit.txt"
+
+# Hammerhead patch series (git format-patch against v7.3.8).
+git -C "$SRC" -c user.name=project-nexus -c user.email=project-nexus@localhost \
+    am --quiet "$HERE"/patches/*.patch
+git -C "$SRC" log --oneline "$COMMIT"..HEAD | tee "$ART/patches-applied.txt"
+[[ "$(wc -l < "$ART/patches-applied.txt")" == "$(ls "$HERE"/patches/*.patch | wc -l)" ]]
+
+export ARCH=arm LLVM=1 KBUILD_BUILD_USER=project-nexus KBUILD_BUILD_HOST=$REV
+# Without this, scripts/setlocalversion appends "+" (series on top of the tag).
+export LOCALVERSION=
+export CCACHE_DIR="$ROOT/.ccache-h"
+export CCACHE_COMPILERCHECK=content
+ccache --max-size=2G
+cp "$HERE/nura-6.16.12.config" "$OUT/.config"
+# H1 changes to Nura's configuration:
+# - ramoops (pstore) to read the log of a boot that froze, as on the Mako;
+# - msm display driver as a module: on 7.3 it stops without an IOMMU, and
+#   built in it would take the screen away from lk2nd's framebuffer;
+# - the Qualcomm IOMMU driver, for the display and GPU IOMMUs to come;
+# - modules decompressed by the kernel, so busybox insmod loads .ko.zst.
+"$SRC/scripts/config" --file "$OUT/.config" \
+    --set-str LOCALVERSION "-hammerhead-$REV" --disable LOCALVERSION_AUTO \
+    --enable PSTORE --enable PSTORE_RAM --enable PSTORE_CONSOLE --enable PSTORE_PMSG \
+    --module DRM_MSM --enable QCOM_IOMMU --enable MODULE_DECOMPRESS
+make -C "$SRC" O="$OUT" CC="ccache clang" olddefconfig
+cp "$OUT/.config" "$ART/resolved.config"
+python3 "$SRC/scripts/diffconfig" "$HERE/nura-6.16.12.config" "$OUT/.config" | tee "$ART/config-diff.txt"
+python3 - "$HERE/nura-6.16.12.config" "$OUT/.config" <<'PY'
+import sys
+from pathlib import Path
+def read(p):
+    return dict(line.split("=",1) for line in Path(p).read_text().splitlines() if line.startswith("CONFIG_") and "=" in line)
+a,b=read(sys.argv[1]),read(sys.argv[2])
+bad=[]
+# Must stay as Nura has them: boot, storage, USB gadget, clocks, PMIC, input, power.
+same=("ARCH_QCOM SMP VFP NEON HIGHMEM BLK_DEV_INITRD MODULES DEVTMPFS EXT4_FS MMC MMC_SDHCI_MSM "
+      "PINCTRL_MSM8X74 QCOM_SCM QCOM_SMD_RPM REGULATOR_QCOM_SMD_RPM REGULATOR_QCOM_SPMI QCOM_CLK_SMD_RPM "
+      "MSM_GCC_8974 MSM_MMCC_8974 INTERCONNECT_QCOM_MSM8974 SPMI_MSM_PMIC_ARB MFD_SPMI_PMIC "
+      "USB_GADGET USB_CHIPIDEA USB_CHIPIDEA_MSM USB_CHIPIDEA_UDC PHY_QCOM_USB_HS EXTCON_QCOM_SPMI_MISC "
+      "USB_CONFIGFS USB_CONFIGFS_NCM USB_CONFIGFS_ACM USB_LIBCOMPOSITE USB_F_NCM USB_F_ACM "
+      "KEYBOARD_GPIO INPUT_PM8941_PWRKEY RMI4_I2C CHARGER_BQ24190 BATTERY_MAX17040 BACKLIGHT_LM3630A "
+      "DRM_PANEL_SIMPLE DRM_SIMPLEDRM BRCMFMAC MAGIC_SYSRQ QCOM_RMTFS_MEM RTC_DRV_PM8XXX").split()
+for k in same:
+    key="CONFIG_"+k
+    x,y=a.get(key,"n"),b.get(key,"n")
+    print(f"{key}: {x} -> {y}")
+    if x!=y or y=="n": bad.append(key)
+want={"PSTORE":"y","PSTORE_RAM":"y","PSTORE_CONSOLE":"y","PSTORE_PMSG":"y","DRM_MSM":"m",
+      "DRM_MSM_MDP5":"y","DRM_MSM_DSI":"y","QCOM_IOMMU":"y","MODULE_DECOMPRESS":"y"}
+for k,v in want.items():
+    got=b.get("CONFIG_"+k,"n"); print(f"CONFIG_{k}: {got} (want {v})")
+    if got!=v: bad.append("CONFIG_"+k)
+if bad: raise SystemExit("Critical configuration changed: "+", ".join(bad))
+PY
+release=$(make -s -C "$SRC" O="$OUT" CC="ccache clang" kernelrelease)
+[[ "$release" == 7.3.8*$REV ]]
+printf '%s\n' "$release" > "$ART/kernelrelease.txt"
+df -h "$ROOT"
+make -C "$SRC" O="$OUT" CC="ccache clang" -j"$(nproc)" zImage modules "qcom/$DTB.dtb"
+test -s "$OUT/arch/arm/boot/zImage"
+test -s "$OUT/Module.symvers"
+test -s "$OUT/arch/arm/boot/dts/qcom/$DTB.dtb"
+"$OUT/scripts/dtc/dtc" -I dtb -O dts -q "$OUT/arch/arm/boot/dts/qcom/$DTB.dtb" > "$ART/hammerhead.dts"
+grep -F 'ramoops@3e8e0000' "$ART/hammerhead.dts"
+make -C "$SRC" O="$OUT" CC="ccache clang" INSTALL_MOD_PATH="$STAGE" INSTALL_MOD_STRIP=1 modules_install
+find "$STAGE/lib/modules" -maxdepth 2 -type l \( -name build -o -name source \) -delete
+# Modules the first init needs: USB network, keys, touch, and the display tries.
+for mod in libcomposite usb_f_ncm u_ether usb_f_acm u_serial pm8941-pwrkey rmi_core rmi_i2c evdev msm simpledrm brcmfmac; do
+    find "$STAGE" -type f \( -name "$mod.ko" -o -name "$mod.ko.zst" \) | tee "$ART/$mod-path.txt"
+    test -s "$ART/$mod-path.txt"
+done
+cp "$OUT/arch/arm/boot/zImage" "$ART/zImage"
+cp "$OUT/arch/arm/boot/dts/qcom/$DTB.dtb" "$ART/hammerhead.dtb"
+cat "$ART/zImage" "$ART/hammerhead.dtb" > "$ART/zImage-dtb"
+cp "$OUT/Module.symvers" "$ART/Module.symvers"
+tar -C "$STAGE" -czf "$ART/modules.tar.gz" .
+ccache --show-stats > "$ART/ccache.txt"
+(cd "$ART"; sha256sum zImage hammerhead.dtb zImage-dtb modules.tar.gz resolved.config Module.symvers > SHA256SUMS)
+echo "$REV BUILD COMPLETE"

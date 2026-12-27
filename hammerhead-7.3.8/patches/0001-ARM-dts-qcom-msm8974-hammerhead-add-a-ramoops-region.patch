@@ -1,0 +1,41 @@
+From e09b3936fab046bd23badb503b5aee60ea55daa6 Mon Sep 17 00:00:00 2001
+From: Project Nexus <project-nexus@localhost>
+Date: Sun, 27 Dec 2026 23:30:17 +0100
+Subject: [PATCH] ARM: dts: qcom: msm8974-hammerhead: add a ramoops region
+
+Keep the kernel log of the previous boot in RAM, so a freeze or a
+panic can be read after a warm restart from /sys/fs/pstore.
+
+The region is the one the Sony rhine and Samsung klte boards already
+use on MSM8974 (2 MiB at 0x3e8e0000); it is not yet checked against
+the Nexus 5 bootloader.
+---
+ .../dts/qcom/qcom-msm8974-lge-nexus5-hammerhead.dts  | 12 ++++++++++++
+ 1 file changed, 12 insertions(+)
+
+diff --git a/arch/arm/boot/dts/qcom/qcom-msm8974-lge-nexus5-hammerhead.dts b/arch/arm/boot/dts/qcom/qcom-msm8974-lge-nexus5-hammerhead.dts
+index e34d7b8..b5d0c50 100644
+--- a/arch/arm/boot/dts/qcom/qcom-msm8974-lge-nexus5-hammerhead.dts
++++ b/arch/arm/boot/dts/qcom/qcom-msm8974-lge-nexus5-hammerhead.dts
+@@ -379,6 +379,18 @@
+ 	status = "okay";
+ };
+ 
++&reserved_memory {
++	ramoops@3e8e0000 {
++		compatible = "ramoops";
++		reg = <0x3e8e0000 0x200000>;
++
++		console-size = <0x100000>;
++		record-size = <0x10000>;
++		ftrace-size = <0x10000>;
++		pmsg-size = <0x80000>;
++	};
++};
++
+ &rpm_requests {
+ 	regulators-0 {
+ 		compatible = "qcom,rpm-pm8841-regulators";
+-- 
+2.56.1
+
