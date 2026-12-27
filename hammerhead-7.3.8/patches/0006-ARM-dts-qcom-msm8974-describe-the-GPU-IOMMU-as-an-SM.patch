@@ -1,0 +1,63 @@
+From caf06f556dee7d16b87c0e8062aa10be7fa5d048 Mon Sep 17 00:00:00 2001
+From: Project Nexus <project-nexus@localhost>
+Date: Mon, 28 Dec 2026 00:59:19 +0100
+Subject: [PATCH 6/8] ARM: dts: qcom: msm8974: describe the GPU IOMMU as an
+ SMMUv1
+
+The downstream kernel gives the GPU IOMMU (kgsl_iommu, 0xfdb10000) no
+qcom,iommu-secure-id: unlike the MDP one, TrustZone does not own it and
+the kernel programs its stream mapping itself, so qcom_iommu cannot
+drive it. Its registers follow the ARM SMMUv1 layout, so describe it
+for the generic arm-smmu driver, with the two GPU streams (gfx3d_user
+and gfx3d_priv) and the interrupts of the downstream device tree.
+
+Not yet tested on hardware. The downstream "bfb" implementation
+registers are not written.
+---
+ arch/arm/boot/dts/qcom/qcom-msm8974.dtsi | 23 ++++++++++++++++++++++-
+ 1 file changed, 22 insertions(+), 1 deletion(-)
+
+diff --git a/arch/arm/boot/dts/qcom/qcom-msm8974.dtsi b/arch/arm/boot/dts/qcom/qcom-msm8974.dtsi
+index 15a1a40..b18b373 100644
+--- a/arch/arm/boot/dts/qcom/qcom-msm8974.dtsi
++++ b/arch/arm/boot/dts/qcom/qcom-msm8974.dtsi
+@@ -2213,7 +2213,7 @@
+ 					<&ocmemnoc OCMEM_VNOC_MAS_GFX3D &ocmemnoc OCMEM_SLV_OCMEM>;
+ 			interconnect-names = "gfx-mem", "ocmem";
+ 
+-			// iommus = <&gpu_iommu 0>;
++			iommus = <&gpu_smmu 0>, <&gpu_smmu 1>;
+ 
+ 			status = "disabled";
+ 
+@@ -2234,6 +2234,27 @@
+ 			};
+ 		};
+ 
++		/*
++		 * The GPU IOMMU is not handed to TrustZone (no secure id in the
++		 * downstream kernel): it is a plain SMMUv1 that the kernel
++		 * programs itself. Context banks at +0x8000: gfx3d_user (stream 0)
++		 * and gfx3d_priv (stream 1), both on SPI 241; SPI 38 is global.
++		 */
++		gpu_smmu: iommu@fdb10000 {
++			compatible = "arm,smmu-v1";
++			reg = <0xfdb10000 0x10000>;
++			#global-interrupts = <1>;
++			interrupts = <GIC_SPI 38 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 241 IRQ_TYPE_LEVEL_HIGH>;
++			#iommu-cells = <1>;
++
++			clocks = <&mmcc OXILICX_AHB_CLK>,
++				 <&mmcc OXILICX_AXI_CLK>;
++			clock-names = "iface", "bus";
++
++			power-domains = <&mmcc OXILICX_GDSC>;
++		};
++
+ 		sram@fdd00000 {
+ 			compatible = "qcom,msm8974-ocmem";
+ 			reg = <0xfdd00000 0x2000>,
+-- 
+2.56.1
+

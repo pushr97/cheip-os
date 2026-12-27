@@ -16,5 +16,6 @@ come quelli del Nexus 4 nel ramo `mako-7.3.8`.
 |---|---|
 | H1 | Primo kernel: configurazione di Nura, ramoops nel device tree, driver `msm` come modulo, IOMMU Qualcomm attiva, moduli decompressi dal kernel |
 | H2 | IOMMU dello schermo nel device tree (solo il contesto non sicuro `mdp_0`, dalla RFC di Brian Masney del 2020), `driver_managed_dma` per arm32 (dalla serie del Nexus 4) e per mdp5, watchdog Qualcomm, rilevatori di blocco, modalità di riavvio (`reboot bootloader`) |
+| H3 | SMMU della GPU descritta per il driver generico `arm-smmu` (modulo, da caricare a mano), GPU accesa nel device tree, `driver_managed_dma` per adreno (dalla serie del Nexus 4). Sperimentale |
 
 Il primo obiettivo di H2 è il driver `msm` che parte con la IOMMU: col 7.3 senza IOMMU si ferma.

@@ -1,0 +1,29 @@
+From c2740cbea44068627a03db665efa5d52211e285a Mon Sep 17 00:00:00 2001
+From: Project Nexus <project-nexus@localhost>
+Date: Mon, 28 Dec 2026 00:59:19 +0100
+Subject: [PATCH 7/8] ARM: dts: qcom: msm8974-hammerhead: enable the GPU
+
+Adreno 330, behind the GPU SMMU. Experimental: the SMMU description is
+not yet tested.
+---
+ arch/arm/boot/dts/qcom/qcom-msm8974-lge-nexus5-hammerhead.dts | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/arch/arm/boot/dts/qcom/qcom-msm8974-lge-nexus5-hammerhead.dts b/arch/arm/boot/dts/qcom/qcom-msm8974-lge-nexus5-hammerhead.dts
+index 3a34146..facb7c4 100644
+--- a/arch/arm/boot/dts/qcom/qcom-msm8974-lge-nexus5-hammerhead.dts
++++ b/arch/arm/boot/dts/qcom/qcom-msm8974-lge-nexus5-hammerhead.dts
+@@ -258,6 +258,10 @@
+ 	};
+ };
+ 
++&gpu {
++	status = "okay";
++};
++
+ &imem {
+ 	reboot-mode {
+ 		mode-normal = <0x77665501>;
+-- 
+2.56.1
+
