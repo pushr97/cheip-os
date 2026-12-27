@@ -1,0 +1,34 @@
+From 1988a1d8d42f4db7ed4cc8de2e1f6fbe5e781d8c Mon Sep 17 00:00:00 2001
+From: Project Nexus <project-nexus@localhost>
+Date: Mon, 28 Dec 2026 00:13:23 +0100
+Subject: [PATCH 3/3] ARM: dts: qcom: msm8974-hammerhead: add the reboot modes
+
+The stock bootloader reads the restart reason from IMEM, as on the
+other MSM8974 boards (Fairphone 2): with these, "reboot bootloader"
+lands in fastboot and "reboot recovery" in recovery.
+---
+ .../boot/dts/qcom/qcom-msm8974-lge-nexus5-hammerhead.dts  | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/arch/arm/boot/dts/qcom/qcom-msm8974-lge-nexus5-hammerhead.dts b/arch/arm/boot/dts/qcom/qcom-msm8974-lge-nexus5-hammerhead.dts
+index b5d0c50..3a34146 100644
+--- a/arch/arm/boot/dts/qcom/qcom-msm8974-lge-nexus5-hammerhead.dts
++++ b/arch/arm/boot/dts/qcom/qcom-msm8974-lge-nexus5-hammerhead.dts
+@@ -258,6 +258,14 @@
+ 	};
+ };
+ 
++&imem {
++	reboot-mode {
++		mode-normal = <0x77665501>;
++		mode-bootloader = <0x77665500>;
++		mode-recovery = <0x77665502>;
++	};
++};
++
+ &mdss {
+ 	status = "okay";
+ };
+-- 
+2.56.1
+

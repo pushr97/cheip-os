@@ -15,6 +15,6 @@ come quelli del Nexus 4 nel ramo `mako-7.3.8`.
 | Kernel | Cosa cambia |
 |---|---|
 | H1 | Primo kernel: configurazione di Nura, ramoops nel device tree, driver `msm` come modulo, IOMMU Qualcomm attiva, moduli decompressi dal kernel |
+| H2 | IOMMU dello schermo nel device tree (solo il contesto non sicuro `mdp_0`, dalla RFC di Brian Masney del 2020), `driver_managed_dma` per arm32 (dalla serie del Nexus 4) e per mdp5, watchdog Qualcomm, rilevatori di blocco, modalità di riavvio (`reboot bootloader`) |
 
-Lo schermo con il driver `msm` non parte ancora: nel 7.3 vuole una IOMMU che il device tree
-non descrive. Il primo obiettivo è la rete USB e SSH.
+Il primo obiettivo di H2 è il driver `msm` che parte con la IOMMU: col 7.3 senza IOMMU si ferma.

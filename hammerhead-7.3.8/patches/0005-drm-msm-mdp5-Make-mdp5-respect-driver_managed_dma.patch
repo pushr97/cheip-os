@@ -1,0 +1,28 @@
+From a37e1563a7089fada2ce554d70c3d8a39c278a9c Mon Sep 17 00:00:00 2001
+From: Project Nexus <project-nexus@localhost>
+Date: Mon, 28 Dec 2026 00:14:16 +0100
+Subject: [PATCH] drm/msm/mdp5: Make mdp5 respect driver_managed_dma
+
+msm creates its own IOMMU domain for the MDP (msm_kms_init_vm). On arm32
+the DMA layer would attach the device to a DMA mapping of its own first,
+and msm's attach then fails. As for mdp4 on APQ8064, let the driver
+manage DMA itself.
+---
+ drivers/gpu/drm/msm/disp/mdp5/mdp5_kms.c | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/drivers/gpu/drm/msm/disp/mdp5/mdp5_kms.c b/drivers/gpu/drm/msm/disp/mdp5/mdp5_kms.c
+index 3934cd0..9f367d1 100644
+--- a/drivers/gpu/drm/msm/disp/mdp5/mdp5_kms.c
++++ b/drivers/gpu/drm/msm/disp/mdp5/mdp5_kms.c
+@@ -907,6 +907,7 @@ static struct platform_driver mdp5_driver = {
+ 	.probe = mdp5_dev_probe,
+ 	.remove = mdp5_dev_remove,
+ 	.shutdown = msm_kms_shutdown,
++	.driver_managed_dma = true,
+ 	.driver = {
+ 		.name = "msm_mdp",
+ 		.of_match_table = mdp5_dt_match,
+-- 
+2.56.1
+

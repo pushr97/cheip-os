@@ -1,0 +1,74 @@
+From 6bddce3074aeef4e72a857b8ae8d652e78d89b85 Mon Sep 17 00:00:00 2001
+From: Project Nexus <project-nexus@localhost>
+Date: Mon, 28 Dec 2026 00:13:23 +0100
+Subject: [PATCH 2/3] ARM: dts: qcom: msm8974: describe the display IOMMU
+
+On Linux 7.3 the msm display driver needs an IOMMU: without one,
+msm_kms_init_vm() stops with "no IOMMU, bailing out", and the VRAM
+carveout that MSM8974 used until 6.16 is gone.
+
+Describe the MDP IOMMU at 0xfd928000 for qcom_iommu, after the RFC
+Brian Masney sent in January 2020 ("ARM: dts: qcom: msm8974: add mdp5
+iommu support"), with only the non-secure context bank (mdp_0, SPI 47)
+that the MDP uses for normal scanout. The two secure banks (mdp_1,
+mdp_2) are left to the secure world. The global register space is not
+mapped: it belongs to TrustZone, which programs it through
+qcom,iommu-secure-id.
+
+Interrupt numbers checked against the stock Android kernel on a Nexus 5
+(D821): SPI 47 has one non-secure IOMMU handler, SPI 46 two secure ones.
+---
+ arch/arm/boot/dts/qcom/qcom-msm8974.dtsi | 30 ++++++++++++++++++++++++
+ 1 file changed, 30 insertions(+)
+
+diff --git a/arch/arm/boot/dts/qcom/qcom-msm8974.dtsi b/arch/arm/boot/dts/qcom/qcom-msm8974.dtsi
+index f300de7..15a1a40 100644
+--- a/arch/arm/boot/dts/qcom/qcom-msm8974.dtsi
++++ b/arch/arm/boot/dts/qcom/qcom-msm8974.dtsi
+@@ -1961,6 +1961,8 @@
+ 				interconnects = <&mmssnoc MNOC_MAS_MDP_PORT0 &bimc BIMC_SLV_EBI_CH0>;
+ 				interconnect-names = "mdp0-mem";
+ 
++				iommus = <&mdp_iommu 1>;
++
+ 				ports {
+ 					#address-cells = <1>;
+ 					#size-cells = <0>;
+@@ -2128,6 +2130,34 @@
+ 			};
+ 		};
+ 
++		mdp_iommu: iommu@fd928000 {
++			compatible = "qcom,msm8974-iommu", "qcom,msm-iommu-v1";
++			#address-cells = <1>;
++			#size-cells = <1>;
++			#iommu-cells = <1>;
++			/*
++			 * The context banks start at 0xfd930000. qcom_iommu takes
++			 * the ASID from the offset of a bank and wants it above 0,
++			 * so the children are addressed from 0xfd92f000.
++			 */
++			ranges = <0 0xfd92f000 0x9000>;
++
++			clocks = <&mmcc MDSS_AHB_CLK>,
++				 <&mmcc MDSS_AXI_CLK>;
++			clock-names = "iface", "bus";
++
++			power-domains = <&mmcc MDSS_GDSC>;
++
++			qcom,iommu-secure-id = <1>;
++
++			/* mdp_0: the non-secure bank the MDP uses for scanout */
++			iommu-ctx@1000 {
++				compatible = "qcom,msm-iommu-v1-ns";
++				reg = <0x1000 0x1000>;
++				interrupts = <GIC_SPI 47 IRQ_TYPE_LEVEL_HIGH>;
++			};
++		};
++
+ 		cci: cci@fda0c000 {
+ 			compatible = "qcom,msm8974-cci";
+ 			#address-cells = <1>;
+-- 
+2.56.1
+
