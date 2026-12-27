@@ -10,7 +10,7 @@ ART=/workspace/lk2nd-artifacts
 W=/workspace/.lk2nd-work
 mkdir -p "$ART" "$W"
 exec > >(tee "$ART/build.log") 2>&1
-apk add --no-cache bash make curl dtc dtc-dev gcc-arm-none-eabi python3 \
+apk add --no-cache bash build-base curl dtc dtc-dev gcc-arm-none-eabi python3 \
     py3-asn1-modules py3-libfdt py3-pycryptodome
 arm-none-eabi-gcc --version | head -1
 curl -fsSL -o "$W/lk2nd-$VER.tar.gz" "https://github.com/msm8916-mainline/lk2nd/archive/refs/tags/$VER.tar.gz"

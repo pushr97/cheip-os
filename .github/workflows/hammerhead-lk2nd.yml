@@ -1,0 +1,29 @@
+name: Project Nexus Hammerhead lk2nd
+on:
+  push:
+    branches: [hammerhead-7.3.8]
+    paths:
+      - 'hammerhead-7.3.8/lk2nd.sh'
+      - '.github/workflows/hammerhead-lk2nd.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  lk2nd:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build lk2nd 23.1 (lg-hammerhead) in Alpine edge
+        run: |
+          mkdir -p lk2nd-artifacts
+          docker run --rm -v "$PWD:/workspace" -w /workspace alpine:edge sh -c 'apk add --no-cache bash && bash hammerhead-7.3.8/lk2nd.sh'
+      - name: Upload lk2nd
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lk2nd-hammerhead-23.1
+          path: lk2nd-artifacts/
+          if-no-files-found: warn
