@@ -2,6 +2,7 @@
 # lk2nd 23.1 for the Nexus 5, built the way Nura's lk2nd package builds its
 # lg-hammerhead variant. Started by the stock bootloader (fastboot boot), it
 # starts our kernel with a correct device tree, and gives fastboot again.
+# Needs build-base too: its mkheader tool is built for the host first.
 set -euo pipefail
 cd /workspace
 VER=23.1
