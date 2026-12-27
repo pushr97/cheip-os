@@ -1,0 +1,163 @@
+From b2ea278664b7b7cc991d9d5284ff8b1fe2c6008a Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Sun, 27 Dec 2026 21:25:35 +0100
+Subject: [PATCH] power: supply: qcom_pm8921_charger: keep the capacity over a
+ restart
+
+The gauge starts from the voltage alone, which stays high for a good quarter
+of an hour after charging. A phone that restarts on a cable was charging a
+moment ago: on a Nexus 4 the capacity rose over 17 of 18 restarts, by 4
+percent on average and by 10 at most, and took 25 minutes to come back. A
+phone at 68 percent said 73, and then seemed to lose its charge too quickly.
+
+Write the capacity into the register of the PMIC the vendor kernel uses for
+the same purpose, with the same encoding, and start from it when the voltage
+does not say something very different. On a recording of a discharge right
+after a restart the largest error goes from 5.7 to 2.4 percent.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/power/supply/qcom_pm8921_charger.c | 65 +++++++++++++++++++++-
+ 1 file changed, 63 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/power/supply/qcom_pm8921_charger.c b/drivers/power/supply/qcom_pm8921_charger.c
+index b9d1d3bcd..6447238d4 100644
+--- a/drivers/power/supply/qcom_pm8921_charger.c
++++ b/drivers/power/supply/qcom_pm8921_charger.c
+@@ -205,6 +205,14 @@ static const char * const pm8921_chg_irq_names[IRQ_COUNT] = {
+ #define CCADC_RSENSE_MOHM	10	/* Nexus 4 and other APQ8064 boards */
+ #define CCADC_CALIB_MS		(10 * 60 * 1000)
+ 
++/*
++ * A spare register of the PMIC, which a restart leaves alone. The vendor
++ * pm8921-bms driver keeps the capacity here, in percent, with 0 for nothing and
++ * 0xff for an empty battery: same place, same meaning.
++ */
++#define BMS_KEPT_SOC		0x107
++#define  BMS_KEPT_SOC_EMPTY	0xff
++
+ /* Coulomb counter of the battery monitoring system (vendor pm8921-bms) */
+ #define BMS_CONTROL		0x224
+ #define  BMS_EN			BIT(7)
+@@ -250,6 +258,8 @@ static const char * const pm8921_chg_irq_names[IRQ_COUNT] = {
+ #define FG_SAMPLES		4
+ #define FG_SHOWN_MS		(60 * 1000)
+ #define FG_FULL			100000	/* the state of charge in 1/1000 percent */
++/* How far from the voltage the capacity from before a restart is still believed */
++#define FG_KEPT_MOST		20
+ 
+ struct pm8921_fg {
+ 	bool valid;
+@@ -340,6 +350,30 @@ static void pm8921_fg_step(struct pm8921_fg *fg, const struct pm8921_fg_in *in,
+ 		fg->shown = max(cap, fg->shown - most);
+ }
+ 
++/*
++ * The first estimate has only the voltage to go by. It stays high for a good
++ * quarter of an hour after charging, and a phone that restarts on a cable was
++ * charging a moment ago, in the boot loader if nowhere else: on a Nexus 4 the
++ * capacity rose over 17 of 18 restarts, by 4 percent on average and 10 at most.
++ * What was shown before is nearer to the truth, unless the battery was used or
++ * charged behind the gauge's back. Almost empty is not taken over from a voltage
++ * that says better: the phone would turn itself off for nothing.
++ */
++static bool pm8921_fg_kept_ok(int kept, int cap)
++{
++	if (kept < 0 || abs(kept - cap) > FG_KEPT_MOST)
++		return false;
++	return kept >= cap || kept * 1000 >= FG_LOW;
++}
++
++static void pm8921_fg_keep(struct pm8921_fg *fg, int kept)
++{
++	if (!pm8921_fg_kept_ok(kept, fg->shown))
++		return;
++	fg->soc = kept * 1000;
++	fg->shown = kept;
++}
++
+ static const unsigned int pm8921_chg_extcon_cable[] = {
+ 	EXTCON_USB,
+ 	EXTCON_NONE,
+@@ -380,6 +414,7 @@ struct pm8921_chg {
+ 	struct pm8921_fg fg;		/* under fg_lock */
+ 	struct mutex fg_lock;
+ 	ktime_t fg_when;
++	int kept;			/* percent, from before the restart; -1 for none */
+ };
+ 
+ static bool pm8921_chg_irq_state(struct pm8921_chg *chg, enum pm8921_chg_irq i)
+@@ -1008,7 +1043,7 @@ static int pm8921_chg_capacity(struct pm8921_chg *chg, int *cap)
+ 	if (valid)
+ 		return 0;
+ 
+-	/* The first seconds, until the current can be measured: the voltage alone */
++	/* The first seconds, until the current can be measured */
+ 	if (!chg->info || !chg->info->ocv_table_size[0])
+ 		return -ENODATA;
+ 	ret = iio_read_channel_processed(chg->vbat, &uv);
+@@ -1017,6 +1052,8 @@ static int pm8921_chg_capacity(struct pm8921_chg *chg, int *cap)
+ 	if (pm8921_chg_read_temp(chg, &mc))
+ 		mc = 25000;
+ 	*cap = clamp(power_supply_batinfo_ocv2cap(chg->info, uv, mc / 1000), 0, 100);
++	if (pm8921_fg_kept_ok(chg->kept, *cap))
++		*cap = chg->kept;
+ 	return 0;
+ }
+ 
+@@ -1119,12 +1156,24 @@ static int pm8921_chg_read_cc(struct pm8921_chg *chg, int *uah)
+ 	return ret;
+ }
+ 
++static int pm8921_chg_read_kept(struct pm8921_chg *chg)
++{
++	unsigned int val;
++
++	if (regmap_read(chg->regmap, BMS_KEPT_SOC, &val) || !val)
++		return -1;
++	if (val == BMS_KEPT_SOC_EMPTY)
++		return 0;
++	return val <= 100 ? val : -1;
++}
++
+ /* Reads what the gauge needs and moves it on, from the poll work */
+ static int pm8921_chg_fg_update(struct pm8921_chg *chg)
+ {
+ 	const struct power_supply_battery_ocv_table *table;
+ 	struct pm8921_fg_in in = { };
+-	int i, len, mc, ua, uv, ret;
++	int i, len, mc, ua, uv, ret, was;
++	bool first;
+ 	ktime_t now;
+ 
+ 	if (!chg->info || !chg->info->ocv_table_size[0] ||
+@@ -1162,7 +1211,17 @@ static int pm8921_chg_fg_update(struct pm8921_chg *chg)
+ 	now = ktime_get_boottime();
+ 	in.ms = clamp(ktime_ms_delta(now, chg->fg_when), 0, INT_MAX);
+ 	chg->fg_when = now;
++	first = !chg->fg.valid;
++	was = chg->fg.shown;
+ 	pm8921_fg_step(&chg->fg, &in, table, len);
++	if (first) {
++		dev_info(chg->dev, "capacity: %d%% by the voltage, %d%% before the restart\n",
++			 chg->fg.shown, chg->kept);
++		pm8921_fg_keep(&chg->fg, chg->kept);
++	}
++	if (first || chg->fg.shown != was)
++		regmap_write(chg->regmap, BMS_KEPT_SOC,
++			     chg->fg.shown ?: BMS_KEPT_SOC_EMPTY);
+ 	mutex_unlock(&chg->fg_lock);
+ 	return 0;
+ }
+@@ -1367,6 +1426,8 @@ static int pm8921_chg_probe(struct platform_device *pdev)
+ 	if (!chg->regmap)
+ 		return dev_err_probe(dev, -ENODEV, "no parent regmap\n");
+ 
++	chg->kept = pm8921_chg_read_kept(chg);
++
+ 	chg->vbat = devm_iio_channel_get(dev, "vbat");
+ 	if (IS_ERR(chg->vbat))
+ 		return dev_err_probe(dev, PTR_ERR(chg->vbat), "vbat channel\n");
+-- 
+2.56.1
+
