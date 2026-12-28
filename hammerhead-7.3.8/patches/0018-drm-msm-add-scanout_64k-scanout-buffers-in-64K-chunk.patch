@@ -1,0 +1,163 @@
+From 62c0c0d5c9e8a9fd562569ebe8e6a289a8f58bf6 Mon Sep 17 00:00:00 2001
+From: Project Nexus <project-nexus@localhost>
+Date: Mon, 28 Dec 2026 10:15:01 +0100
+Subject: [PATCH] drm/msm: add scanout_64k, scanout buffers in 64K chunks
+
+On MSM8974 (Nexus 5) the MDP fetches scanout through an IOMMU that
+mishandles a scanline whose fetch needs two new 4K translations: those
+lines come out shifted. With 64K mappings a 1080-pixel XRGB8888 line
+can never need two new translations.
+
+With msm.scanout_64k=1, back MSM_BO_SCANOUT objects with naturally
+aligned 64K chunks of pages (falling back to single pages for the tail
+or when no chunk is free), split so they are freed one by one, and
+align their IOVA to 64K, so iommu_map_sgtable() can use 64K pages.
+Eviction does not apply (it needs msm.enable_eviction and swap); a
+purge frees the pages as usual. The default is unchanged.
+---
+ drivers/gpu/drm/msm/msm_gem.c     | 70 ++++++++++++++++++++++++++++++-
+ drivers/gpu/drm/msm/msm_gem.h     | 12 ++++++
+ drivers/gpu/drm/msm/msm_gem_vma.c |  4 +-
+ 3 files changed, 83 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/gpu/drm/msm/msm_gem.c b/drivers/gpu/drm/msm/msm_gem.c
+index c4cff3d..30057e5 100644
+--- a/drivers/gpu/drm/msm/msm_gem.c
++++ b/drivers/gpu/drm/msm/msm_gem.c
+@@ -9,6 +9,7 @@
+ #include <linux/spinlock.h>
+ #include <linux/shmem_fs.h>
+ #include <linux/dma-buf.h>
++#include <linux/moduleparam.h>
+ #include <linux/pagemap.h>
+ 
+ #include <drm/drm_dumb_buffers.h>
+@@ -185,6 +186,65 @@ static void update_lru(struct drm_gem_object *obj)
+ 	mutex_unlock(&dev->gem_lru_mutex);
+ }
+ 
++bool msm_scanout_64k;
++MODULE_PARM_DESC(scanout_64k, "Allocate scanout buffers in 64K chunks (default 0)");
++module_param_named(scanout_64k, msm_scanout_64k, bool, 0444);
++
++/*
++ * Pages for a scanout buffer in naturally aligned 64K chunks (order-0
++ * pages for the tail, or when no chunk is free), so that the IOMMU can
++ * map them with 64K pages. Split, so they are freed one by one.
++ */
++static struct page **get_pages_64k(struct drm_gem_object *obj)
++{
++	const unsigned int order = get_order(SZ_64K);
++	size_t npages = obj->size >> PAGE_SHIFT, i = 0;
++	gfp_t gfp = GFP_HIGHUSER | __GFP_ZERO;
++	struct page **p;
++
++	p = kvmalloc_array(npages, sizeof(*p), GFP_KERNEL);
++	if (!p)
++		return ERR_PTR(-ENOMEM);
++
++	while (i < npages) {
++		struct page *pg = NULL;
++		unsigned int j, n = 1;
++
++		if (npages - i >= (1U << order)) {
++			pg = alloc_pages(gfp | __GFP_NOWARN | __GFP_NORETRY, order);
++			if (pg) {
++				split_page(pg, order);
++				n = 1U << order;
++			}
++		}
++		if (!pg) {
++			pg = alloc_page(gfp);
++			if (!pg)
++				goto fail;
++		}
++		for (j = 0; j < n; j++)
++			p[i + j] = pg + j;
++		i += n;
++	}
++
++	return p;
++
++fail:
++	while (i--)
++		__free_page(p[i]);
++	kvfree(p);
++	return ERR_PTR(-ENOMEM);
++}
++
++static void put_pages_64k(struct page **p, size_t npages)
++{
++	size_t i;
++
++	for (i = 0; i < npages; i++)
++		__free_page(p[i]);
++	kvfree(p);
++}
++
+ static struct page **get_pages(struct drm_gem_object *obj)
+ {
+ 	struct msm_gem_object *msm_obj = to_msm_bo(obj);
+@@ -196,7 +256,10 @@ static struct page **get_pages(struct drm_gem_object *obj)
+ 		struct page **p;
+ 		size_t npages = obj->size >> PAGE_SHIFT;
+ 
+-		p = drm_gem_get_pages(obj);
++		if (msm_gem_scanout_64k(msm_obj))
++			p = get_pages_64k(obj);
++		else
++			p = drm_gem_get_pages(obj);
+ 
+ 		if (IS_ERR(p)) {
+ 			DRM_DEV_ERROR(dev->dev, "could not get pages: %ld\n",
+@@ -256,7 +319,10 @@ static void put_pages(struct drm_gem_object *obj)
+ 
+ 		update_device_mem(obj->dev->dev_private, -obj->size);
+ 
+-		drm_gem_put_pages(obj, msm_obj->pages, true, false);
++		if (msm_gem_scanout_64k(msm_obj))
++			put_pages_64k(msm_obj->pages, obj->size >> PAGE_SHIFT);
++		else
++			drm_gem_put_pages(obj, msm_obj->pages, true, false);
+ 
+ 		msm_obj->pages = NULL;
+ 		update_lru(obj);
+diff --git a/drivers/gpu/drm/msm/msm_gem.h b/drivers/gpu/drm/msm/msm_gem.h
+index 7c6a8c0..96fbc33 100644
+--- a/drivers/gpu/drm/msm/msm_gem.h
++++ b/drivers/gpu/drm/msm/msm_gem.h
+@@ -500,4 +500,16 @@ static inline void msm_gem_submit_put(struct msm_gem_submit *submit)
+ 
+ void msm_submit_retire(struct msm_gem_submit *submit);
+ 
++/*
++ * msm.scanout_64k: scanout buffers in 64K chunks, so an IOMMU that only
++ * copes with one new translation per scanline (MSM8974 MDP IOMMU) gets
++ * large mappings.
++ */
++extern bool msm_scanout_64k;
++
++static inline bool msm_gem_scanout_64k(struct msm_gem_object *msm_obj)
++{
++	return msm_scanout_64k && (msm_obj->flags & MSM_BO_SCANOUT);
++}
++
+ #endif /* __MSM_GEM_H__ */
+diff --git a/drivers/gpu/drm/msm/msm_gem_vma.c b/drivers/gpu/drm/msm/msm_gem_vma.c
+index c92ae0b..009cce0 100644
+--- a/drivers/gpu/drm/msm/msm_gem_vma.c
++++ b/drivers/gpu/drm/msm/msm_gem_vma.c
+@@ -389,7 +389,9 @@ msm_gem_vma_new(struct drm_gpuvm *gpuvm, struct drm_gem_object *obj,
+ 		BUG_ON(offset != 0);
+ 		BUG_ON(!obj);  /* NULL mappings not valid for kernel managed VM */
+ 		ret = drm_mm_insert_node_in_range(&vm->mm, &vma->node,
+-						obj->size, PAGE_SIZE, 0,
++						obj->size,
++						msm_gem_scanout_64k(to_msm_bo(obj)) ?
++						SZ_64K : PAGE_SIZE, 0,
+ 						range_start, range_end, 0);
+ 
+ 		if (ret)
+-- 
+2.56.1
+
