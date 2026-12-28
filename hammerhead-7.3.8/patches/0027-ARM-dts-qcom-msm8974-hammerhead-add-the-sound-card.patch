@@ -1,18 +1,18 @@
-From e603e42589a57245874cc9a0fc400e0107ef6665 Mon Sep 17 00:00:00 2001
+From 24e554fb65770c665260c26de5348f90c3dce79e Mon Sep 17 00:00:00 2001
 From: ProjectNexus <project-nexus@localhost>
 Date: Mon, 28 Dec 2026 16:49:44 +0100
-Subject: [PATCH 27/27] ARM: dts: qcom: msm8974-hammerhead: add the sound card
+Subject: [PATCH 27/28] ARM: dts: qcom: msm8974-hammerhead: add the sound card
 
 The Nexus 5 plays and records through a WCD9320 on SLIMbus: reset on
 GPIO 63, master clock at 9.6 MHz from the PM8941 divider on its GPIO 15,
 supplies from S2 (2.15 V), S3 (1.8 V) and L1 (1.225 V). All from the
 downstream device tree.
 ---
- .../qcom-msm8974-lge-nexus5-hammerhead.dts    | 136 ++++++++++++++++++
- 1 file changed, 136 insertions(+)
+ .../qcom-msm8974-lge-nexus5-hammerhead.dts    | 141 ++++++++++++++++++
+ 1 file changed, 141 insertions(+)
 
 diff --git a/arch/arm/boot/dts/qcom/qcom-msm8974-lge-nexus5-hammerhead.dts b/arch/arm/boot/dts/qcom/qcom-msm8974-lge-nexus5-hammerhead.dts
-index 3a288f0..7e27c92 100644
+index 3a288f036..60609648c 100644
 --- a/arch/arm/boot/dts/qcom/qcom-msm8974-lge-nexus5-hammerhead.dts
 +++ b/arch/arm/boot/dts/qcom/qcom-msm8974-lge-nexus5-hammerhead.dts
 @@ -5,6 +5,8 @@
@@ -24,7 +24,7 @@ index 3a288f0..7e27c92 100644
  
  / {
  	model = "LG Nexus 5";
-@@ -77,6 +79,59 @@
+@@ -77,6 +79,59 @@ vibrator {
  		enable-gpios = <&tlmm 60 GPIO_ACTIVE_HIGH>;
  	};
  
@@ -84,11 +84,13 @@ index 3a288f0..7e27c92 100644
  	vreg_boost: vreg-boost {
  		compatible = "regulator-fixed";
  
-@@ -329,7 +384,19 @@
+@@ -329,7 +384,22 @@ &mdss_dsi0_phy {
  	vddio-supply = <&pm8941_l12>;
  };
  
++/* The RPM switches this divider on; the factor is ours to set */
 +&pm8941_clkdiv {
++	clocks = <&rpmcc RPM_SMD_DIV_CLK1>;
 +	status = "okay";
 +};
 +
@@ -96,6 +98,7 @@ index 3a288f0..7e27c92 100644
 +	codec_mclk_pin: codec-mclk-state {
 +		pins = "gpio15";
 +		function = PMIC_GPIO_FUNC_FUNC1;
++		output-low;
 +		bias-disable;
 +		power-source = <PM8941_GPIO_S3>;
 +		qcom,drive-strength = <PMIC_GPIO_STRENGTH_MED>;
@@ -104,24 +107,26 @@ index 3a288f0..7e27c92 100644
  	gpio_keys_pin_a: gpio-keys-active-state {
  		pins = "gpio2", "gpio3";
  		function = "normal";
-@@ -400,6 +467,16 @@
+@@ -400,6 +470,18 @@ led@5 {
  	};
  };
  
 +&q6asmdai {
 +	dai@0 {
 +		reg = <MSM_FRONTEND_DAI_MULTIMEDIA1>;
++		direction = <Q6ASM_DAI_RX>;
 +	};
 +
 +	dai@1 {
 +		reg = <MSM_FRONTEND_DAI_MULTIMEDIA2>;
++		direction = <Q6ASM_DAI_TX>;
 +	};
 +};
 +
  &remoteproc_adsp {
  	status = "okay";
  };
-@@ -642,7 +719,66 @@
+@@ -642,7 +724,66 @@ wifi@1 {
  	};
  };
  

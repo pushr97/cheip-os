@@ -1,7 +1,7 @@
-From 67a011ff319a892a3642f368f6865550c93a48ba Mon Sep 17 00:00:00 2001
+From 27ae23757b11398ac890f99529a30d11aa54d39e Mon Sep 17 00:00:00 2001
 From: ProjectNexus <project-nexus@localhost>
 Date: Mon, 28 Dec 2026 16:49:13 +0100
-Subject: [PATCH 24/27] ASoC: codecs: add WCD9320 (Taiko)
+Subject: [PATCH 24/28] ASoC: codecs: add WCD9320 (Taiko)
 
 The WCD9320 is the SLIMbus codec of MSM8974 phones. Add a small driver
 for the paths the Nexus 5 uses: mono speaker, earpiece, headphones and
@@ -13,14 +13,14 @@ microphones, ANC or IIR filters.
 ---
  sound/soc/codecs/Kconfig   |    9 +
  sound/soc/codecs/Makefile  |    2 +
- sound/soc/codecs/wcd9320.c | 1260 ++++++++++++++++++++++++++++++++++++
+ sound/soc/codecs/wcd9320.c | 1263 ++++++++++++++++++++++++++++++++++++
  sound/soc/codecs/wcd9320.h |  140 ++++
- 4 files changed, 1411 insertions(+)
+ 4 files changed, 1414 insertions(+)
  create mode 100644 sound/soc/codecs/wcd9320.c
  create mode 100644 sound/soc/codecs/wcd9320.h
 
 diff --git a/sound/soc/codecs/Kconfig b/sound/soc/codecs/Kconfig
-index 8e251e1..287d6a9 100644
+index 8e251e1d8..287d6a9cb 100644
 --- a/sound/soc/codecs/Kconfig
 +++ b/sound/soc/codecs/Kconfig
 @@ -2436,6 +2436,15 @@ config SND_SOC_WCD_CLASSH
@@ -40,7 +40,7 @@ index 8e251e1..287d6a9 100644
  	tristate "WCD9335 Codec"
  	depends on SLIMBUS
 diff --git a/sound/soc/codecs/Makefile b/sound/soc/codecs/Makefile
-index 3d122ac..0ad11b2 100644
+index 3d122ace7..0ad11b22d 100644
 --- a/sound/soc/codecs/Makefile
 +++ b/sound/soc/codecs/Makefile
 @@ -358,6 +358,7 @@ snd-soc-uda1380-y := uda1380.o
@@ -61,10 +61,10 @@ index 3d122ac..0ad11b2 100644
  obj-$(CONFIG_SND_SOC_WCD937X)	+= snd-soc-wcd937x.o
 diff --git a/sound/soc/codecs/wcd9320.c b/sound/soc/codecs/wcd9320.c
 new file mode 100644
-index 0000000..2b62f8b
+index 000000000..fa420e6f9
 --- /dev/null
 +++ b/sound/soc/codecs/wcd9320.c
-@@ -0,0 +1,1260 @@
+@@ -0,0 +1,1263 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Qualcomm WCD9320 ("Taiko") codec on SLIMbus.
@@ -842,7 +842,7 @@ index 0000000..2b62f8b
 +	struct wcd9320_stream *s = &wcd->stream[dai->id];
 +	bool play = substream->stream == SNDRV_PCM_STREAM_PLAYBACK;
 +	int i, ret, port;
-+	u8 fs, payload;
++	u8 fs;
 +
 +	switch (params_rate(params)) {
 +	case 8000:
@@ -875,15 +875,18 @@ index 0000000..2b62f8b
 +		upd(c, WCD9320_CDC_TX6_CLK_FS_CTL, 0x07, fs);
 +	}
 +
-+	/* both channels go to every port; the port picks its own by position */
-+	payload = play ? 0x03 : 0xC0;
++	/*
++	 * Each port carries only its own channel. The downstream driver gives the
++	 * whole set to every port, as its channels are one group on the bus; here
++	 * they are separate, and with the whole set the ports disturb each other.
++	 */
 +	s->cfg.port_mask = 0;
 +	for (i = 0; i < WCD9320_NUM_CH; i++) {
 +		if (play) {
 +			port = WCD9320_RX_PORT0 + i;
 +			s->chs[i] = wcd->rx_slot[i];
 +			ret = regmap_write(wcd->if_regmap, WCD9320_IFC_RX_MULTI_CHNL_0(port),
-+					   payload);
++					   BIT(i));
 +			if (!ret)
 +				ret = regmap_write(wcd->if_regmap, WCD9320_IFC_RX_PORT_CFG(port),
 +						   WCD9320_IFC_PORT_CFG_VAL);
@@ -891,7 +894,7 @@ index 0000000..2b62f8b
 +			port = WCD9320_TX_FIRST + i;
 +			s->chs[i] = wcd->tx_slot[i];
 +			ret = regmap_write(wcd->if_regmap, WCD9320_IFC_TX_MULTI_CHNL_0(port),
-+					   payload);
++					   BIT(port));
 +			if (!ret)
 +				ret = regmap_write(wcd->if_regmap,
 +						   WCD9320_IFC_TX_MULTI_CHNL_1(port), 0);
@@ -1327,7 +1330,7 @@ index 0000000..2b62f8b
 +MODULE_LICENSE("GPL");
 diff --git a/sound/soc/codecs/wcd9320.h b/sound/soc/codecs/wcd9320.h
 new file mode 100644
-index 0000000..c922b8d
+index 000000000..c922b8d68
 --- /dev/null
 +++ b/sound/soc/codecs/wcd9320.h
 @@ -0,0 +1,140 @@

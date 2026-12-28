@@ -1,7 +1,7 @@
-From 3f9b37d48db3e1ff649fe6de7cdedbbb24e8b2d0 Mon Sep 17 00:00:00 2001
+From f26f5a25c78cfdde1044c018e415247c2c10e0dd Mon Sep 17 00:00:00 2001
 From: ProjectNexus <project-nexus@localhost>
 Date: Mon, 28 Dec 2026 16:49:44 +0100
-Subject: [PATCH 26/27] ARM: dts: qcom: msm8974: add SLIMbus, APR audio
+Subject: [PATCH 26/28] ARM: dts: qcom: msm8974: add SLIMbus, APR audio
  services and PM8941 clkdiv
 
 SLIMbus runs from the ADSP; the CPU is a satellite through the NGD
@@ -16,10 +16,10 @@ downstream msm8974.dtsi.
  2 files changed, 81 insertions(+)
 
 diff --git a/arch/arm/boot/dts/qcom/pm8941.dtsi b/arch/arm/boot/dts/qcom/pm8941.dtsi
-index aca0052..a70a5f9 100644
+index aca0052a0..a70a5f934 100644
 --- a/arch/arm/boot/dts/qcom/pm8941.dtsi
 +++ b/arch/arm/boot/dts/qcom/pm8941.dtsi
-@@ -104,6 +104,16 @@
+@@ -104,6 +104,16 @@ smbb: charger@1000 {
  			chg_otg: otg-vbus { };
  		};
  
@@ -37,7 +37,7 @@ index aca0052..a70a5f9 100644
  			compatible = "qcom,pm8941-gpio", "qcom,spmi-gpio";
  			reg = <0xc000>;
 diff --git a/arch/arm/boot/dts/qcom/qcom-msm8974.dtsi b/arch/arm/boot/dts/qcom/qcom-msm8974.dtsi
-index c74e597..2faf0b1 100644
+index c74e59712..2faf0b19f 100644
 --- a/arch/arm/boot/dts/qcom/qcom-msm8974.dtsi
 +++ b/arch/arm/boot/dts/qcom/qcom-msm8974.dtsi
 @@ -11,6 +11,7 @@
@@ -48,7 +48,7 @@ index c74e597..2faf0b1 100644
  
  / {
  	#address-cells = <1>;
-@@ -2304,6 +2305,29 @@
+@@ -2304,6 +2305,29 @@ gmu_sram: gmu-sram@0 {
  			};
  		};
  
@@ -78,7 +78,7 @@ index c74e597..2faf0b1 100644
  		remoteproc_adsp: remoteproc@fe200000 {
  			compatible = "qcom,msm8974-adsp-pil";
  			reg = <0xfe200000 0x100>;
-@@ -2334,6 +2358,53 @@
+@@ -2334,6 +2358,53 @@ smd-edge {
  				mboxes = <&apcs 8>;
  				qcom,smd-edge = <1>;
  				label = "lpass";

@@ -1,0 +1,30 @@
+From 95fb4868463901016009202bb9b68fa472bfa183 Mon Sep 17 00:00:00 2001
+From: ProjectNexus <project-nexus@localhost>
+Date: Mon, 28 Dec 2026 17:08:59 +0100
+Subject: [PATCH 28/28] clk: qcom: spmi-pmic-div: do not clash with the RPM
+ clocks
+
+On MSM8974 the RPM clock controller already registers clocks called
+div_clk1 and div_clk2, so the divider of the PM8941 fails to probe with
+-EEXIST. Name the clocks of this driver pmic_div_clkN.
+---
+ drivers/clk/qcom/clk-spmi-pmic-div.c | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/clk/qcom/clk-spmi-pmic-div.c b/drivers/clk/qcom/clk-spmi-pmic-div.c
+index 3e2ac6745..b9082627d 100644
+--- a/drivers/clk/qcom/clk-spmi-pmic-div.c
++++ b/drivers/clk/qcom/clk-spmi-pmic-div.c
+@@ -251,7 +251,8 @@ static int spmi_pmic_clkdiv_probe(struct platform_device *pdev)
+ 	init.ops = &clk_spmi_pmic_div_ops;
+ 
+ 	for (i = 0, clkdiv = cc->clks; i < nclks; i++) {
+-		snprintf(name, sizeof(name), "div_clk%d", i + 1);
++		/* "div_clk1" is already the name of the RPM clock on MSM8974 */
++		snprintf(name, sizeof(name), "pmic_div_clk%d", i + 1);
+ 
+ 		spin_lock_init(&clkdiv[i].lock);
+ 		clkdiv[i].base = start + i * 0x100;
+-- 
+2.56.1
+

@@ -12,7 +12,7 @@ STAGE=$ROOT/.h-work/stage
 ART=$ROOT/h-artifacts
 TAG=v7.3.8
 COMMIT=5c986616994475d0e5f56f22dfddd2fadcd2c07b
-REV=H14
+REV=H15
 DTB=qcom-msm8974-lge-nexus5-hammerhead
 mkdir -p "$ART" "$OUT" "$STAGE" "$ROOT/.ccache-h"
 exec > >(tee "$ART/build.log") 2>&1
@@ -132,6 +132,8 @@ grep -F 'nexus,soc-full-permille = <0x3ca>;' "$ART/hammerhead.dts"
 grep -F 'slim-ngd@fe12f000' "$ART/hammerhead.dts"
 grep -F 'apr_audio_svc' "$ART/hammerhead.dts"
 grep -F 'qcom,msm8974-sndcard' "$ART/hammerhead.dts"
+# H15: the PM8941 GPIO 15 drives the codec clock (it was left as an input)
+grep -A8 -F 'codec-mclk-state' "$ART/hammerhead.dts" | grep -F 'output-low'
 llvm-strings "$OUT/vmlinux" > "$ROOT/.h-work/vmlinux-strings.txt"
 grep -F 'qcom-iommu-fault' "$ROOT/.h-work/vmlinux-strings.txt"
 make -C "$SRC" O="$OUT" CC="ccache clang" INSTALL_MOD_PATH="$STAGE" INSTALL_MOD_STRIP=1 modules_install
