@@ -1,0 +1,55 @@
+From 4b080a1bc2b7e1103cf9cbbad3f5bdcbb9a5c9f2 Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Mon, 28 Dec 2026 22:37:34 +0100
+Subject: [PATCH] media: qcom: camss: power a VFE for each CSID behind an ISPIF
+
+Before its own power up a CSID powers the VFE with its number, and fails
+when there is none. With an ISPIF in between there may be more CSIDs than
+VFEs: a camera on the third CSID of MSM8974, driven with one VFE, could
+not start. Use the first VFE for them.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/media/platform/qcom/camss/camss.c | 15 +++++++++++++++
+ 1 file changed, 15 insertions(+)
+
+diff --git a/drivers/media/platform/qcom/camss/camss.c b/drivers/media/platform/qcom/camss/camss.c
+index 68491b16d..5a51e22c0 100644
+--- a/drivers/media/platform/qcom/camss/camss.c
++++ b/drivers/media/platform/qcom/camss/camss.c
+@@ -4695,10 +4695,24 @@ void camss_pm_domain_off(struct camss *camss, int id)
+ 	}
+ }
+ 
++/*
++ * vfe_parent_id - The VFE that a CSID needs powered
++ * @camss: CAMSS device
++ * @id: CSID number
++ *
++ * Behind an ISPIF there may be more CSIDs than VFEs, and any of them reaches
++ * any VFE: those without a VFE of their own use the first.
++ */
++static int vfe_parent_id(struct camss *camss, int id)
++{
++	return camss->ispif && id >= camss->res->vfe_num ? 0 : id;
++}
++
+ static int vfe_parent_dev_ops_get(struct camss *camss, int id)
+ {
+ 	int ret = -EINVAL;
+ 
++	id = vfe_parent_id(camss, id);
+ 	if (id < camss->res->vfe_num) {
+ 		struct vfe_device *vfe = &camss->vfe[id];
+ 
+@@ -4710,6 +4724,7 @@ static int vfe_parent_dev_ops_get(struct camss *camss, int id)
+ 
+ static int vfe_parent_dev_ops_put(struct camss *camss, int id)
+ {
++	id = vfe_parent_id(camss, id);
+ 	if (id < camss->res->vfe_num) {
+ 		struct vfe_device *vfe = &camss->vfe[id];
+ 
+-- 
+2.56.1
+

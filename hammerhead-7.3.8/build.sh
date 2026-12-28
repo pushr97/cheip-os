@@ -12,7 +12,7 @@ STAGE=$ROOT/.h-work/stage
 ART=$ROOT/h-artifacts
 TAG=v7.3.8
 COMMIT=5c986616994475d0e5f56f22dfddd2fadcd2c07b
-REV=H15
+REV=H16
 DTB=qcom-msm8974-lge-nexus5-hammerhead
 mkdir -p "$ART" "$OUT" "$STAGE" "$ROOT/.ccache-h"
 exec > >(tee "$ART/build.log") 2>&1
@@ -59,6 +59,8 @@ cp "$HERE/nura-6.16.12.config" "$OUT/.config"
 # hand first, so a wrong description cannot stop the boot).
 # H14: sound: SLIMbus, the audio services of the ADSP, the WCD9320 codec and
 # the PM8941 clock divider (its master clock), all as modules.
+# H16: the cameras: the I2C bus and the receiver of the Snapdragon, the two
+# sensors and the motor of the lens, all as modules. Only camera drivers.
 "$SRC/scripts/config" --file "$OUT/.config" \
     --set-str LOCALVERSION "-hammerhead-$REV" --disable LOCALVERSION_AUTO \
     --enable PSTORE --enable PSTORE_RAM --enable PSTORE_CONSOLE --enable PSTORE_PMSG \
@@ -67,7 +69,12 @@ cp "$HERE/nura-6.16.12.config" "$OUT/.config"
     --enable SOFTLOCKUP_DETECTOR --enable DETECT_HUNG_TASK --enable SYSCON_REBOOT_MODE \
     --module ARM_SMMU \
     --module SLIMBUS --module SLIM_QCOM_NGD_CTRL --module QCOM_APR --module QCOM_SYSMON \
-    --module SND_SOC_QCOM --module SND_SOC_MSM8996 --module SND_SOC_WCD9320 --module SPMI_PMIC_CLKDIV
+    --module SND_SOC_QCOM --module SND_SOC_MSM8996 --module SND_SOC_WCD9320 --module SPMI_PMIC_CLKDIV \
+    --module I2C_QCOM_CCI --module MEDIA_SUPPORT --enable MEDIA_SUPPORT_FILTER \
+    --enable MEDIA_CAMERA_SUPPORT --enable MEDIA_PLATFORM_SUPPORT --enable MEDIA_PLATFORM_DRIVERS \
+    --enable MEDIA_SUBDRV_AUTOSELECT --enable V4L_PLATFORM_DRIVERS --module VIDEO_QCOM_CAMSS \
+    --enable VIDEO_CAMERA_SENSOR --enable VIDEO_CAMERA_LENS \
+    --module VIDEO_IMX179 --module VIDEO_MT9M114 --module VIDEO_DW9714
 make -C "$SRC" O="$OUT" CC="ccache clang" olddefconfig
 cp "$OUT/.config" "$ART/resolved.config"
 python3 "$SRC/scripts/diffconfig" "$HERE/nura-6.16.12.config" "$OUT/.config" | tee "$ART/config-diff.txt"
@@ -96,7 +103,9 @@ want={"PSTORE":"y","PSTORE_RAM":"y","PSTORE_CONSOLE":"y","PSTORE_PMSG":"y","DRM_
       "WATCHDOG":"y","QCOM_WDT":"y","WATCHDOG_SYSFS":"y","SOFTLOCKUP_DETECTOR":"y",
       "DETECT_HUNG_TASK":"y","SYSCON_REBOOT_MODE":"y","ARM_DMA_USE_IOMMU":"y",
       "ARM_SMMU":"m","SLIMBUS":"m","SLIM_QCOM_NGD_CTRL":"m","QCOM_APR":"m","QCOM_SYSMON":"m",
-      "SND_SOC_QDSP6":"m","SND_SOC_MSM8996":"m","SND_SOC_WCD9320":"m","SPMI_PMIC_CLKDIV":"m"}
+      "SND_SOC_QDSP6":"m","SND_SOC_MSM8996":"m","SND_SOC_WCD9320":"m","SPMI_PMIC_CLKDIV":"m",
+      "I2C_QCOM_CCI":"m","VIDEO_QCOM_CAMSS":"m","VIDEO_IMX179":"m","VIDEO_MT9M114":"m","VIDEO_DW9714":"m",
+      "VIDEOBUF2_DMA_CONTIG":"m"}
 for k,v in want.items():
     got=b.get("CONFIG_"+k,"n"); print(f"CONFIG_{k}: {got} (want {v})")
     if got!=v: bad.append("CONFIG_"+k)
@@ -134,13 +143,19 @@ grep -F 'apr_audio_svc' "$ART/hammerhead.dts"
 grep -F 'qcom,msm8974-sndcard' "$ART/hammerhead.dts"
 # H15: the PM8941 GPIO 15 drives the codec clock (it was left as an input)
 grep -A8 -F 'codec-mclk-state' "$ART/hammerhead.dts" | grep -F 'output-low'
+# H16: the cameras
+grep -F 'qcom,msm8974-camss' "$ART/hammerhead.dts"
+grep -F 'sony,imx179' "$ART/hammerhead.dts"
+grep -F 'onnn,mt9m114' "$ART/hammerhead.dts"
+grep -F 'dongwoon,dw9714' "$ART/hammerhead.dts"
 llvm-strings "$OUT/vmlinux" > "$ROOT/.h-work/vmlinux-strings.txt"
 grep -F 'qcom-iommu-fault' "$ROOT/.h-work/vmlinux-strings.txt"
 make -C "$SRC" O="$OUT" CC="ccache clang" INSTALL_MOD_PATH="$STAGE" INSTALL_MOD_STRIP=1 modules_install
 find "$STAGE/lib/modules" -maxdepth 2 -type l \( -name build -o -name source \) -delete
 # Modules the first init needs: USB network, keys, touch, and the display tries.
 for mod in libcomposite usb_f_ncm u_ether usb_f_acm u_serial pm8941-pwrkey rmi_core rmi_i2c evdev msm simpledrm brcmfmac arm_smmu \
-    slim-qcom-ngd-ctrl apr snd-soc-wcd9320 snd-soc-apq8096 q6asm q6adm q6afe clk-spmi-pmic-div; do
+    slim-qcom-ngd-ctrl apr snd-soc-wcd9320 snd-soc-apq8096 q6asm q6adm q6afe clk-spmi-pmic-div \
+    i2c-qcom-cci qcom-camss imx179 mt9m114 dw9714; do
     find "$STAGE" -type f \( -name "$mod.ko" -o -name "$mod.ko.zst" \) | tee "$ART/$mod-path.txt"
     test -s "$ART/$mod-path.txt"
 done

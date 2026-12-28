@@ -1,0 +1,47 @@
+From c5bf1f2c1acdd9528e2b9f1565b92021dc85eb6c Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Mon, 28 Dec 2026 22:37:36 +0100
+Subject: [PATCH] media: i2c: mt9m114: report the real size of raw pictures
+
+In RAW10, which bypasses the image flow processor, each line has 8 columns
+without a picture at its end: 1304 pixels were received for 1296. Binned
+pictures have a row more, 489 for 488. The Qualcomm VFE writes to memory
+whatever comes, and wrote beyond the end of the buffer.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/media/i2c/mt9m114.c | 11 +++++++++++
+ 1 file changed, 11 insertions(+)
+
+diff --git a/drivers/media/i2c/mt9m114.c b/drivers/media/i2c/mt9m114.c
+index 44781d2f2..10026aadb 100644
+--- a/drivers/media/i2c/mt9m114.c
++++ b/drivers/media/i2c/mt9m114.c
+@@ -354,6 +354,8 @@
+  */
+ #define MT9M114_PIXEL_ARRAY_MIN_OUTPUT_WIDTH		(32U + 8U)
+ #define MT9M114_PIXEL_ARRAY_MIN_OUTPUT_HEIGHT		(32U + 8U)
++#define MT9M114_RAW10_EXTRA_COLUMNS			8U
++#define MT9M114_RAW10_EXTRA_BINNED_ROWS			1U
+ #define MT9M114_SCALER_CROPPED_INPUT_WIDTH		32U
+ #define MT9M114_SCALER_CROPPED_INPUT_HEIGHT		32U
+ 
+@@ -1874,6 +1876,15 @@ static void mt9m114_ifp_update_sel_and_src_fmt(struct v4l2_subdev_state *state)
+ 	src_format->height = crop->height;
+ 
+ 	if (src_format->code == MEDIA_BUS_FMT_SGRBG10_1X10) {
++		/*
++		 * Without the color pipeline each line ends with columns that
++		 * carry no picture, and a binned picture has a row more. A
++		 * receiver that writes all it gets needs room for them.
++		 */
++		src_format->width += MT9M114_RAW10_EXTRA_COLUMNS;
++		if (sink_format->height <= MT9M114_PIXEL_ARRAY_HEIGHT / 2)
++			src_format->height += MT9M114_RAW10_EXTRA_BINNED_ROWS;
++
+ 		src_format->colorspace = V4L2_COLORSPACE_RAW;
+ 		src_format->ycbcr_enc = V4L2_YCBCR_ENC_601;
+ 		src_format->quantization = V4L2_QUANTIZATION_FULL_RANGE;
+-- 
+2.56.1
+

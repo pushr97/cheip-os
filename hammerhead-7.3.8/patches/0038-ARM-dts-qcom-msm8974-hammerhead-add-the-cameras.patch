@@ -1,0 +1,286 @@
+From 346ac8de47b104f2a5131fa1b61618cfba4f088b Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Mon, 28 Dec 2026 22:37:36 +0100
+Subject: [PATCH] ARM: dts: qcom: msm8974-hammerhead: add the cameras
+
+The Sony IMX179 at the back with the motor of its lens, which takes the
+commands of a DW9714, and the MT9M114 at the front. The LC898111 image
+stabilizer at 0x24 is powered but left alone.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ .../qcom-msm8974-lge-nexus5-hammerhead.dts    | 237 ++++++++++++++++++
+ 1 file changed, 237 insertions(+)
+
+diff --git a/arch/arm/boot/dts/qcom/qcom-msm8974-lge-nexus5-hammerhead.dts b/arch/arm/boot/dts/qcom/qcom-msm8974-lge-nexus5-hammerhead.dts
+index 60609648c..5c5b864d0 100644
+--- a/arch/arm/boot/dts/qcom/qcom-msm8974-lge-nexus5-hammerhead.dts
++++ b/arch/arm/boot/dts/qcom/qcom-msm8974-lge-nexus5-hammerhead.dts
+@@ -159,6 +159,64 @@ vreg_vph_pwr: vreg-vph-pwr {
+ 		regulator-always-on;
+ 	};
+ 
++	vreg_cam_vana: cam-vana-regulator {
++		compatible = "regulator-fixed";
++		regulator-name = "cam-vana";
++
++		gpio = <&tlmm 16 GPIO_ACTIVE_HIGH>;
++		enable-active-high;
++
++		pinctrl-0 = <&cam_vana_pin>;
++		pinctrl-names = "default";
++	};
++
++	vreg_cam_vio: cam-vio-regulator {
++		compatible = "regulator-fixed";
++		regulator-name = "cam-vio";
++
++		gpio = <&tlmm 96 GPIO_ACTIVE_HIGH>;
++		enable-active-high;
++
++		pinctrl-0 = <&cam_vio_pin>;
++		pinctrl-names = "default";
++	};
++
++	vreg_cam_vcm: cam-vcm-regulator {
++		compatible = "regulator-fixed";
++		regulator-name = "cam-vcm";
++
++		gpio = <&tlmm 57 GPIO_ACTIVE_HIGH>;
++		enable-active-high;
++
++		/* The bus to the motor of the lens works only with this one on */
++		vin-supply = <&vreg_cam_vio>;
++
++		pinctrl-0 = <&cam_vcm_pin>;
++		pinctrl-names = "default";
++	};
++
++	vreg_cam_ois: cam-ois-regulator {
++		compatible = "regulator-fixed";
++		regulator-name = "cam-ois";
++
++		gpio = <&tlmm 145 GPIO_ACTIVE_HIGH>;
++		enable-active-high;
++
++		pinctrl-0 = <&cam_ois_pin>;
++		pinctrl-names = "default";
++	};
++
++	vreg_front_cam_vdig: front-cam-vdig-regulator {
++		compatible = "regulator-fixed";
++		regulator-name = "front-cam-vdig";
++
++		gpio = <&tlmm 30 GPIO_ACTIVE_HIGH>;
++		enable-active-high;
++
++		pinctrl-0 = <&front_cam_vdig_pin>;
++		pinctrl-names = "default";
++	};
++
+ 	vreg_wlan: wlan-regulator {
+ 		compatible = "regulator-fixed";
+ 
+@@ -333,6 +391,113 @@ bluetooth {
+ 	};
+ };
+ 
++&camss {
++	vdda-supply = <&pm8941_l12>;
++
++	status = "okay";
++
++	ports {
++		port@0 {
++			csiphy0_ep: endpoint {
++				clock-lanes = <1>;
++				data-lanes = <0 2 3 4>;
++				remote-endpoint = <&imx179_ep>;
++			};
++		};
++
++		port@2 {
++			csiphy2_ep: endpoint {
++				clock-lanes = <1>;
++				data-lanes = <0>;
++				remote-endpoint = <&mt9m114_ep>;
++			};
++		};
++	};
++};
++
++&cci {
++	status = "okay";
++};
++
++&cci_i2c0 {
++	clock-frequency = <400000>;
++
++	camera@10 {
++		compatible = "sony,imx179";
++		reg = <0x10>;
++
++		clocks = <&mmcc CAMSS_MCLK0_CLK>;
++		assigned-clocks = <&mmcc CAMSS_MCLK0_CLK>;
++		assigned-clock-rates = <19200000>;
++
++		reset-gpios = <&tlmm 4 GPIO_ACTIVE_LOW>;
++		lens-reset-gpios = <&tlmm 29 GPIO_ACTIVE_LOW>;
++
++		vana-supply = <&vreg_cam_vana>;
++		vdig-supply = <&pm8941_l3>;
++		vois-supply = <&vreg_cam_ois>;
++		vaf-supply = <&vreg_cam_vcm>;
++		vif-supply = <&vreg_cam_vio>;
++
++		pinctrl-0 = <&cam_mclk0_pin>, <&cam_reset_pin>, <&cam_ois_reset_pin>;
++		pinctrl-names = "default";
++
++		lens-focus = <&cam_lens>;
++		orientation = <1>;
++		rotation = <270>;
++
++		port {
++			imx179_ep: endpoint {
++				clock-lanes = <0>;
++				data-lanes = <1 2 3 4>;
++				link-frequencies = /bits/ 64 <323200000>;
++				remote-endpoint = <&csiphy0_ep>;
++			};
++		};
++	};
++
++	cam_lens: lens@c {
++		compatible = "dongwoon,dw9714";
++		reg = <0x0c>;
++		vcc-supply = <&vreg_cam_vcm>;
++	};
++};
++
++&cci_i2c1 {
++	clock-frequency = <400000>;
++
++	camera@48 {
++		compatible = "onnn,mt9m114";
++		reg = <0x48>;
++
++		clocks = <&mmcc CAMSS_MCLK2_CLK>;
++		assigned-clocks = <&mmcc CAMSS_MCLK2_CLK>;
++		assigned-clock-rates = <19200000>;
++
++		reset-gpios = <&tlmm 18 GPIO_ACTIVE_LOW>;
++
++		vdd-supply = <&vreg_front_cam_vdig>;
++		vddio-supply = <&pm8941_lvs2>;
++		vaa-supply = <&pm8941_l18>;
++
++		pinctrl-0 = <&front_cam_mclk_pin>, <&front_cam_reset_pin>;
++		pinctrl-names = "default";
++
++		orientation = <0>;
++		rotation = <90>;
++
++		port {
++			mt9m114_ep: endpoint {
++				bus-type = <4>;
++				clock-lanes = <0>;
++				data-lanes = <1>;
++				link-frequencies = /bits/ 64 <384000000>;
++				remote-endpoint = <&csiphy2_ep>;
++			};
++		};
++	};
++};
++
+ &gpu {
+ 	status = "okay";
+ };
+@@ -686,6 +851,8 @@ pm8941_l24: l24 {
+ 		};
+ 
+ 		pm8941_lvs1: lvs1 {};
++
++		pm8941_lvs2: lvs2 {};
+ 		pm8941_lvs3: lvs3 {};
+ 	};
+ };
+@@ -770,6 +937,76 @@ wcd9320: codec@1,0 {
+ };
+ 
+ &tlmm {
++	cam_reset_pin: cam-reset-state {
++		pins = "gpio4";
++		function = "gpio";
++		drive-strength = <2>;
++		bias-disable;
++	};
++
++	cam_mclk0_pin: cam-mclk0-state {
++		pins = "gpio15";
++		function = "cam_mclk0";
++		drive-strength = <2>;
++		bias-disable;
++	};
++
++	cam_vana_pin: cam-vana-state {
++		pins = "gpio16";
++		function = "gpio";
++		drive-strength = <2>;
++		bias-disable;
++	};
++
++	front_cam_mclk_pin: front-cam-mclk-state {
++		pins = "gpio17";
++		function = "cam_mclk2";
++		drive-strength = <2>;
++		bias-disable;
++	};
++
++	front_cam_reset_pin: front-cam-reset-state {
++		pins = "gpio18";
++		function = "gpio";
++		drive-strength = <2>;
++		bias-disable;
++	};
++
++	cam_ois_reset_pin: cam-ois-reset-state {
++		pins = "gpio29";
++		function = "gpio";
++		drive-strength = <2>;
++		bias-disable;
++	};
++
++	front_cam_vdig_pin: front-cam-vdig-state {
++		pins = "gpio30";
++		function = "gpio";
++		drive-strength = <2>;
++		bias-disable;
++	};
++
++	cam_vcm_pin: cam-vcm-state {
++		pins = "gpio57";
++		function = "gpio";
++		drive-strength = <2>;
++		bias-disable;
++	};
++
++	cam_vio_pin: cam-vio-state {
++		pins = "gpio96";
++		function = "gpio";
++		drive-strength = <2>;
++		bias-disable;
++	};
++
++	cam_ois_pin: cam-ois-state {
++		pins = "gpio145";
++		function = "gpio";
++		drive-strength = <2>;
++		bias-disable;
++	};
++
+ 	slimbus_pins: slimbus-state {
+ 		pins = "gpio70", "gpio71";
+ 		function = "slimbus";
+-- 
+2.56.1
+

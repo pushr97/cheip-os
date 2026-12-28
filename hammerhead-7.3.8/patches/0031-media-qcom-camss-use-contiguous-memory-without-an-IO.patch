@@ -1,0 +1,81 @@
+From d6875774019cb05b091a6ea0850d49c81ada5ff3 Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Mon, 28 Dec 2026 22:37:33 +0100
+Subject: [PATCH] media: qcom: camss: use contiguous memory without an IOMMU
+
+The write masters take one address per plane. On MSM8974 the camera
+IOMMU is not described, so the pages of a scatter-gather buffer cannot be
+made to look contiguous: allocate with dma-contig there, with the cache
+hints, as the CPU reads raw pictures from these buffers.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/media/platform/qcom/camss/Kconfig     |  3 ++-
+ .../media/platform/qcom/camss/camss-video.c   | 20 ++++++++++++++++++-
+ 2 files changed, 21 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/media/platform/qcom/camss/Kconfig b/drivers/media/platform/qcom/camss/Kconfig
+index 4eda48cb1..bea223f46 100644
+--- a/drivers/media/platform/qcom/camss/Kconfig
++++ b/drivers/media/platform/qcom/camss/Kconfig
+@@ -2,8 +2,9 @@ config VIDEO_QCOM_CAMSS
+ 	tristate "Qualcomm V4L2 Camera Subsystem driver"
+ 	depends on V4L_PLATFORM_DRIVERS
+ 	depends on VIDEO_DEV
+-	depends on (ARCH_QCOM && IOMMU_DMA) || COMPILE_TEST
++	depends on (ARCH_QCOM && (IOMMU_DMA || ARM)) || COMPILE_TEST
+ 	select MEDIA_CONTROLLER
+ 	select VIDEO_V4L2_SUBDEV_API
++	select VIDEOBUF2_DMA_CONTIG
+ 	select VIDEOBUF2_DMA_SG
+ 	select V4L2_FWNODE
+diff --git a/drivers/media/platform/qcom/camss/camss-video.c b/drivers/media/platform/qcom/camss/camss-video.c
+index 89f634d76..6e62cbc98 100644
+--- a/drivers/media/platform/qcom/camss/camss-video.c
++++ b/drivers/media/platform/qcom/camss/camss-video.c
+@@ -13,6 +13,7 @@
+ #include <media/v4l2-device.h>
+ #include <media/v4l2-ioctl.h>
+ #include <media/v4l2-mc.h>
++#include <media/videobuf2-dma-contig.h>
+ #include <media/videobuf2-dma-sg.h>
+ 
+ #include "camss-video.h"
+@@ -156,8 +157,14 @@ static int video_buf_init(struct vb2_buffer *vb)
+ 						&video->active_fmt.fmt.pix_mp;
+ 	struct sg_table *sgt;
+ 	unsigned int i;
++	bool contig = vb->vb2_queue->mem_ops == &vb2_dma_contig_memops;
+ 
+ 	for (i = 0; i < format->num_planes; i++) {
++		if (contig) {
++			buffer->addr[i] = vb2_dma_contig_plane_dma_addr(vb, i);
++			continue;
++		}
++
+ 		sgt = vb2_dma_sg_plane_desc(vb, i);
+ 		if (!sgt)
+ 			return -EFAULT;
+@@ -699,7 +706,18 @@ int msm_video_register(struct camss_video *video, struct v4l2_device *v4l2_dev,
+ 
+ 	q = &video->vb2_q;
+ 	q->drv_priv = video;
+-	q->mem_ops = &vb2_dma_sg_memops;
++	/*
++	 * The hardware takes one address per plane. Without an IOMMU only
++	 * contiguous memory has one.
++	 */
++	if (device_iommu_mapped(video->camss->dev)) {
++		q->mem_ops = &vb2_dma_sg_memops;
++	} else {
++		q->mem_ops = &vb2_dma_contig_memops;
++		q->allow_cache_hints = 1;
++		/* Cached memory may lack for a large picture: not worth a trace */
++		q->gfp_flags = __GFP_NOWARN;
++	}
+ 	q->ops = &msm_video_vb2_q_ops;
+ 	q->type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
+ 	q->io_modes = VB2_DMABUF | VB2_MMAP | VB2_READ;
+-- 
+2.56.1
+

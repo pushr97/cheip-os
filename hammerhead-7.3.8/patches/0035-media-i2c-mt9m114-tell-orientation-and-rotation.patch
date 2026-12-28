@@ -1,0 +1,42 @@
+From 7dbc42a793b1ce930636ffca554485f355731dae Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Mon, 28 Dec 2026 22:37:35 +0100
+Subject: [PATCH] media: i2c: mt9m114: tell orientation and rotation
+
+Read them from the firmware description, so that programs know which way
+the camera looks and how to turn its pictures.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/media/i2c/mt9m114.c | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/drivers/media/i2c/mt9m114.c b/drivers/media/i2c/mt9m114.c
+index 848ea06e7..44781d2f2 100644
+--- a/drivers/media/i2c/mt9m114.c
++++ b/drivers/media/i2c/mt9m114.c
+@@ -1382,6 +1382,7 @@ static const struct v4l2_subdev_internal_ops mt9m114_pa_internal_ops = {
+ 
+ static int mt9m114_pa_init(struct mt9m114 *sensor)
+ {
++	struct v4l2_fwnode_device_properties props;
+ 	struct v4l2_ctrl_handler *hdl = &sensor->pa.hdl;
+ 	struct v4l2_subdev *sd = &sensor->pa.sd;
+ 	struct media_pad *pads = &sensor->pa.pad;
+@@ -1453,6 +1454,13 @@ static int mt9m114_pa_init(struct mt9m114 *sensor)
+ 			  V4L2_CID_VFLIP,
+ 			  0, 1, 1, 0);
+ 
++	/* Where the camera looks and how it is mounted. */
++	ret = v4l2_fwnode_device_parse(&sensor->client->dev, &props);
++	if (ret)
++		goto error;
++
++	v4l2_ctrl_new_fwnode_properties(hdl, &mt9m114_pa_ctrl_ops, &props);
++
+ 	if (hdl->error) {
+ 		ret = hdl->error;
+ 		goto error;
+-- 
+2.56.1
+

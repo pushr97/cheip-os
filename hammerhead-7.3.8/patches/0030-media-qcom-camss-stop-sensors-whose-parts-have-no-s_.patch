@@ -1,0 +1,34 @@
+From 4c1a67389e990729677449ecaf25fc52c98e18ca Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Mon, 28 Dec 2026 22:37:33 +0100
+Subject: [PATCH] media: qcom: camss: stop sensors whose parts have no s_stream
+
+video_start_streaming() accepts a subdevice without s_stream, but
+video_stop_streaming() took the same answer for a failure and returned
+before giving the buffers back. The MT9M114 is such a sensor: its pixel
+array has no s_stream, its image flow processor has.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/media/platform/qcom/camss/camss-video.c | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/media/platform/qcom/camss/camss-video.c b/drivers/media/platform/qcom/camss/camss-video.c
+index 0852eb6f1..89f634d76 100644
+--- a/drivers/media/platform/qcom/camss/camss-video.c
++++ b/drivers/media/platform/qcom/camss/camss-video.c
+@@ -319,9 +319,9 @@ static void video_stop_streaming(struct vb2_queue *q)
+ 		entity = pad->entity;
+ 		subdev = media_entity_to_v4l2_subdev(entity);
+ 
++		/* As at the start: a part of a sensor may have none */
+ 		ret = v4l2_subdev_call(subdev, video, s_stream, 0);
+-
+-		if (ret) {
++		if (ret && ret != -ENOIOCTLCMD) {
+ 			dev_err(video->camss->dev, "Video pipeline stop failed: %d\n", ret);
+ 			return;
+ 		}
+-- 
+2.56.1
+
