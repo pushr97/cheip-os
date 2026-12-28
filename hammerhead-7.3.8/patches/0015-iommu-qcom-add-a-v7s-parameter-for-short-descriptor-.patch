@@ -1,0 +1,112 @@
+From b4ce453ef289c3921843517f44403e72b798507c Mon Sep 17 00:00:00 2001
+From: Project Nexus <project-nexus@localhost>
+Date: Mon, 28 Dec 2026 07:51:02 +0100
+Subject: [PATCH] iommu/qcom: add a v7s parameter for short-descriptor page
+ tables
+
+On a Nexus 5 (MSM8974), once TrustZone routes the MDP through its
+IOMMU, the first scanout fetch takes an access flag fault (FSR 0x4,
+FSYNR0 0x5a3: level 3, during the walk) on the first page of a valid
+long-descriptor mapping, with or without SCTLR.AFE. The downstream
+MSM8974 kernel only ever uses short-descriptor page tables with these
+IOMMUs, and the GPU SMMU of the same SoC works with them (arm-smmu,
+ARM_V7S, no AFE).
+
+Add qcom_iommu.v7s: allocate ARM_V7S page tables and program the
+context bank the way arm-smmu does for AArch32-S (32-bit TTBR0, ASID
+in CONTEXTIDR, TTBCR from the tables, PRRR/NMRR in the MAIR slots).
+The default is unchanged.
+---
+ drivers/iommu/arm/arm-smmu/qcom_iommu.c | 62 ++++++++++++++++++-------
+ 1 file changed, 44 insertions(+), 18 deletions(-)
+
+diff --git a/drivers/iommu/arm/arm-smmu/qcom_iommu.c b/drivers/iommu/arm/arm-smmu/qcom_iommu.c
+index faeb522..71b7c3e 100644
+--- a/drivers/iommu/arm/arm-smmu/qcom_iommu.c
++++ b/drivers/iommu/arm/arm-smmu/qcom_iommu.c
+@@ -89,6 +89,15 @@ static bool no_afe;
+ module_param(no_afe, bool, 0444);
+ MODULE_PARM_DESC(no_afe, "Do not set SCTLR.AFE in the context banks");
+ 
++/*
++ * The downstream MSM8974 kernel walks its IOMMUs with short descriptors
++ * only. With long descriptors the MSM8974 MDP IOMMU reports an access flag
++ * fault on the first page of a valid mapping, with or without AFE.
++ */
++static bool v7s;
++module_param(v7s, bool, 0444);
++MODULE_PARM_DESC(v7s, "Use short-descriptor (ARMv7) page tables");
++
+ static struct qcom_iommu_ctx * to_ctx(struct qcom_iommu_domain *d, unsigned asid)
+ {
+ 	struct qcom_iommu_dev *qcom_iommu = d->iommu;
+@@ -249,7 +258,10 @@ static int qcom_iommu_init_domain(struct iommu_domain *domain,
+ 	qcom_domain->iommu = qcom_iommu;
+ 	qcom_domain->fwspec = fwspec;
+ 
+-	pgtbl_ops = alloc_io_pgtable_ops(ARM_32_LPAE_S1, &pgtbl_cfg, qcom_domain);
++	if (v7s)
++		pgtbl_cfg.oas = 32;
++	pgtbl_ops = alloc_io_pgtable_ops(v7s ? ARM_V7S : ARM_32_LPAE_S1,
++					 &pgtbl_cfg, qcom_domain);
+ 	if (!pgtbl_ops) {
+ 		dev_err(qcom_iommu->dev, "failed to allocate pagetable ops\n");
+ 		ret = -ENOMEM;
+@@ -284,23 +296,37 @@ static int qcom_iommu_init_domain(struct iommu_domain *domain,
+ 		iommu_writel(ctx, ARM_SMMU_CB_FAR, 0);
+ 		iommu_writel(ctx, ARM_SMMU_CB_FSR, ARM_SMMU_CB_FSR_FAULT);
+ 
+-		/* TTBRs */
+-		iommu_writeq(ctx, ARM_SMMU_CB_TTBR0,
+-				pgtbl_cfg.arm_lpae_s1_cfg.ttbr |
+-				FIELD_PREP(ARM_SMMU_TTBRn_ASID, ctx->asid));
+-		iommu_writeq(ctx, ARM_SMMU_CB_TTBR1, 0);
+-
+-		/* TCR */
+-		iommu_writel(ctx, ARM_SMMU_CB_TCR2,
+-				arm_smmu_lpae_tcr2(&pgtbl_cfg));
+-		iommu_writel(ctx, ARM_SMMU_CB_TCR,
+-			     arm_smmu_lpae_tcr(&pgtbl_cfg) | ARM_SMMU_TCR_EAE);
+-
+-		/* MAIRs (stage-1 only) */
+-		iommu_writel(ctx, ARM_SMMU_CB_S1_MAIR0,
+-				pgtbl_cfg.arm_lpae_s1_cfg.mair);
+-		iommu_writel(ctx, ARM_SMMU_CB_S1_MAIR1,
+-				pgtbl_cfg.arm_lpae_s1_cfg.mair >> 32);
++		if (v7s) {
++			/* AArch32 short descriptors, as arm-smmu programs them */
++			iommu_writel(ctx, ARM_SMMU_CB_TTBR0,
++				     pgtbl_cfg.arm_v7s_cfg.ttbr);
++			iommu_writel(ctx, ARM_SMMU_CB_TTBR1, 0);
++			iommu_writel(ctx, ARM_SMMU_CB_CONTEXTIDR, ctx->asid);
++			iommu_writel(ctx, ARM_SMMU_CB_TCR,
++				     pgtbl_cfg.arm_v7s_cfg.tcr);
++			iommu_writel(ctx, ARM_SMMU_CB_S1_MAIR0,
++				     pgtbl_cfg.arm_v7s_cfg.prrr);
++			iommu_writel(ctx, ARM_SMMU_CB_S1_MAIR1,
++				     pgtbl_cfg.arm_v7s_cfg.nmrr);
++		} else {
++			/* TTBRs */
++			iommu_writeq(ctx, ARM_SMMU_CB_TTBR0,
++					pgtbl_cfg.arm_lpae_s1_cfg.ttbr |
++					FIELD_PREP(ARM_SMMU_TTBRn_ASID, ctx->asid));
++			iommu_writeq(ctx, ARM_SMMU_CB_TTBR1, 0);
++
++			/* TCR */
++			iommu_writel(ctx, ARM_SMMU_CB_TCR2,
++					arm_smmu_lpae_tcr2(&pgtbl_cfg));
++			iommu_writel(ctx, ARM_SMMU_CB_TCR,
++				     arm_smmu_lpae_tcr(&pgtbl_cfg) | ARM_SMMU_TCR_EAE);
++
++			/* MAIRs (stage-1 only) */
++			iommu_writel(ctx, ARM_SMMU_CB_S1_MAIR0,
++					pgtbl_cfg.arm_lpae_s1_cfg.mair);
++			iommu_writel(ctx, ARM_SMMU_CB_S1_MAIR1,
++					pgtbl_cfg.arm_lpae_s1_cfg.mair >> 32);
++		}
+ 
+ 		/* SCTLR */
+ 		reg = ARM_SMMU_SCTLR_CFIE | ARM_SMMU_SCTLR_CFRE |
+-- 
+2.56.1
+
