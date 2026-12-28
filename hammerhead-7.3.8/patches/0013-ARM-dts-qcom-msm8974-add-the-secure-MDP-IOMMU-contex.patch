@@ -1,0 +1,54 @@
+From e1aba759fcfa3bf98b07b3e4389978ad1e725c8c Mon Sep 17 00:00:00 2001
+From: Project Nexus <project-nexus@localhost>
+Date: Mon, 28 Dec 2026 07:35:22 +0100
+Subject: [PATCH 13/14] ARM: dts: qcom: msm8974: add the secure MDP IOMMU
+ contexts
+
+With only the non-secure mdp_0 context described, qcom_iommu skips
+qcom_iommu_sec_ptbl_init(), and on a Nexus 5 the MDP then scans out
+from its IOVAs as if they were physical addresses: the panel shows the
+kernel image in RAM from 0x2000 (the framebuffer IOVA), and the mdp_0
+context bank never sees a transaction (FSR stays 0).
+
+Describe mdp_1 and mdp_2 as secure contexts, as in Brian Masney's 2020
+RFC. qcom_iommu does not touch their registers; they only make it run
+the secure page table init. The MDP still uses mdp_0 only.
+---
+ arch/arm/boot/dts/qcom/qcom-msm8974.dtsi | 21 +++++++++++++++++++++
+ 1 file changed, 21 insertions(+)
+
+diff --git a/arch/arm/boot/dts/qcom/qcom-msm8974.dtsi b/arch/arm/boot/dts/qcom/qcom-msm8974.dtsi
+index a3a97bb..c74e597 100644
+--- a/arch/arm/boot/dts/qcom/qcom-msm8974.dtsi
++++ b/arch/arm/boot/dts/qcom/qcom-msm8974.dtsi
+@@ -2156,6 +2156,27 @@
+ 				reg = <0x1000 0x1000>;
+ 				interrupts = <GIC_SPI 47 IRQ_TYPE_LEVEL_HIGH>;
+ 			};
++
++			/*
++			 * mdp_1 and mdp_2 belong to TrustZone (protected content);
++			 * qcom_iommu never touches them, but without a secure
++			 * context it skips the secure page table init, and then
++			 * TrustZone leaves the MDP streams in bypass: the MDP reads
++			 * its IOVAs as physical addresses.
++			 */
++			iommu-ctx@2000 {
++				compatible = "qcom,msm-iommu-v1-sec";
++				reg = <0x2000 0x1000>;
++				interrupts = <GIC_SPI 47 IRQ_TYPE_LEVEL_HIGH>,
++					     <GIC_SPI 46 IRQ_TYPE_LEVEL_HIGH>;
++			};
++
++			iommu-ctx@3000 {
++				compatible = "qcom,msm-iommu-v1-sec";
++				reg = <0x3000 0x1000>;
++				interrupts = <GIC_SPI 47 IRQ_TYPE_LEVEL_HIGH>,
++					     <GIC_SPI 46 IRQ_TYPE_LEVEL_HIGH>;
++			};
+ 		};
+ 
+ 		cci: cci@fda0c000 {
+-- 
+2.56.1
+

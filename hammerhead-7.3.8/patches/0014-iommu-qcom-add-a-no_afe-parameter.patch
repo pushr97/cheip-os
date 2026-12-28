@@ -1,0 +1,55 @@
+From 3287955f347bbb4cd3adf0b76113c7cfbc0a629d Mon Sep 17 00:00:00 2001
+From: Project Nexus <project-nexus@localhost>
+Date: Mon, 28 Dec 2026 07:35:42 +0100
+Subject: [PATCH 14/14] iommu/qcom: add a no_afe parameter
+
+The downstream MSM IOMMUv1 driver never sets SCTLR.AFE in a context
+bank. On MSM8974 the GPU's SMMU (driven by arm-smmu) takes access flag
+faults on valid short-descriptor entries when AFE is set. qcom_iommu
+uses long descriptors, where AFE should not matter, but on the same
+SoC let it be turned off from the command line (qcom_iommu.no_afe=1)
+to rule it out. The default is unchanged.
+---
+ drivers/iommu/arm/arm-smmu/qcom_iommu.c | 12 ++++++++++++
+ 1 file changed, 12 insertions(+)
+
+diff --git a/drivers/iommu/arm/arm-smmu/qcom_iommu.c b/drivers/iommu/arm/arm-smmu/qcom_iommu.c
+index 21d18ce..faeb522 100644
+--- a/drivers/iommu/arm/arm-smmu/qcom_iommu.c
++++ b/drivers/iommu/arm/arm-smmu/qcom_iommu.c
+@@ -20,6 +20,7 @@
+ #include <linux/iopoll.h>
+ #include <linux/kconfig.h>
+ #include <linux/init.h>
++#include <linux/moduleparam.h>
+ #include <linux/mutex.h>
+ #include <linux/of.h>
+ #include <linux/of_platform.h>
+@@ -79,6 +80,15 @@ static struct qcom_iommu_domain *to_qcom_iommu_domain(struct iommu_domain *dom)
+ 
+ static const struct iommu_ops qcom_iommu_ops;
+ 
++/*
++ * The downstream MSM IOMMUv1 driver never sets SCTLR.AFE; on MSM8974 the
++ * GPU's SMMU takes access flag faults on valid entries when it is set.
++ * Let the context banks go without it, for testing on MSM8974.
++ */
++static bool no_afe;
++module_param(no_afe, bool, 0444);
++MODULE_PARM_DESC(no_afe, "Do not set SCTLR.AFE in the context banks");
++
+ static struct qcom_iommu_ctx * to_ctx(struct qcom_iommu_domain *d, unsigned asid)
+ {
+ 	struct qcom_iommu_dev *qcom_iommu = d->iommu;
+@@ -297,6 +307,8 @@ static int qcom_iommu_init_domain(struct iommu_domain *domain,
+ 		      ARM_SMMU_SCTLR_AFE | ARM_SMMU_SCTLR_TRE |
+ 		      ARM_SMMU_SCTLR_M | ARM_SMMU_SCTLR_S1_ASIDPNE |
+ 		      ARM_SMMU_SCTLR_CFCFG;
++		if (no_afe)
++			reg &= ~ARM_SMMU_SCTLR_AFE;
+ 
+ 		if (IS_ENABLED(CONFIG_CPU_BIG_ENDIAN))
+ 			reg |= ARM_SMMU_SCTLR_E;
+-- 
+2.56.1
+

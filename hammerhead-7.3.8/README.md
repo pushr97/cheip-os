@@ -20,5 +20,6 @@ come quelli del Nexus 4 nel ramo `mako-7.3.8`.
 | H4 | Come H3, più il clock del core della GPU (`OXILI_GFX3D_CLK`, avviato a 27 MHz) sulla SMMU della GPU: in H3 la prima lettura dei suoi registri resettava il telefono. Sperimentale |
 | H5 | Come H4, più la disposizione delle SMMU Qualcomm v1 per quella della GPU (compatibile `qcom,msm8974-smmu-v1`): i banchi di contesto stanno a +0x8000, non a +0x4000 come direbbe il registro ID1. Sperimentale |
 | H6 | Come H5, più tre adattamenti della SMMU della GPU presi dal driver di Google: niente AFE nel contesto (con AFE la GPU si bloccava su un fault di access flag), fault sull'interrupt di indice 1, SMMU sempre accesa dopo il probe (il risveglio resetta il telefono). Con H5 e questi valori scritti a mano la GPU ha eseguito il primo comando. Sperimentale |
+| H7 | Come H6, più i due contesti sicuri della IOMMU dello schermo (come nella RFC di Masney): senza, qcom_iommu salta l'inizializzazione delle tabelle sicure e il controller dello schermo legge i suoi indirizzi virtuali come fisici (il pannello mostrava la RAM da 0x2000). Più il parametro `qcom_iommu.no_afe` per le prove. Sperimentale |
 
 Il primo obiettivo di H2 è il driver `msm` che parte con la IOMMU: col 7.3 senza IOMMU si ferma.
