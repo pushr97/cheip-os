@@ -27,5 +27,6 @@ come quelli del Nexus 4 nel ramo `mako-7.3.8`.
 | H11 | Come H10, più `msm.scanout_1m`: buffer dello schermo a sezioni da 1 MB. Con H10 le righe spostate sono sparite, restano piccoli difetti esattamente sui confini delle pagine da 64 KiB (diagonali sullo schermo). Sperimentale |
 | H12 | Come H11, ma senza parametri sulla riga di comando: per `qcom,msm8974-iommu` qcom_iommu usa da sé tabelle v7s senza AFE, e mdp5 accende da sé i buffer dello schermo a sezioni da 1 MB quando trova l'MDP dell'8974 (con H11 l'autore ha visto il quadro perfetto). Sperimentale |
 | H13 | Come H12, più la batteria: nodo `simple-battery` con i valori di carica di Google (4352 mV, 1600 mA, fine carica 128 mA, precarica 256 mA; prima il bq24192 restava ai suoi 4208 mV e 2048 mA e diceva "carica completa" al 90 %) e la scala della percentuale del max17048 di Google (97,0 % = 100 %) |
+| H14 | Come H13, più l'audio: SLIMbus (controllore NGD e BAM), servizi audio dell'ADSP (APR, q6asm/q6adm/q6afe), clock del PM8941 per il codec, driver nuovo per il codec WCD9320 "Taiko" (altoparlante, capsula, cuffie, tre microfoni) e nodo della scheda audio "Nexus 5" |
 
 Il primo obiettivo di H2 è il driver `msm` che parte con la IOMMU: col 7.3 senza IOMMU si ferma.

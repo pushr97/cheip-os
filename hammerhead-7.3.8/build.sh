@@ -12,7 +12,7 @@ STAGE=$ROOT/.h-work/stage
 ART=$ROOT/h-artifacts
 TAG=v7.3.8
 COMMIT=5c986616994475d0e5f56f22dfddd2fadcd2c07b
-REV=H13
+REV=H14
 DTB=qcom-msm8974-lge-nexus5-hammerhead
 mkdir -p "$ART" "$OUT" "$STAGE" "$ROOT/.ccache-h"
 exec > >(tee "$ART/build.log") 2>&1
@@ -57,13 +57,17 @@ cp "$HERE/nura-6.16.12.config" "$OUT/.config"
 # "reboot bootloader" reaches fastboot.
 # H3: the generic ARM SMMU driver as a module, for the GPU IOMMU (loaded by
 # hand first, so a wrong description cannot stop the boot).
+# H14: sound: SLIMbus, the audio services of the ADSP, the WCD9320 codec and
+# the PM8941 clock divider (its master clock), all as modules.
 "$SRC/scripts/config" --file "$OUT/.config" \
     --set-str LOCALVERSION "-hammerhead-$REV" --disable LOCALVERSION_AUTO \
     --enable PSTORE --enable PSTORE_RAM --enable PSTORE_CONSOLE --enable PSTORE_PMSG \
     --module DRM_MSM --enable QCOM_IOMMU --enable MODULE_DECOMPRESS \
     --enable WATCHDOG --enable WATCHDOG_CORE --enable QCOM_WDT --enable WATCHDOG_SYSFS \
     --enable SOFTLOCKUP_DETECTOR --enable DETECT_HUNG_TASK --enable SYSCON_REBOOT_MODE \
-    --module ARM_SMMU
+    --module ARM_SMMU \
+    --module SLIMBUS --module SLIM_QCOM_NGD_CTRL --module QCOM_APR --module QCOM_SYSMON \
+    --module SND_SOC_QCOM --module SND_SOC_MSM8996 --module SND_SOC_WCD9320 --module SPMI_PMIC_CLKDIV
 make -C "$SRC" O="$OUT" CC="ccache clang" olddefconfig
 cp "$OUT/.config" "$ART/resolved.config"
 python3 "$SRC/scripts/diffconfig" "$HERE/nura-6.16.12.config" "$OUT/.config" | tee "$ART/config-diff.txt"
@@ -91,7 +95,8 @@ want={"PSTORE":"y","PSTORE_RAM":"y","PSTORE_CONSOLE":"y","PSTORE_PMSG":"y","DRM_
       "DRM_MSM_MDP5":"y","DRM_MSM_DSI":"y","QCOM_IOMMU":"y","MODULE_DECOMPRESS":"y",
       "WATCHDOG":"y","QCOM_WDT":"y","WATCHDOG_SYSFS":"y","SOFTLOCKUP_DETECTOR":"y",
       "DETECT_HUNG_TASK":"y","SYSCON_REBOOT_MODE":"y","ARM_DMA_USE_IOMMU":"y",
-      "ARM_SMMU":"m"}
+      "ARM_SMMU":"m","SLIMBUS":"m","SLIM_QCOM_NGD_CTRL":"m","QCOM_APR":"m","QCOM_SYSMON":"m",
+      "SND_SOC_QDSP6":"m","SND_SOC_MSM8996":"m","SND_SOC_WCD9320":"m","SPMI_PMIC_CLKDIV":"m"}
 for k,v in want.items():
     got=b.get("CONFIG_"+k,"n"); print(f"CONFIG_{k}: {got} (want {v})")
     if got!=v: bad.append("CONFIG_"+k)
@@ -123,12 +128,17 @@ grep -F 'qcom,msm-iommu-v1-sec' "$ART/hammerhead.dts"
 grep -F 'constant-charge-voltage-max-microvolt = ' "$ART/hammerhead.dts"
 grep -F 'monitored-battery' "$ART/hammerhead.dts"
 grep -F 'nexus,soc-full-permille = <0x3ca>;' "$ART/hammerhead.dts"
+# H14: sound
+grep -F 'slim-ngd@fe12f000' "$ART/hammerhead.dts"
+grep -F 'apr_audio_svc' "$ART/hammerhead.dts"
+grep -F 'qcom,msm8974-sndcard' "$ART/hammerhead.dts"
 llvm-strings "$OUT/vmlinux" > "$ROOT/.h-work/vmlinux-strings.txt"
 grep -F 'qcom-iommu-fault' "$ROOT/.h-work/vmlinux-strings.txt"
 make -C "$SRC" O="$OUT" CC="ccache clang" INSTALL_MOD_PATH="$STAGE" INSTALL_MOD_STRIP=1 modules_install
 find "$STAGE/lib/modules" -maxdepth 2 -type l \( -name build -o -name source \) -delete
 # Modules the first init needs: USB network, keys, touch, and the display tries.
-for mod in libcomposite usb_f_ncm u_ether usb_f_acm u_serial pm8941-pwrkey rmi_core rmi_i2c evdev msm simpledrm brcmfmac arm_smmu; do
+for mod in libcomposite usb_f_ncm u_ether usb_f_acm u_serial pm8941-pwrkey rmi_core rmi_i2c evdev msm simpledrm brcmfmac arm_smmu \
+    slim-qcom-ngd-ctrl apr snd-soc-wcd9320 snd-soc-apq8096 q6asm q6adm q6afe clk-spmi-pmic-div; do
     find "$STAGE" -type f \( -name "$mod.ko" -o -name "$mod.ko.zst" \) | tee "$ART/$mod-path.txt"
     test -s "$ART/$mod-path.txt"
 done

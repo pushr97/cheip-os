@@ -1,0 +1,66 @@
+From 2cf3fa06ab774b5848885cf9926dedd9c47cd760 Mon Sep 17 00:00:00 2001
+From: ProjectNexus <project-nexus@localhost>
+Date: Mon, 28 Dec 2026 16:49:44 +0100
+Subject: [PATCH 25/27] ASoC: qcom: apq8096: support MSM8974 with the WCD9320
+
+The SLIMbus setup of MSM8974 phones is the same as on APQ8096: slots 128
+and up for the codec's TX ports, 144 and up for RX, MCLK at 9.6 MHz. Add
+"qcom,msm8974-sndcard" with its own driver name for the mixer profiles,
+and keep the back end at 16 bits, the width set up in the WCD9320.
+---
+ sound/soc/qcom/apq8096.c | 14 +++++++++++++-
+ 1 file changed, 13 insertions(+), 1 deletion(-)
+
+diff --git a/sound/soc/qcom/apq8096.c b/sound/soc/qcom/apq8096.c
+index cfd6438..6c1044f 100644
+--- a/sound/soc/qcom/apq8096.c
++++ b/sound/soc/qcom/apq8096.c
+@@ -2,10 +2,12 @@
+ // Copyright (c) 2018, Linaro Limited
+ 
+ #include <linux/module.h>
++#include <linux/of.h>
+ #include <linux/platform_device.h>
+ #include <sound/soc.h>
+ #include <sound/soc-dapm.h>
+ #include <sound/pcm.h>
++#include <sound/pcm_params.h>
+ #include "common.h"
+ 
+ #define SLIM_MAX_TX_PORTS 16
+@@ -23,6 +25,14 @@ static int apq8096_be_hw_params_fixup(struct snd_soc_pcm_runtime *rtd,
+ 	rate->min = rate->max = 48000;
+ 	channels->min = channels->max = 2;
+ 
++	/* The WCD9320 capture ports are set up for 16 bit samples */
++	if (of_device_is_compatible(rtd->card->dev->of_node, "qcom,msm8974-sndcard")) {
++		struct snd_mask *fmt = hw_param_mask(params, SNDRV_PCM_HW_PARAM_FORMAT);
++
++		snd_mask_none(fmt);
++		snd_mask_set_format(fmt, SNDRV_PCM_FORMAT_S16_LE);
++	}
++
+ 	return 0;
+ }
+ 
+@@ -112,7 +122,8 @@ static int apq8096_platform_probe(struct platform_device *pdev)
+ 	if (!card)
+ 		return -ENOMEM;
+ 
+-	card->driver_name = "apq8096";
++	card->driver_name = of_device_is_compatible(dev->of_node, "qcom,msm8974-sndcard") ?
++			    "msm8974" : "apq8096";
+ 	card->dev = dev;
+ 	card->owner = THIS_MODULE;
+ 	dev_set_drvdata(dev, card);
+@@ -126,6 +137,7 @@ static int apq8096_platform_probe(struct platform_device *pdev)
+ 
+ static const struct of_device_id msm_snd_apq8096_dt_match[] = {
+ 	{.compatible = "qcom,apq8096-sndcard"},
++	{.compatible = "qcom,msm8974-sndcard"},
+ 	{}
+ };
+ 
+-- 
+2.56.1
+

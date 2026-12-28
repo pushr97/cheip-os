@@ -1,0 +1,137 @@
+From 3f9b37d48db3e1ff649fe6de7cdedbbb24e8b2d0 Mon Sep 17 00:00:00 2001
+From: ProjectNexus <project-nexus@localhost>
+Date: Mon, 28 Dec 2026 16:49:44 +0100
+Subject: [PATCH 26/27] ARM: dts: qcom: msm8974: add SLIMbus, APR audio
+ services and PM8941 clkdiv
+
+SLIMbus runs from the ADSP; the CPU is a satellite through the NGD
+controller at 0xfe12f000 and its BAM at 0xfe104000, with the message
+queues on pipes 3 and 4 as on MSM8996. The audio services of the ADSP
+answer on the SMD channel apr_audio_svc. The divided clock of the PM8941
+is the master clock of the codec. Addresses and interrupts from the
+downstream msm8974.dtsi.
+---
+ arch/arm/boot/dts/qcom/pm8941.dtsi       | 10 ++++
+ arch/arm/boot/dts/qcom/qcom-msm8974.dtsi | 71 ++++++++++++++++++++++++
+ 2 files changed, 81 insertions(+)
+
+diff --git a/arch/arm/boot/dts/qcom/pm8941.dtsi b/arch/arm/boot/dts/qcom/pm8941.dtsi
+index aca0052..a70a5f9 100644
+--- a/arch/arm/boot/dts/qcom/pm8941.dtsi
++++ b/arch/arm/boot/dts/qcom/pm8941.dtsi
+@@ -104,6 +104,16 @@
+ 			chg_otg: otg-vbus { };
+ 		};
+ 
++		pm8941_clkdiv: clock-controller@5b00 {
++			compatible = "qcom,spmi-clkdiv";
++			reg = <0x5b00>;
++			#clock-cells = <1>;
++			qcom,num-clkdivs = <1>;
++			clocks = <&xo_board>;
++			clock-names = "xo";
++			status = "disabled";
++		};
++
+ 		pm8941_gpios: gpio@c000 {
+ 			compatible = "qcom,pm8941-gpio", "qcom,spmi-gpio";
+ 			reg = <0xc000>;
+diff --git a/arch/arm/boot/dts/qcom/qcom-msm8974.dtsi b/arch/arm/boot/dts/qcom/qcom-msm8974.dtsi
+index c74e597..2faf0b1 100644
+--- a/arch/arm/boot/dts/qcom/qcom-msm8974.dtsi
++++ b/arch/arm/boot/dts/qcom/qcom-msm8974.dtsi
+@@ -11,6 +11,7 @@
+ #include <dt-bindings/power/qcom-rpmpd.h>
+ #include <dt-bindings/reset/qcom,gcc-msm8974.h>
+ #include <dt-bindings/reset/qcom,mmcc-msm8974.h>
++#include <dt-bindings/soc/qcom,apr.h>
+ 
+ / {
+ 	#address-cells = <1>;
+@@ -2304,6 +2305,29 @@
+ 			};
+ 		};
+ 
++		slimbam: dma-controller@fe104000 {
++			compatible = "qcom,bam-v1.4.0";
++			reg = <0xfe104000 0x20000>;
++			interrupts = <GIC_SPI 164 IRQ_TYPE_LEVEL_HIGH>;
++			num-channels = <31>;
++			#dma-cells = <1>;
++			qcom,controlled-remotely;
++			qcom,ee = <1>;
++			qcom,num-ees = <2>;
++			status = "disabled";
++		};
++
++		slim_msm: slim-ngd@fe12f000 {
++			compatible = "qcom,slim-ngd-v1.5.0";
++			reg = <0xfe12f000 0x35000>;
++			interrupts = <GIC_SPI 163 IRQ_TYPE_LEVEL_HIGH>;
++			dmas = <&slimbam 3>, <&slimbam 4>;
++			dma-names = "rx", "tx";
++			#address-cells = <1>;
++			#size-cells = <0>;
++			status = "disabled";
++		};
++
+ 		remoteproc_adsp: remoteproc@fe200000 {
+ 			compatible = "qcom,msm8974-adsp-pil";
+ 			reg = <0xfe200000 0x100>;
+@@ -2334,6 +2358,53 @@
+ 				mboxes = <&apcs 8>;
+ 				qcom,smd-edge = <1>;
+ 				label = "lpass";
++
++				apr {
++					compatible = "qcom,apr-v2";
++					qcom,smd-channels = "apr_audio_svc";
++					qcom,domain = <APR_DOMAIN_ADSP>;
++					#address-cells = <1>;
++					#size-cells = <0>;
++
++					service@3 {
++						compatible = "qcom,q6core";
++						reg = <APR_SVC_ADSP_CORE>;
++					};
++
++					q6afe: service@4 {
++						compatible = "qcom,q6afe";
++						reg = <APR_SVC_AFE>;
++
++						q6afedai: dais {
++							compatible = "qcom,q6afe-dais";
++							#address-cells = <1>;
++							#size-cells = <0>;
++							#sound-dai-cells = <1>;
++						};
++					};
++
++					q6asm: service@7 {
++						compatible = "qcom,q6asm";
++						reg = <APR_SVC_ASM>;
++
++						q6asmdai: dais {
++							compatible = "qcom,q6asm-dais";
++							#address-cells = <1>;
++							#size-cells = <0>;
++							#sound-dai-cells = <1>;
++						};
++					};
++
++					q6adm: service@8 {
++						compatible = "qcom,q6adm";
++						reg = <APR_SVC_ADM>;
++
++						q6routing: routing {
++							compatible = "qcom,q6adm-routing";
++							#sound-dai-cells = <0>;
++						};
++					};
++				};
+ 			};
+ 		};
+ 
+-- 
+2.56.1
+

@@ -1,0 +1,193 @@
+From e603e42589a57245874cc9a0fc400e0107ef6665 Mon Sep 17 00:00:00 2001
+From: ProjectNexus <project-nexus@localhost>
+Date: Mon, 28 Dec 2026 16:49:44 +0100
+Subject: [PATCH 27/27] ARM: dts: qcom: msm8974-hammerhead: add the sound card
+
+The Nexus 5 plays and records through a WCD9320 on SLIMbus: reset on
+GPIO 63, master clock at 9.6 MHz from the PM8941 divider on its GPIO 15,
+supplies from S2 (2.15 V), S3 (1.8 V) and L1 (1.225 V). All from the
+downstream device tree.
+---
+ .../qcom-msm8974-lge-nexus5-hammerhead.dts    | 136 ++++++++++++++++++
+ 1 file changed, 136 insertions(+)
+
+diff --git a/arch/arm/boot/dts/qcom/qcom-msm8974-lge-nexus5-hammerhead.dts b/arch/arm/boot/dts/qcom/qcom-msm8974-lge-nexus5-hammerhead.dts
+index 3a288f0..7e27c92 100644
+--- a/arch/arm/boot/dts/qcom/qcom-msm8974-lge-nexus5-hammerhead.dts
++++ b/arch/arm/boot/dts/qcom/qcom-msm8974-lge-nexus5-hammerhead.dts
+@@ -5,6 +5,8 @@
+ #include <dt-bindings/input/input.h>
+ #include <dt-bindings/leds/common.h>
+ #include <dt-bindings/pinctrl/qcom,pmic-gpio.h>
++#include <dt-bindings/sound/qcom,q6afe.h>
++#include <dt-bindings/sound/qcom,q6asm.h>
+ 
+ / {
+ 	model = "LG Nexus 5";
+@@ -77,6 +79,59 @@
+ 		enable-gpios = <&tlmm 60 GPIO_ACTIVE_HIGH>;
+ 	};
+ 
++	sound {
++		compatible = "qcom,msm8974-sndcard";
++		model = "Nexus 5";
++
++		mm1-dai-link {
++			link-name = "MultiMedia1";
++
++			cpu {
++				sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA1>;
++			};
++		};
++
++		mm2-dai-link {
++			link-name = "MultiMedia2";
++
++			cpu {
++				sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA2>;
++			};
++		};
++
++		slim-dai-link {
++			link-name = "SLIM Playback";
++
++			cpu {
++				sound-dai = <&q6afedai SLIMBUS_0_RX>;
++			};
++
++			platform {
++				sound-dai = <&q6routing>;
++			};
++
++			codec {
++				sound-dai = <&wcd9320 0>;
++			};
++		};
++
++		slimcap-dai-link {
++			link-name = "SLIM Capture";
++
++			cpu {
++				sound-dai = <&q6afedai SLIMBUS_0_TX>;
++			};
++
++			platform {
++				sound-dai = <&q6routing>;
++			};
++
++			codec {
++				sound-dai = <&wcd9320 1>;
++			};
++		};
++	};
++
+ 	vreg_boost: vreg-boost {
+ 		compatible = "regulator-fixed";
+ 
+@@ -329,7 +384,19 @@
+ 	vddio-supply = <&pm8941_l12>;
+ };
+ 
++&pm8941_clkdiv {
++	status = "okay";
++};
++
+ &pm8941_gpios {
++	codec_mclk_pin: codec-mclk-state {
++		pins = "gpio15";
++		function = PMIC_GPIO_FUNC_FUNC1;
++		bias-disable;
++		power-source = <PM8941_GPIO_S3>;
++		qcom,drive-strength = <PMIC_GPIO_STRENGTH_MED>;
++	};
++
+ 	gpio_keys_pin_a: gpio-keys-active-state {
+ 		pins = "gpio2", "gpio3";
+ 		function = "normal";
+@@ -400,6 +467,16 @@
+ 	};
+ };
+ 
++&q6asmdai {
++	dai@0 {
++		reg = <MSM_FRONTEND_DAI_MULTIMEDIA1>;
++	};
++
++	dai@1 {
++		reg = <MSM_FRONTEND_DAI_MULTIMEDIA2>;
++	};
++};
++
+ &remoteproc_adsp {
+ 	status = "okay";
+ };
+@@ -642,7 +719,66 @@
+ 	};
+ };
+ 
++&slimbam {
++	status = "okay";
++};
++
++&slim_msm {
++	pinctrl-names = "default";
++	pinctrl-0 = <&slimbus_pins>;
++
++	status = "okay";
++
++	slim@1 {
++		reg = <1>;
++		#address-cells = <2>;
++		#size-cells = <0>;
++
++		wcd9320_ifd: codec@0,0 {
++			compatible = "slim217,a0";
++			reg = <0 0>;
++		};
++
++		wcd9320: codec@1,0 {
++			compatible = "slim217,a0";
++			reg = <1 0>;
++
++			slim-ifc-dev = <&wcd9320_ifd>;
++			#sound-dai-cells = <1>;
++
++			clocks = <&pm8941_clkdiv 1>;
++			clock-names = "mclk";
++
++			reset-gpios = <&tlmm 63 GPIO_ACTIVE_LOW>;
++
++			vdd-buck-supply = <&pm8941_s2>;
++			vdd-tx-h-supply = <&pm8941_s3>;
++			vdd-rx-h-supply = <&pm8941_s3>;
++			vdd-px-supply = <&pm8941_s3>;
++			vdd-a-1p2v-supply = <&pm8941_l1>;
++			vdd-cx-supply = <&pm8941_l1>;
++
++			pinctrl-names = "default";
++			pinctrl-0 = <&codec_mclk_pin>, <&codec_reset_pin>;
++		};
++	};
++};
++
+ &tlmm {
++	slimbus_pins: slimbus-state {
++		pins = "gpio70", "gpio71";
++		function = "slimbus";
++		drive-strength = <8>;
++		bias-bus-hold;
++	};
++
++	codec_reset_pin: codec-reset-state {
++		pins = "gpio63";
++		function = "gpio";
++		drive-strength = <2>;
++		bias-disable;
++	};
++
+ 	sdc1_on: sdc1-on-state {
+ 		clk-pins {
+ 			pins = "sdc1_clk";
+-- 
+2.56.1
+
