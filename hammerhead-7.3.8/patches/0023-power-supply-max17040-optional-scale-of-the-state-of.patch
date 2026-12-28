@@ -1,0 +1,69 @@
+From ba11c1b0f9397d7a669cfabd57e7b320a1ca6817 Mon Sep 17 00:00:00 2001
+From: Project Nexus <project-nexus@localhost>
+Date: Mon, 28 Dec 2026 14:00:11 +0100
+Subject: [PATCH] power: supply: max17040: optional scale of the state of
+ charge
+
+On the Nexus 5 the downstream max17048 driver never reported the raw
+state of charge: full-soc 970 and empty-soc 10 (tenths of a percent)
+mapped 97.0 % to 100 % and 1.0 % to 0 %. Without the scale a full
+battery reads 97 %.
+
+Read the same two values as "nexus,soc-full-permille" and
+"nexus,soc-empty-permille" and, when both are given, report
+(raw - empty) / (full - empty), clamped to 0-100 %.
+---
+ drivers/power/supply/max17040_battery.c | 23 +++++++++++++++++++++++
+ 1 file changed, 23 insertions(+)
+
+diff --git a/drivers/power/supply/max17040_battery.c b/drivers/power/supply/max17040_battery.c
+index 16e42de..e7cc252 100644
+--- a/drivers/power/supply/max17040_battery.c
++++ b/drivers/power/supply/max17040_battery.c
+@@ -153,6 +153,13 @@ struct max17040_chip {
+ 	bool quirk_double_soc;
+ 	/* higher 8 bits for 17043+, 16 bits for 17040,41 */
+ 	u16 rcomp;
++	/*
++	 * Optional scale, in tenths of a percent of the raw SOC: soc_full
++	 * reads as 100 %, soc_empty as 0 % (Project Nexus, from the downstream
++	 * full-soc/empty-soc of the Nexus 5)
++	 */
++	u32 soc_full;
++	u32 soc_empty;
+ };
+ 
+ static int max17040_reset(struct max17040_chip *chip)
+@@ -210,6 +217,15 @@ static int max17040_get_soc(struct max17040_chip *chip)
+ 	if (ret)
+ 		return ret;
+ 
++	if (chip->soc_full > chip->soc_empty) {
++		/* the register counts 1/256 % (1/512 % with double-soc) */
++		int permille = (soc * 10) >> (chip->quirk_double_soc ? 9 : 8);
++
++		return clamp(DIV_ROUND_CLOSEST((permille - (int)chip->soc_empty) * 100,
++					       (int)(chip->soc_full - chip->soc_empty)),
++			     0, 100);
++	}
++
+ 	return soc >> (chip->quirk_double_soc ? 9 : 8);
+ }
+ 
+@@ -239,6 +255,13 @@ static int max17040_get_of_data(struct max17040_chip *chip)
+ 	chip->quirk_double_soc = device_property_read_bool(dev,
+ 							   "maxim,double-soc");
+ 
++	chip->soc_full = 0;
++	chip->soc_empty = 0;
++	device_property_read_u32(dev, "nexus,soc-full-permille", &chip->soc_full);
++	device_property_read_u32(dev, "nexus,soc-empty-permille", &chip->soc_empty);
++	if (chip->soc_full > 1000 || chip->soc_empty >= chip->soc_full)
++		chip->soc_full = chip->soc_empty = 0;
++
+ 	chip->low_soc_alert = MAX17040_ATHD_DEFAULT_POWER_UP;
+ 	device_property_read_u32(dev,
+ 				 "maxim,alert-low-soc-level",
+-- 
+2.56.1
+

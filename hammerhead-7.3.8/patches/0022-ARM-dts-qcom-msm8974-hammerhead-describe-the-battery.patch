@@ -1,0 +1,66 @@
+From b870bf9aab381c70d36378ac2ad636a52bceebc1 Mon Sep 17 00:00:00 2001
+From: Project Nexus <project-nexus@localhost>
+Date: Mon, 28 Dec 2026 13:59:46 +0100
+Subject: [PATCH] ARM: dts: qcom: msm8974-hammerhead: describe the battery
+
+The Nexus 5 battery charges to 4.35 V, but without a battery node the
+bq24192 keeps its defaults: 4.208 V and 2048 mA. The charger then
+reports "Full" at about 90 %, and on a wall charger it charges faster
+than the downstream kernel did.
+
+Add a simple-battery node with the downstream charger values (4352 mV,
+1600 mA, termination 128 mA, precharge 256 mA) as the charger's
+monitored battery, and the downstream fuel gauge scale (full-soc 970,
+empty-soc 10) for the max17048.
+---
+ .../qcom-msm8974-lge-nexus5-hammerhead.dts    | 20 +++++++++++++++++++
+ 1 file changed, 20 insertions(+)
+
+diff --git a/arch/arm/boot/dts/qcom/qcom-msm8974-lge-nexus5-hammerhead.dts b/arch/arm/boot/dts/qcom/qcom-msm8974-lge-nexus5-hammerhead.dts
+index facb7c4..3a288f0 100644
+--- a/arch/arm/boot/dts/qcom/qcom-msm8974-lge-nexus5-hammerhead.dts
++++ b/arch/arm/boot/dts/qcom/qcom-msm8974-lge-nexus5-hammerhead.dts
+@@ -11,6 +11,22 @@
+ 	compatible = "lge,hammerhead", "qcom,msm8974";
+ 	chassis-type = "handset";
+ 
++	/*
++	 * The BL-T9 battery (2300 mAh, 4.35 V). Charge values from the
++	 * downstream kernel (bq24192: vbat-max-mv 4352, chg-current-ma 1600,
++	 * term-current-ma 128, pre-chg-current-ma 256). Without them the
++	 * charger stops at its default 4.208 V, about 90 %.
++	 */
++	battery: battery {
++		compatible = "simple-battery";
++		voltage-max-design-microvolt = <4350000>;
++		charge-full-design-microamp-hours = <2300000>;
++		constant-charge-voltage-max-microvolt = <4352000>;
++		constant-charge-current-max-microamp = <1600000>;
++		charge-term-current-microamp = <128000>;
++		precharge-current-microamp = <256000>;
++	};
++
+ 	aliases {
+ 		mmc0 = &sdhc_1;
+ 		serial0 = &blsp1_uart1;
+@@ -113,6 +129,7 @@
+ 		interrupts-extended = <&spmi_bus 0 0xd5 0 IRQ_TYPE_EDGE_FALLING>;
+ 
+ 		omit-battery-class;
++		monitored-battery = <&battery>;
+ 
+ 		usb_otg_vbus: usb-otg-vbus { };
+ 	};
+@@ -123,6 +140,9 @@
+ 
+ 		maxim,double-soc;
+ 		maxim,rcomp = /bits/ 8 <0x4d>;
++		/* downstream full-soc 970, empty-soc 10: 97.0 % reads as 100 % */
++		nexus,soc-full-permille = <970>;
++		nexus,soc-empty-permille = <10>;
+ 
+ 		interrupt-parent = <&tlmm>;
+ 		interrupts = <9 IRQ_TYPE_LEVEL_LOW>;
+-- 
+2.56.1
+
