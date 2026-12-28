@@ -1,0 +1,114 @@
+From 58bd69448abb5e20092db08fb7ffc81ce5211bd1 Mon Sep 17 00:00:00 2001
+From: Project Nexus <project-nexus@localhost>
+Date: Mon, 28 Dec 2026 11:00:43 +0100
+Subject: [PATCH] drm/msm: add scanout_1m, scanout buffers in 1M sections
+
+With msm.scanout_64k=1 on a Nexus 5 the shifted scanlines are gone,
+but small glitches remain exactly where the fetch enters a new 64K
+page: they draw diagonals across the screen, one 64K boundary every
+15 lines and 64 pixels. Fewer boundaries means fewer glitches.
+
+With msm.scanout_1m=1 as well, round scanout objects up to 1M, try 1M
+chunks before 64K ones (each chunk aligned in the object as it is in
+the IOVA space), and align their IOVA to 1M, so the IOMMU can use 1M
+sections: a 1080x1920 XRGB8888 framebuffer then crosses 8 boundaries
+instead of about 128.
+---
+ drivers/gpu/drm/msm/msm_gem.c     | 19 ++++++++++++++++---
+ drivers/gpu/drm/msm/msm_gem.h     |  9 +++++++++
+ drivers/gpu/drm/msm/msm_gem_vma.c |  3 +--
+ 3 files changed, 26 insertions(+), 5 deletions(-)
+
+diff --git a/drivers/gpu/drm/msm/msm_gem.c b/drivers/gpu/drm/msm/msm_gem.c
+index 30057e5..1468ddb 100644
+--- a/drivers/gpu/drm/msm/msm_gem.c
++++ b/drivers/gpu/drm/msm/msm_gem.c
+@@ -190,6 +190,10 @@ bool msm_scanout_64k;
+ MODULE_PARM_DESC(scanout_64k, "Allocate scanout buffers in 64K chunks (default 0)");
+ module_param_named(scanout_64k, msm_scanout_64k, bool, 0444);
+ 
++bool msm_scanout_1m;
++MODULE_PARM_DESC(scanout_1m, "With scanout_64k, try 1M chunks first, 1M-aligned (default 0)");
++module_param_named(scanout_1m, msm_scanout_1m, bool, 0444);
++
+ /*
+  * Pages for a scanout buffer in naturally aligned 64K chunks (order-0
+  * pages for the tail, or when no chunk is free), so that the IOMMU can
+@@ -197,7 +201,7 @@ module_param_named(scanout_64k, msm_scanout_64k, bool, 0444);
+  */
+ static struct page **get_pages_64k(struct drm_gem_object *obj)
+ {
+-	const unsigned int order = get_order(SZ_64K);
++	static const unsigned int orders[] = { 8, 4 };	/* 1M, 64K */
+ 	size_t npages = obj->size >> PAGE_SHIFT, i = 0;
+ 	gfp_t gfp = GFP_HIGHUSER | __GFP_ZERO;
+ 	struct page **p;
+@@ -208,9 +212,14 @@ static struct page **get_pages_64k(struct drm_gem_object *obj)
+ 
+ 	while (i < npages) {
+ 		struct page *pg = NULL;
+-		unsigned int j, n = 1;
++		unsigned int j, k, n = 1;
++
++		for (k = msm_scanout_1m ? 0 : 1; k < ARRAY_SIZE(orders) && !pg; k++) {
++			unsigned int order = orders[k];
+ 
+-		if (npages - i >= (1U << order)) {
++			/* keep 1M chunks 1M-aligned in the object, as the IOVA is */
++			if (npages - i < (1U << order) || (i & ((1U << order) - 1)))
++				continue;
+ 			pg = alloc_pages(gfp | __GFP_NOWARN | __GFP_NORETRY, order);
+ 			if (pg) {
+ 				split_page(pg, order);
+@@ -1329,6 +1338,10 @@ msm_gem_new(struct drm_device *dev, size_t size, uint32_t flags,
+ 
+ 	size = PAGE_ALIGN(size);
+ 
++	/* whole 1M sections for scanout, see msm.scanout_1m */
++	if (msm_scanout_64k && msm_scanout_1m && (flags & MSM_BO_SCANOUT))
++		size = ALIGN(size, SZ_1M);
++
+ 	/* Disallow zero sized objects as they make the underlying
+ 	 * infrastructure grumpy
+ 	 */
+diff --git a/drivers/gpu/drm/msm/msm_gem.h b/drivers/gpu/drm/msm/msm_gem.h
+index 96fbc33..aaa69b4 100644
+--- a/drivers/gpu/drm/msm/msm_gem.h
++++ b/drivers/gpu/drm/msm/msm_gem.h
+@@ -506,10 +506,19 @@ void msm_submit_retire(struct msm_gem_submit *submit);
+  * large mappings.
+  */
+ extern bool msm_scanout_64k;
++extern bool msm_scanout_1m;
+ 
+ static inline bool msm_gem_scanout_64k(struct msm_gem_object *msm_obj)
+ {
+ 	return msm_scanout_64k && (msm_obj->flags & MSM_BO_SCANOUT);
+ }
+ 
++/* IOVA alignment for a scanout object: 1M sections or 64K pages */
++static inline u64 msm_gem_scanout_align(struct msm_gem_object *msm_obj)
++{
++	if (!msm_gem_scanout_64k(msm_obj))
++		return PAGE_SIZE;
++	return (msm_scanout_1m && msm_obj->base.size >= SZ_1M) ? SZ_1M : SZ_64K;
++}
++
+ #endif /* __MSM_GEM_H__ */
+diff --git a/drivers/gpu/drm/msm/msm_gem_vma.c b/drivers/gpu/drm/msm/msm_gem_vma.c
+index 009cce0..ff03099 100644
+--- a/drivers/gpu/drm/msm/msm_gem_vma.c
++++ b/drivers/gpu/drm/msm/msm_gem_vma.c
+@@ -390,8 +390,7 @@ msm_gem_vma_new(struct drm_gpuvm *gpuvm, struct drm_gem_object *obj,
+ 		BUG_ON(!obj);  /* NULL mappings not valid for kernel managed VM */
+ 		ret = drm_mm_insert_node_in_range(&vm->mm, &vma->node,
+ 						obj->size,
+-						msm_gem_scanout_64k(to_msm_bo(obj)) ?
+-						SZ_64K : PAGE_SIZE, 0,
++						msm_gem_scanout_align(to_msm_bo(obj)), 0,
+ 						range_start, range_end, 0);
+ 
+ 		if (ret)
+-- 
+2.56.1
+

@@ -24,5 +24,6 @@ come quelli del Nexus 4 nel ramo `mako-7.3.8`.
 | H8 | Come H7, più il parametro `qcom_iommu.v7s` (tabelle short-descriptor, come il kernel di Google per l'8974): con H7 lo schermo passa finalmente dalla IOMMU, ma con le tabelle LPAE prende un fault di access flag alla prima pagina, con o senza AFE. Sperimentale |
 | H9 | Come H8, più il parametro `msm.smp_nlines`: con H8 (`qcom_iommu.v7s=1 qcom_iommu.no_afe=1`) lo schermo mostra finalmente l'immagine, ma una riga ogni 16 è spostata a sinistra; si prova se dipende dal margine di lettura del controller. Sperimentale |
 | H10 | Come H9, più pagine grandi per lo schermo: con `qcom_iommu.v7s=1` la IOMMU dello schermo accetta 64K/1M/16M, e `msm.scanout_64k=1` alloca i buffer dello schermo a blocchi da 64 KiB, allineati. Su H9 le righe sbagliate erano esattamente quelle che toccano due pagine da 4 KiB nuove (provato cambiando il passo). Sperimentale |
+| H11 | Come H10, più `msm.scanout_1m`: buffer dello schermo a sezioni da 1 MB. Con H10 le righe spostate sono sparite, restano piccoli difetti esattamente sui confini delle pagine da 64 KiB (diagonali sullo schermo). Sperimentale |
 
 Il primo obiettivo di H2 è il driver `msm` che parte con la IOMMU: col 7.3 senza IOMMU si ferma.
