@@ -4,6 +4,7 @@ on:
     branches: [hammerhead-7.3.8]
     paths:
       - 'hammerhead-7.3.8/lk2nd.sh'
+      - 'hammerhead-7.3.8/lk2nd-patches/**'
       - '.github/workflows/hammerhead-lk2nd.yml'
   workflow_dispatch:
 permissions:
