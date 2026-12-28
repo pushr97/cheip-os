@@ -1,0 +1,55 @@
+From 23c7d9fde6ce9d088ce00504705ab1a0ea7cff2f Mon Sep 17 00:00:00 2001
+From: Project Nexus <project-nexus@localhost>
+Date: Mon, 28 Dec 2026 09:40:14 +0100
+Subject: [PATCH] drm/msm/mdp5: add an smp_nlines parameter
+
+On a Nexus 5 (MSM8974) with scanout going through the MDP IOMMU, one
+line in every 16 of a 1080x1920 XRGB8888 framebuffer (pitch 4352, so
+one line in 16 starts on a 4 KiB page boundary) comes out shifted left
+by a few tens of pixels. Two lines of SMP buffering may not cover the
+page table walks; let the number of lines be raised for testing.
+The default is unchanged.
+---
+ drivers/gpu/drm/msm/disp/mdp5/mdp5_smp.c | 12 +++++++++++-
+ 1 file changed, 11 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/gpu/drm/msm/disp/mdp5/mdp5_smp.c b/drivers/gpu/drm/msm/disp/mdp5/mdp5_smp.c
+index 890d2f3..843d20d 100644
+--- a/drivers/gpu/drm/msm/disp/mdp5/mdp5_smp.c
++++ b/drivers/gpu/drm/msm/disp/mdp5/mdp5_smp.c
+@@ -8,6 +8,8 @@
+ #include <drm/drm_fourcc.h>
+ #include <drm/drm_util.h>
+ 
++#include <linux/moduleparam.h>
++
+ #include "mdp5_kms.h"
+ #include "mdp5_smp.h"
+ 
+@@ -113,6 +115,14 @@ static void set_fifo_thresholds(struct mdp5_smp *smp,
+  * decimated width.  Ie. SMP buffering sits downstream of decimation (which
+  * presumably happens during the dma from scanout buffer).
+  */
++/*
++ * Lines of latency buffering per plane. With scanout going through an
++ * IOMMU (MSM8974), two lines may not cover a page table walk.
++ */
++static int smp_nlines = 2;
++module_param(smp_nlines, int, 0644);
++MODULE_PARM_DESC(smp_nlines, "Lines of SMP buffering per plane (default 2)");
++
+ uint32_t mdp5_smp_calculate(struct mdp5_smp *smp,
+ 		const struct msm_format *format,
+ 		u32 width, bool hdecim)
+@@ -125,7 +135,7 @@ uint32_t mdp5_smp_calculate(struct mdp5_smp *smp,
+ 	hsub = info->hsub;
+ 
+ 	/* different if BWC (compressed framebuffer?) enabled: */
+-	nlines = 2;
++	nlines = clamp(smp_nlines, 1, 16);
+ 
+ 	/* Newer MDPs have split/packing logic, which fetches sub-sampled
+ 	 * U and V components (splits them from Y if necessary) and packs
+-- 
+2.56.1
+

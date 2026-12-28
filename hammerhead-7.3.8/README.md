@@ -22,5 +22,6 @@ come quelli del Nexus 4 nel ramo `mako-7.3.8`.
 | H6 | Come H5, più tre adattamenti della SMMU della GPU presi dal driver di Google: niente AFE nel contesto (con AFE la GPU si bloccava su un fault di access flag), fault sull'interrupt di indice 1, SMMU sempre accesa dopo il probe (il risveglio resetta il telefono). Con H5 e questi valori scritti a mano la GPU ha eseguito il primo comando. Sperimentale |
 | H7 | Come H6, più i due contesti sicuri della IOMMU dello schermo (come nella RFC di Masney): senza, qcom_iommu salta l'inizializzazione delle tabelle sicure e il controller dello schermo legge i suoi indirizzi virtuali come fisici (il pannello mostrava la RAM da 0x2000). Più il parametro `qcom_iommu.no_afe` per le prove. Sperimentale |
 | H8 | Come H7, più il parametro `qcom_iommu.v7s` (tabelle short-descriptor, come il kernel di Google per l'8974): con H7 lo schermo passa finalmente dalla IOMMU, ma con le tabelle LPAE prende un fault di access flag alla prima pagina, con o senza AFE. Sperimentale |
+| H9 | Come H8, più il parametro `msm.smp_nlines`: con H8 (`qcom_iommu.v7s=1 qcom_iommu.no_afe=1`) lo schermo mostra finalmente l'immagine, ma una riga ogni 16 è spostata a sinistra; si prova se dipende dal margine di lettura del controller. Sperimentale |
 
 Il primo obiettivo di H2 è il driver `msm` che parte con la IOMMU: col 7.3 senza IOMMU si ferma.
