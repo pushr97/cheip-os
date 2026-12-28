@@ -1,0 +1,113 @@
+From e2b1f8e729b64a94330ad1e4d42f50d4a3eb3299 Mon Sep 17 00:00:00 2001
+From: Project Nexus <project-nexus@localhost>
+Date: Mon, 28 Dec 2026 11:45:20 +0100
+Subject: [PATCH] iommu/qcom: drive the MSM8974 IOMMUs like the downstream
+ kernel
+
+On a Nexus 5 the MDP IOMMU only translates scanout correctly with
+short-descriptor page tables and without SCTLR.AFE, which is what the
+downstream MSM8974 kernel always did (qcom_iommu.v7s=1 and
+qcom_iommu.no_afe=1). Make those per-device settings, on by default for
+"qcom,msm8974-iommu"; the parameters still turn them on elsewhere.
+---
+ drivers/iommu/arm/arm-smmu/qcom_iommu.c | 27 ++++++++++++++++++-------
+ 1 file changed, 20 insertions(+), 7 deletions(-)
+
+diff --git a/drivers/iommu/arm/arm-smmu/qcom_iommu.c b/drivers/iommu/arm/arm-smmu/qcom_iommu.c
+index 8a2ea9a..06a084a 100644
+--- a/drivers/iommu/arm/arm-smmu/qcom_iommu.c
++++ b/drivers/iommu/arm/arm-smmu/qcom_iommu.c
+@@ -52,6 +52,8 @@ struct qcom_iommu_dev {
+ 	void __iomem		*local_base;
+ 	u32			 sec_id;
+ 	u8			 max_asid;
++	bool			 v7s;	/* short-descriptor page tables */
++	bool			 no_afe;	/* no SCTLR.AFE in the context banks */
+ 	struct qcom_iommu_ctx	*ctxs[];   /* indexed by asid */
+ };
+ 
+@@ -87,7 +89,7 @@ static const struct iommu_ops qcom_iommu_ops;
+  */
+ static bool no_afe;
+ module_param(no_afe, bool, 0444);
+-MODULE_PARM_DESC(no_afe, "Do not set SCTLR.AFE in the context banks");
++MODULE_PARM_DESC(no_afe, "Do not set SCTLR.AFE in the context banks (always on MSM8974)");
+ 
+ /*
+  * The downstream MSM8974 kernel walks its IOMMUs with short descriptors
+@@ -96,7 +98,7 @@ MODULE_PARM_DESC(no_afe, "Do not set SCTLR.AFE in the context banks");
+  */
+ static bool v7s;
+ module_param(v7s, bool, 0444);
+-MODULE_PARM_DESC(v7s, "Use short-descriptor (ARMv7) page tables");
++MODULE_PARM_DESC(v7s, "Use short-descriptor (ARMv7) page tables (always on MSM8974)");
+ 
+ static struct qcom_iommu_ctx * to_ctx(struct qcom_iommu_domain *d, unsigned asid)
+ {
+@@ -258,9 +260,9 @@ static int qcom_iommu_init_domain(struct iommu_domain *domain,
+ 	qcom_domain->iommu = qcom_iommu;
+ 	qcom_domain->fwspec = fwspec;
+ 
+-	if (v7s)
++	if (qcom_iommu->v7s)
+ 		pgtbl_cfg.oas = 32;
+-	pgtbl_ops = alloc_io_pgtable_ops(v7s ? ARM_V7S : ARM_32_LPAE_S1,
++	pgtbl_ops = alloc_io_pgtable_ops(qcom_iommu->v7s ? ARM_V7S : ARM_32_LPAE_S1,
+ 					 &pgtbl_cfg, qcom_domain);
+ 	if (!pgtbl_ops) {
+ 		dev_err(qcom_iommu->dev, "failed to allocate pagetable ops\n");
+@@ -296,7 +298,7 @@ static int qcom_iommu_init_domain(struct iommu_domain *domain,
+ 		iommu_writel(ctx, ARM_SMMU_CB_FAR, 0);
+ 		iommu_writel(ctx, ARM_SMMU_CB_FSR, ARM_SMMU_CB_FSR_FAULT);
+ 
+-		if (v7s) {
++		if (qcom_iommu->v7s) {
+ 			/* AArch32 short descriptors, as arm-smmu programs them */
+ 			iommu_writel(ctx, ARM_SMMU_CB_TTBR0,
+ 				     pgtbl_cfg.arm_v7s_cfg.ttbr);
+@@ -333,7 +335,7 @@ static int qcom_iommu_init_domain(struct iommu_domain *domain,
+ 		      ARM_SMMU_SCTLR_AFE | ARM_SMMU_SCTLR_TRE |
+ 		      ARM_SMMU_SCTLR_M | ARM_SMMU_SCTLR_S1_ASIDPNE |
+ 		      ARM_SMMU_SCTLR_CFCFG;
+-		if (no_afe)
++		if (qcom_iommu->no_afe)
+ 			reg &= ~ARM_SMMU_SCTLR_AFE;
+ 
+ 		if (IS_ENABLED(CONFIG_CPU_BIG_ENDIAN))
+@@ -360,6 +362,7 @@ out_unlock:
+ 
+ static struct iommu_domain *qcom_iommu_domain_alloc_paging(struct device *dev)
+ {
++	struct qcom_iommu_dev *qcom_iommu = dev_iommu_priv_get(dev);
+ 	struct qcom_iommu_domain *qcom_domain;
+ 
+ 	/*
+@@ -378,7 +381,7 @@ static struct iommu_domain *qcom_iommu_domain_alloc_paging(struct device *dev)
+ 	 * pages breaks on MSM8974 (lines that need two new translations
+ 	 * come out shifted), so let large mappings through with v7s.
+ 	 */
+-	qcom_domain->domain.pgsize_bitmap = v7s ?
++	qcom_domain->domain.pgsize_bitmap = (qcom_iommu && qcom_iommu->v7s) ?
+ 		(SZ_4K | SZ_64K | SZ_1M | SZ_16M) : SZ_4K;
+ 
+ 	return &qcom_domain->domain;
+@@ -873,6 +876,16 @@ static int qcom_iommu_device_probe(struct platform_device *pdev)
+ 		return -ENODEV;
+ 	}
+ 
++	/*
++	 * The MSM8974 IOMMUs only work the way the downstream kernel drives
++	 * them: short-descriptor page tables (long descriptors take access
++	 * flag faults) and no SCTLR.AFE.
++	 */
++	qcom_iommu->v7s = v7s ||
++		of_device_is_compatible(dev->of_node, "qcom,msm8974-iommu");
++	qcom_iommu->no_afe = no_afe ||
++		of_device_is_compatible(dev->of_node, "qcom,msm8974-iommu");
++
+ 	if (qcom_iommu_has_secure_context(qcom_iommu)) {
+ 		ret = qcom_iommu_sec_ptbl_init(dev);
+ 		if (ret) {
+-- 
+2.56.1
+

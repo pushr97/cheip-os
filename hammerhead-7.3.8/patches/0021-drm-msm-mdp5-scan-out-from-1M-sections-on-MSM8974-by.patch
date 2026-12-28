@@ -1,0 +1,117 @@
+From d46d22f79389946eeaf32c53396a411b416d0561 Mon Sep 17 00:00:00 2001
+From: Project Nexus <project-nexus@localhost>
+Date: Mon, 28 Dec 2026 11:45:33 +0100
+Subject: [PATCH] drm/msm/mdp5: scan out from 1M sections on MSM8974 by default
+
+On a Nexus 5 the MDP IOMMU garbles scanout where the fetch enters a
+new page: one line in 16 shifted with 4K pages, small glitches on
+every 64K boundary with 64K pages, a clean picture with 1M sections
+(msm.scanout_64k=1 msm.scanout_1m=1).
+
+Make both parameters tri-state (-1 auto, the default) and let mdp5
+turn them on when it finds the MSM8974 MDP, before fbdev allocates its
+framebuffer.
+---
+ drivers/gpu/drm/msm/disp/mdp5/mdp5_kms.c | 12 ++++++++++++
+ drivers/gpu/drm/msm/msm_gem.c            | 17 +++++++++--------
+ drivers/gpu/drm/msm/msm_gem.h            |  8 ++++----
+ 3 files changed, 25 insertions(+), 12 deletions(-)
+
+diff --git a/drivers/gpu/drm/msm/disp/mdp5/mdp5_kms.c b/drivers/gpu/drm/msm/disp/mdp5/mdp5_kms.c
+index 3934cd0..a0be14d 100644
+--- a/drivers/gpu/drm/msm/disp/mdp5/mdp5_kms.c
++++ b/drivers/gpu/drm/msm/disp/mdp5/mdp5_kms.c
+@@ -735,6 +735,18 @@ static int mdp5_init(struct platform_device *pdev, struct drm_device *dev)
+ 	config = mdp5_cfg_get_config(mdp5_kms->cfg);
+ 	mdp5_kms->caps = config->hw->mdp.caps;
+ 
++	/*
++	 * The MSM8974 MDP IOMMU garbles scanout where the fetch enters a new
++	 * 4K or 64K page: scan out from 1M sections unless told otherwise
++	 * (msm.scanout_64k, msm.scanout_1m). Decided before fbdev allocates.
++	 */
++	if (!strcmp(config->hw->name, "msm8x74")) {
++		if (msm_scanout_64k < 0)
++			msm_scanout_64k = 1;
++		if (msm_scanout_1m < 0)
++			msm_scanout_1m = 1;
++	}
++
+ 	/* TODO: compute core clock rate at runtime */
+ 	clk_set_rate(mdp5_kms->core_clk, config->hw->max_clk);
+ 
+diff --git a/drivers/gpu/drm/msm/msm_gem.c b/drivers/gpu/drm/msm/msm_gem.c
+index 1468ddb..22d7a8b 100644
+--- a/drivers/gpu/drm/msm/msm_gem.c
++++ b/drivers/gpu/drm/msm/msm_gem.c
+@@ -186,13 +186,14 @@ static void update_lru(struct drm_gem_object *obj)
+ 	mutex_unlock(&dev->gem_lru_mutex);
+ }
+ 
+-bool msm_scanout_64k;
+-MODULE_PARM_DESC(scanout_64k, "Allocate scanout buffers in 64K chunks (default 0)");
+-module_param_named(scanout_64k, msm_scanout_64k, bool, 0444);
++/* -1: decided by the display driver (on for MSM8974), 0: off, 1: on */
++int msm_scanout_64k = -1;
++MODULE_PARM_DESC(scanout_64k, "Allocate scanout buffers in 64K chunks (-1 auto, 0 off, 1 on)");
++module_param_named(scanout_64k, msm_scanout_64k, int, 0444);
+ 
+-bool msm_scanout_1m;
+-MODULE_PARM_DESC(scanout_1m, "With scanout_64k, try 1M chunks first, 1M-aligned (default 0)");
+-module_param_named(scanout_1m, msm_scanout_1m, bool, 0444);
++int msm_scanout_1m = -1;
++MODULE_PARM_DESC(scanout_1m, "With scanout_64k, try 1M chunks first, 1M-aligned (-1 auto, 0 off, 1 on)");
++module_param_named(scanout_1m, msm_scanout_1m, int, 0444);
+ 
+ /*
+  * Pages for a scanout buffer in naturally aligned 64K chunks (order-0
+@@ -214,7 +215,7 @@ static struct page **get_pages_64k(struct drm_gem_object *obj)
+ 		struct page *pg = NULL;
+ 		unsigned int j, k, n = 1;
+ 
+-		for (k = msm_scanout_1m ? 0 : 1; k < ARRAY_SIZE(orders) && !pg; k++) {
++		for (k = msm_scanout_1m > 0 ? 0 : 1; k < ARRAY_SIZE(orders) && !pg; k++) {
+ 			unsigned int order = orders[k];
+ 
+ 			/* keep 1M chunks 1M-aligned in the object, as the IOVA is */
+@@ -1339,7 +1340,7 @@ msm_gem_new(struct drm_device *dev, size_t size, uint32_t flags,
+ 	size = PAGE_ALIGN(size);
+ 
+ 	/* whole 1M sections for scanout, see msm.scanout_1m */
+-	if (msm_scanout_64k && msm_scanout_1m && (flags & MSM_BO_SCANOUT))
++	if (msm_scanout_64k > 0 && msm_scanout_1m > 0 && (flags & MSM_BO_SCANOUT))
+ 		size = ALIGN(size, SZ_1M);
+ 
+ 	/* Disallow zero sized objects as they make the underlying
+diff --git a/drivers/gpu/drm/msm/msm_gem.h b/drivers/gpu/drm/msm/msm_gem.h
+index aaa69b4..e877680 100644
+--- a/drivers/gpu/drm/msm/msm_gem.h
++++ b/drivers/gpu/drm/msm/msm_gem.h
+@@ -505,12 +505,12 @@ void msm_submit_retire(struct msm_gem_submit *submit);
+  * copes with one new translation per scanline (MSM8974 MDP IOMMU) gets
+  * large mappings.
+  */
+-extern bool msm_scanout_64k;
+-extern bool msm_scanout_1m;
++extern int msm_scanout_64k;
++extern int msm_scanout_1m;
+ 
+ static inline bool msm_gem_scanout_64k(struct msm_gem_object *msm_obj)
+ {
+-	return msm_scanout_64k && (msm_obj->flags & MSM_BO_SCANOUT);
++	return msm_scanout_64k > 0 && (msm_obj->flags & MSM_BO_SCANOUT);
+ }
+ 
+ /* IOVA alignment for a scanout object: 1M sections or 64K pages */
+@@ -518,7 +518,7 @@ static inline u64 msm_gem_scanout_align(struct msm_gem_object *msm_obj)
+ {
+ 	if (!msm_gem_scanout_64k(msm_obj))
+ 		return PAGE_SIZE;
+-	return (msm_scanout_1m && msm_obj->base.size >= SZ_1M) ? SZ_1M : SZ_64K;
++	return (msm_scanout_1m > 0 && msm_obj->base.size >= SZ_1M) ? SZ_1M : SZ_64K;
+ }
+ 
+ #endif /* __MSM_GEM_H__ */
+-- 
+2.56.1
+
