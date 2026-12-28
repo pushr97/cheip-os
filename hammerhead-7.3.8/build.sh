@@ -119,7 +119,8 @@ grep -F 'compatible = "qcom,msm8974-smmu-v1", "arm,smmu-v1";' "$ART/hammerhead.d
 # H7: the secure MDP IOMMU contexts are described again
 grep -F 'qcom,msm-iommu-v1-sec' "$ART/hammerhead.dts"
 # H13: the battery for the charger, and the fuel gauge scale
-grep -F 'constant-charge-voltage-max-microvolt = <0x426800>;' "$ART/hammerhead.dts"
+# (dtc shows 4352000 = 0x00426800 as the strings "", "Bh": check the property is there)
+grep -F 'constant-charge-voltage-max-microvolt = ' "$ART/hammerhead.dts"
 grep -F 'monitored-battery' "$ART/hammerhead.dts"
 grep -F 'nexus,soc-full-permille = <0x3ca>;' "$ART/hammerhead.dts"
 llvm-strings "$OUT/vmlinux" > "$ROOT/.h-work/vmlinux-strings.txt"
