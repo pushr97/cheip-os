@@ -1,0 +1,95 @@
+From 74973faa8fff613cb7309b02825da8004f1efd3d Mon Sep 17 00:00:00 2001
+From: Project Nexus <project-nexus@localhost>
+Date: Mon, 28 Dec 2026 06:50:26 +0100
+Subject: [PATCH] iommu/arm-smmu: MSM8974 GPU SMMU: no AFE, faults on IRPTNDX
+ 1, stay on
+
+Three more differences from the downstream driver, found on a Nexus 5
+with the GPU running a CP_MEM_WRITE through this SMMU:
+
+- with SCTLR.AFE set, the GPU's first fetch through the SMMU takes an
+  access flag fault although the page table entry has AF set, and the
+  GPU hangs; downstream never sets AFE, and without it the write lands;
+- context faults only reach the kernel through interrupt index 1
+  (downstream: CBAR.IRPTNDX = 1); offer the single context interrupt as
+  index 0 and 1, and give every context index 1;
+- after a runtime suspend, the first register access of the resume
+  resets the SoC; keep the SMMU powered once probed until the resume
+  sequence is understood.
+---
+ drivers/iommu/arm/arm-smmu/arm-smmu-impl.c | 47 ++++++++++++++++++++++
+ 1 file changed, 47 insertions(+)
+
+diff --git a/drivers/iommu/arm/arm-smmu/arm-smmu-impl.c b/drivers/iommu/arm/arm-smmu/arm-smmu-impl.c
+index 30c5c93..054ca12 100644
+--- a/drivers/iommu/arm/arm-smmu/arm-smmu-impl.c
++++ b/drivers/iommu/arm/arm-smmu/arm-smmu-impl.c
+@@ -6,6 +6,7 @@
+ 
+ #include <linux/bitfield.h>
+ #include <linux/of.h>
++#include <linux/pm_runtime.h>
+ #include <linux/sizes.h>
+ 
+ #include "arm-smmu.h"
+@@ -64,11 +65,57 @@ static int qcom_msm8974_smmu_v1_cfg_probe(struct arm_smmu_device *smmu)
+ 	smmu->numpage = SZ_32K >> smmu->pgshift;
+ 	dev_notice(smmu->dev, "\tcontext banks at offset 0x%x (MSM IOMMUv1 layout)\n",
+ 		   smmu->numpage << smmu->pgshift);
++
++	/*
++	 * Context faults only reach the kernel through interrupt index 1
++	 * (the downstream driver sets CBAR.IRPTNDX = 1, "route page faults
++	 * to the non-secure interrupt"); with index 0 they never fire. The
++	 * same line serves both indexes, so offer it twice.
++	 */
++	if (smmu->num_context_irqs == 1) {
++		unsigned int *irqs = devm_kcalloc(smmu->dev, 2, sizeof(*irqs),
++						  GFP_KERNEL);
++
++		if (!irqs)
++			return -ENOMEM;
++		irqs[0] = irqs[1] = smmu->irqs[0];
++		smmu->irqs = irqs;
++		smmu->num_context_irqs = 2;
++	}
++
++	/*
++	 * Powering this SMMU down and up again resets the SoC on its first
++	 * register access after the resume, while the first power-up at
++	 * probe works. Until the resume sequence is understood, keep it
++	 * powered once probed.
++	 */
++	pm_runtime_forbid(smmu->dev);
+ 	return 0;
+ }
+ 
++static int qcom_msm8974_smmu_v1_init_context(struct arm_smmu_domain *smmu_domain,
++		struct io_pgtable_cfg *pgtbl_cfg, struct device *dev)
++{
++	smmu_domain->cfg.irptndx = 1;
++	return 0;
++}
++
++static void qcom_msm8974_smmu_v1_write_sctlr(struct arm_smmu_device *smmu,
++					     int idx, u32 reg)
++{
++	/*
++	 * The downstream driver never sets AFE. With it set, the GPU's first
++	 * fetch through the SMMU takes an access flag fault although the
++	 * page table entry has AF set, and the GPU hangs.
++	 */
++	reg &= ~ARM_SMMU_SCTLR_AFE;
++	arm_smmu_cb_write(smmu, idx, ARM_SMMU_CB_SCTLR, reg);
++}
++
+ static const struct arm_smmu_impl qcom_msm8974_smmu_v1_impl = {
+ 	.cfg_probe = qcom_msm8974_smmu_v1_cfg_probe,
++	.init_context = qcom_msm8974_smmu_v1_init_context,
++	.write_sctlr = qcom_msm8974_smmu_v1_write_sctlr,
+ };
+ 
+ struct cavium_smmu {
+-- 
+2.56.1
+
