@@ -11,7 +11,7 @@ STAGE=$ROOT/.k1-work/stage
 ART=$ROOT/k1-artifacts
 TAG=v7.3.8
 COMMIT=5c986616994475d0e5f56f22dfddd2fadcd2c07b
-REV=K116
+REV=K117
 mkdir -p "$ART" "$OUT" "$STAGE" "$ROOT/.ccache-k1"
 exec > >(tee "$ART/build.log") 2>&1
 
@@ -40,14 +40,14 @@ git -C "$SRC" log --oneline "$COMMIT"..HEAD | tee "$ART/patches-applied.txt"
 
 export ARCH=arm LLVM=1 KBUILD_BUILD_USER=project-mako KBUILD_BUILD_HOST=$REV
 # The tree is a git clone with the series on top of the tag: without this,
-# scripts/setlocalversion appends "+" to the release (7.3.8-...-K1+).
+# scripts/setlocalversion appends "+" to the release (7.3.8-mako-K117+).
 export LOCALVERSION=
 export CCACHE_DIR="$ROOT/.ccache-k1"
 export CCACHE_COMPILERCHECK=content
 ccache --max-size=2G
 cp "$HERE/R23-original.config" "$OUT/.config"
 "$SRC/scripts/config" --file "$OUT/.config" \
-    --set-str LOCALVERSION "-postmarketos-qcom-apq8064-$REV" --disable LOCALVERSION_AUTO \
+    --set-str LOCALVERSION "-mako-$REV" --disable LOCALVERSION_AUTO \
     --module DRM_PANEL_LGIT_MAKO --module BACKLIGHT_MAKO_LM3530 --module HW_RANDOM_QCOM \
     --enable QCOM_PM8XXX_XOADC --enable SENSORS_IIO_HWMON --enable CHARGER_QCOM_PM8921 \
     --module BT_QCOMSMD --module BT_RFCOMM --enable BT_RFCOMM_TTY \
@@ -93,7 +93,7 @@ if b.get("CONFIG_SYSCTL")!="y": bad.append("CONFIG_SYSCTL")
 if bad: raise SystemExit("Critical configuration changed: "+", ".join(bad))
 PY
 release=$(make -s -C "$SRC" O="$OUT" CC="ccache clang" kernelrelease)
-[[ "$release" == 7.3.8*$REV ]]
+[[ "$release" == "7.3.8-mako-$REV" ]]
 printf '%s\n' "$release" > "$ART/kernelrelease.txt"
 df -h "$ROOT"
 make -C "$SRC" O="$OUT" CC="ccache clang" -j"$(nproc)" zImage modules qcom/qcom-apq8064-lg-nexus4-mako.dtb
