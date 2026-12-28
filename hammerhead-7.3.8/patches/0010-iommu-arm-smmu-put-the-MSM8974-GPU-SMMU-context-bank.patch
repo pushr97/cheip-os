@@ -1,0 +1,73 @@
+From f43cb227153585384a6896b179093b35e0f3cec4 Mon Sep 17 00:00:00 2001
+From: Project Nexus <project-nexus@localhost>
+Date: Mon, 28 Dec 2026 06:15:35 +0100
+Subject: [PATCH 10/11] iommu/arm-smmu: put the MSM8974 GPU SMMU context banks
+ at 0x8000
+
+The GPU IOMMU of MSM8974 is a Qualcomm SMMUv1. Its ID1.NUMPAGENDXB
+describes a 32 KiB address space, so arm-smmu looks for the context
+banks at offset 0x4000 and warns that the address space differs from
+the 64 KiB region. The downstream driver, like every MSM IOMMUv1, has
+them at offset 0x8000 (CTX_OFFSET): the gfx3d_user and gfx3d_priv
+contexts at 0xfdb18000 and 0xfdb19000.
+
+Add an implementation quirk, matched on "qcom,msm8974-smmu-v1", that
+moves the context bank base to 0x8000.
+---
+ drivers/iommu/arm/arm-smmu/arm-smmu-impl.c | 26 ++++++++++++++++++++++
+ 1 file changed, 26 insertions(+)
+
+diff --git a/drivers/iommu/arm/arm-smmu/arm-smmu-impl.c b/drivers/iommu/arm/arm-smmu/arm-smmu-impl.c
+index 4565a58..30c5c93 100644
+--- a/drivers/iommu/arm/arm-smmu/arm-smmu-impl.c
++++ b/drivers/iommu/arm/arm-smmu/arm-smmu-impl.c
+@@ -6,6 +6,7 @@
+ 
+ #include <linux/bitfield.h>
+ #include <linux/of.h>
++#include <linux/sizes.h>
+ 
+ #include "arm-smmu.h"
+ 
+@@ -48,6 +49,28 @@ static const struct arm_smmu_impl calxeda_impl = {
+ };
+ 
+ 
++/*
++ * The GPU IOMMU of MSM8974 (kgsl_iommu in the downstream kernel) is a
++ * Qualcomm SMMUv1 whose ID1.NUMPAGENDXB describes a 32 KiB address space,
++ * yet its context banks start at offset 0x8000, as for every MSM IOMMUv1
++ * (CTX_OFFSET in the downstream driver). Put the context bank base there.
++ */
++static int qcom_msm8974_smmu_v1_cfg_probe(struct arm_smmu_device *smmu)
++{
++	if (smmu->pgshift != 12) {
++		dev_err(smmu->dev, "unexpected page size for an MSM IOMMUv1\n");
++		return -ENODEV;
++	}
++	smmu->numpage = SZ_32K >> smmu->pgshift;
++	dev_notice(smmu->dev, "\tcontext banks at offset 0x%x (MSM IOMMUv1 layout)\n",
++		   smmu->numpage << smmu->pgshift);
++	return 0;
++}
++
++static const struct arm_smmu_impl qcom_msm8974_smmu_v1_impl = {
++	.cfg_probe = qcom_msm8974_smmu_v1_cfg_probe,
++};
++
+ struct cavium_smmu {
+ 	struct arm_smmu_device smmu;
+ 	u32 id_base;
+@@ -215,6 +238,9 @@ struct arm_smmu_device *arm_smmu_impl_init(struct arm_smmu_device *smmu)
+ 	if (of_property_read_bool(np, "calxeda,smmu-secure-config-access"))
+ 		smmu->impl = &calxeda_impl;
+ 
++	if (of_device_is_compatible(np, "qcom,msm8974-smmu-v1"))
++		smmu->impl = &qcom_msm8974_smmu_v1_impl;
++
+ 	if (of_device_is_compatible(np, "nvidia,tegra234-smmu") ||
+ 	    of_device_is_compatible(np, "nvidia,tegra194-smmu") ||
+ 	    of_device_is_compatible(np, "nvidia,tegra186-smmu"))
+-- 
+2.56.1
+

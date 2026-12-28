@@ -12,7 +12,7 @@ STAGE=$ROOT/.h-work/stage
 ART=$ROOT/h-artifacts
 TAG=v7.3.8
 COMMIT=5c986616994475d0e5f56f22dfddd2fadcd2c07b
-REV=H4
+REV=H5
 DTB=qcom-msm8974-lge-nexus5-hammerhead
 mkdir -p "$ART" "$OUT" "$STAGE" "$ROOT/.ccache-h"
 exec > >(tee "$ART/build.log") 2>&1
@@ -114,6 +114,8 @@ grep -F 'arm,smmu-v1' "$ART/hammerhead.dts"
 # H4: the GPU SMMU also has the GPU core clock, started at 27 MHz
 grep -F 'clock-names = "iface", "bus", "core";' "$ART/hammerhead.dts"
 grep -F 'assigned-clock-rates = <0x19bfcc0>;' "$ART/hammerhead.dts"
+# H5: the GPU SMMU has its own compatible (context banks at 0x8000)
+grep -F 'compatible = "qcom,msm8974-smmu-v1", "arm,smmu-v1";' "$ART/hammerhead.dts"
 llvm-strings "$OUT/vmlinux" > "$ROOT/.h-work/vmlinux-strings.txt"
 grep -F 'qcom-iommu-fault' "$ROOT/.h-work/vmlinux-strings.txt"
 make -C "$SRC" O="$OUT" CC="ccache clang" INSTALL_MOD_PATH="$STAGE" INSTALL_MOD_STRIP=1 modules_install

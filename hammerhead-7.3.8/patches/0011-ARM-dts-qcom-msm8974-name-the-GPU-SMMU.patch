@@ -1,0 +1,27 @@
+From fd5cd3c9e80a4569fd11fd168e1b8457bd560c31 Mon Sep 17 00:00:00 2001
+From: Project Nexus <project-nexus@localhost>
+Date: Mon, 28 Dec 2026 06:15:35 +0100
+Subject: [PATCH 11/11] ARM: dts: qcom: msm8974: name the GPU SMMU
+
+Give the GPU SMMU its own compatible ahead of "arm,smmu-v1", so that
+arm-smmu applies the MSM IOMMUv1 context bank layout (banks at 0x8000).
+---
+ arch/arm/boot/dts/qcom/qcom-msm8974.dtsi | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/arch/arm/boot/dts/qcom/qcom-msm8974.dtsi b/arch/arm/boot/dts/qcom/qcom-msm8974.dtsi
+index 45ff5bc..a3a97bb 100644
+--- a/arch/arm/boot/dts/qcom/qcom-msm8974.dtsi
++++ b/arch/arm/boot/dts/qcom/qcom-msm8974.dtsi
+@@ -2241,7 +2241,7 @@
+ 		 * and gfx3d_priv (stream 1), both on SPI 241; SPI 38 is global.
+ 		 */
+ 		gpu_smmu: iommu@fdb10000 {
+-			compatible = "arm,smmu-v1";
++			compatible = "qcom,msm8974-smmu-v1", "arm,smmu-v1";
+ 			reg = <0xfdb10000 0x10000>;
+ 			#global-interrupts = <1>;
+ 			interrupts = <GIC_SPI 38 IRQ_TYPE_LEVEL_HIGH>,
+-- 
+2.56.1
+

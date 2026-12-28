@@ -18,5 +18,6 @@ come quelli del Nexus 4 nel ramo `mako-7.3.8`.
 | H2 | IOMMU dello schermo nel device tree (solo il contesto non sicuro `mdp_0`, dalla RFC di Brian Masney del 2020), `driver_managed_dma` per arm32 (dalla serie del Nexus 4) e per mdp5, watchdog Qualcomm, rilevatori di blocco, modalità di riavvio (`reboot bootloader`) |
 | H3 | SMMU della GPU descritta per il driver generico `arm-smmu` (modulo, da caricare a mano), GPU accesa nel device tree, `driver_managed_dma` per adreno (dalla serie del Nexus 4). Sperimentale |
 | H4 | Come H3, più il clock del core della GPU (`OXILI_GFX3D_CLK`, avviato a 27 MHz) sulla SMMU della GPU: in H3 la prima lettura dei suoi registri resettava il telefono. Sperimentale |
+| H5 | Come H4, più la disposizione delle SMMU Qualcomm v1 per quella della GPU (compatibile `qcom,msm8974-smmu-v1`): i banchi di contesto stanno a +0x8000, non a +0x4000 come direbbe il registro ID1. Sperimentale |
 
 Il primo obiettivo di H2 è il driver `msm` che parte con la IOMMU: col 7.3 senza IOMMU si ferma.
