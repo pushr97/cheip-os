@@ -1,0 +1,45 @@
+From 482bac6bc64320c38370a602482d549025de0c9a Mon Sep 17 00:00:00 2001
+From: Project Nexus <project-nexus@localhost>
+Date: Mon, 28 Dec 2026 05:55:11 +0100
+Subject: [PATCH] ARM: dts: qcom: msm8974: give the GPU SMMU the GPU core clock
+
+On the Nexus 5 the first register read of the GPU SMMU (ID0, in
+arm_smmu_device_cfg_probe) resets the SoC when only the OXILICX AHB and
+AXI clocks are on. The downstream kernel enables a third clock for this
+IOMMU, alt_core_clk = oxili_gfx3d_clk, and also keeps the GX power
+domain on (here it is the parent of OXILICX_GDSC).
+
+Add the GPU core clock, and start it at 27 MHz, the lowest rate of the
+GPU OPP table, so it never runs at the boot-time RPM vote.
+---
+ arch/arm/boot/dts/qcom/qcom-msm8974.dtsi | 13 +++++++++++--
+ 1 file changed, 11 insertions(+), 2 deletions(-)
+
+diff --git a/arch/arm/boot/dts/qcom/qcom-msm8974.dtsi b/arch/arm/boot/dts/qcom/qcom-msm8974.dtsi
+index b18b373..45ff5bc 100644
+--- a/arch/arm/boot/dts/qcom/qcom-msm8974.dtsi
++++ b/arch/arm/boot/dts/qcom/qcom-msm8974.dtsi
+@@ -2248,9 +2248,18 @@
+ 				     <GIC_SPI 241 IRQ_TYPE_LEVEL_HIGH>;
+ 			#iommu-cells = <1>;
+ 
++			/*
++			 * Downstream also turns on the GPU core clock for this
++			 * IOMMU ("alt_core_clk") before it touches the registers.
++			 * Keep it at the lowest GPU OPP until the GPU driver sets
++			 * its own rate.
++			 */
+ 			clocks = <&mmcc OXILICX_AHB_CLK>,
+-				 <&mmcc OXILICX_AXI_CLK>;
+-			clock-names = "iface", "bus";
++				 <&mmcc OXILICX_AXI_CLK>,
++				 <&mmcc OXILI_GFX3D_CLK>;
++			clock-names = "iface", "bus", "core";
++			assigned-clocks = <&mmcc OXILI_GFX3D_CLK>;
++			assigned-clock-rates = <27000000>;
+ 
+ 			power-domains = <&mmcc OXILICX_GDSC>;
+ 		};
+-- 
+2.56.1
+
