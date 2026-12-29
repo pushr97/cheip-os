@@ -1,0 +1,68 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ProjectNexus <nexus@localhost>
+Date: Tue, 29 Dec 2026 19:15:51 +0100
+Subject: [PATCH 59/62] iio: adc: qcom-spmi-iadc: keep the sign and the unit of
+ the current
+
+The difference between the reading and the offset is negative while the
+battery is being discharged, but it was kept in a u16, and the result was
+always about 40. The sense resistors are in micro Ohms as well: dividing
+micro Volts by them gives Amperes, not the micro Amperes that the scale
+of the channel stands for.
+
+Seen on the LG Nexus 5: -250 mA with the display dark, -1100 mA with the
+four CPUs busy, +180 mA at the end of the charge.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/iio/adc/qcom-spmi-iadc.c | 13 +++++++++----
+ 1 file changed, 9 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/iio/adc/qcom-spmi-iadc.c b/drivers/iio/adc/qcom-spmi-iadc.c
+index 0ec3a0c4b..1b644fcd2 100644
+--- a/drivers/iio/adc/qcom-spmi-iadc.c
++++ b/drivers/iio/adc/qcom-spmi-iadc.c
+@@ -10,12 +10,14 @@
+ #include <linux/iio/iio.h>
+ #include <linux/interrupt.h>
+ #include <linux/kernel.h>
++#include <linux/math64.h>
+ #include <linux/mutex.h>
+ #include <linux/module.h>
+ #include <linux/of.h>
+ #include <linux/platform_device.h>
+ #include <linux/regmap.h>
+ #include <linux/slab.h>
++#include <linux/units.h>
+ 
+ /* IADC register and bit definition */
+ #define IADC_REVISION2				0x1
+@@ -311,8 +313,8 @@ static int iadc_read_raw(struct iio_dev *indio_dev,
+ 			 int *val, int *val2, long mask)
+ {
+ 	struct iadc_chip *iadc = iio_priv(indio_dev);
+-	s32 isense_ua, vsense_uv;
+-	u16 adc_raw, vsense_raw;
++	s32 isense_ua, vsense_uv, vsense_raw;
++	u16 adc_raw;
+ 	int ret;
+ 
+ 	switch (mask) {
+@@ -323,12 +325,15 @@ static int iadc_read_raw(struct iio_dev *indio_dev,
+ 		if (ret < 0)
+ 			return ret;
+ 
+-		vsense_raw = adc_raw - iadc->offset[chan->channel];
++		/* Negative while the battery is being discharged */
++		vsense_raw = (s32)adc_raw - iadc->offset[chan->channel];
+ 
+ 		vsense_uv = vsense_raw * IADC_REF_GAIN_MICRO_VOLTS;
+ 		vsense_uv /= (s32)iadc->gain - iadc->offset[chan->channel];
+ 
+-		isense_ua = vsense_uv / iadc->rsense[chan->channel];
++		/* The sense resistors are in micro Ohms */
++		isense_ua = div_s64((s64)vsense_uv * MICRO,
++				    iadc->rsense[chan->channel]);
+ 
+ 		dev_dbg(iadc->dev, "off %d gain %d adc %d %duV I %duA\n",
+ 			iadc->offset[chan->channel], iadc->gain,

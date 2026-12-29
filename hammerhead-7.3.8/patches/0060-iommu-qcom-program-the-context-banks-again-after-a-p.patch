@@ -1,0 +1,175 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ProjectNexus <nexus@localhost>
+Date: Tue, 29 Dec 2026 19:15:52 +0100
+Subject: [PATCH 60/62] iommu/qcom: program the context banks again after a
+ power cycle
+
+On MSM8974 the IOMMU of the display is in the MDSS power domain. When the
+display goes off the domain does too, and the context banks forget what
+they were programmed with. On resume the secure world only restores its
+own part: the non-secure bank comes back disabled, and the display reads
+its I/O virtual addresses as physical ones.
+
+Keep the values and write them again on resume.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/iommu/arm/arm-smmu/qcom_iommu.c | 107 +++++++++++++++---------
+ 1 file changed, 69 insertions(+), 38 deletions(-)
+
+diff --git a/drivers/iommu/arm/arm-smmu/qcom_iommu.c b/drivers/iommu/arm/arm-smmu/qcom_iommu.c
+index 06a084a44..514021c53 100644
+--- a/drivers/iommu/arm/arm-smmu/qcom_iommu.c
++++ b/drivers/iommu/arm/arm-smmu/qcom_iommu.c
+@@ -64,6 +64,13 @@ struct qcom_iommu_ctx {
+ 	bool			 secured_ctx;
+ 	u8			 asid;      /* asid and ctx bank # are 1:1 */
+ 	struct iommu_domain	*domain;
++	/* what the bank is programmed with, lost with its power domain */
++	u64			 ttbr0;
++	u32			 tcr;
++	u32			 tcr2;
++	u32			 mair0;
++	u32			 mair1;
++	u32			 sctlr;
+ };
+ 
+ struct qcom_iommu_domain {
+@@ -234,6 +241,32 @@ static irqreturn_t qcom_iommu_fault(int irq, void *dev)
+ 	return IRQ_HANDLED;
+ }
+ 
++static void qcom_iommu_program_ctx(struct qcom_iommu_dev *qcom_iommu,
++				   struct qcom_iommu_ctx *ctx)
++{
++	/* Disable context bank before programming */
++	iommu_writel(ctx, ARM_SMMU_CB_SCTLR, 0);
++
++	/* Clear context bank fault address fault status registers */
++	iommu_writel(ctx, ARM_SMMU_CB_FAR, 0);
++	iommu_writel(ctx, ARM_SMMU_CB_FSR, ARM_SMMU_CB_FSR_FAULT);
++
++	if (qcom_iommu->v7s) {
++		iommu_writel(ctx, ARM_SMMU_CB_TTBR0, ctx->ttbr0);
++		iommu_writel(ctx, ARM_SMMU_CB_TTBR1, 0);
++		iommu_writel(ctx, ARM_SMMU_CB_CONTEXTIDR, ctx->asid);
++	} else {
++		iommu_writeq(ctx, ARM_SMMU_CB_TTBR0, ctx->ttbr0);
++		iommu_writeq(ctx, ARM_SMMU_CB_TTBR1, 0);
++		iommu_writel(ctx, ARM_SMMU_CB_TCR2, ctx->tcr2);
++	}
++
++	iommu_writel(ctx, ARM_SMMU_CB_TCR, ctx->tcr);
++	iommu_writel(ctx, ARM_SMMU_CB_S1_MAIR0, ctx->mair0);
++	iommu_writel(ctx, ARM_SMMU_CB_S1_MAIR1, ctx->mair1);
++	iommu_writel(ctx, ARM_SMMU_CB_SCTLR, ctx->sctlr);
++}
++
+ static int qcom_iommu_init_domain(struct iommu_domain *domain,
+ 				  struct qcom_iommu_dev *qcom_iommu,
+ 				  struct device *dev)
+@@ -291,43 +324,20 @@ static int qcom_iommu_init_domain(struct iommu_domain *domain,
+ 			continue;
+ 		}
+ 
+-		/* Disable context bank before programming */
+-		iommu_writel(ctx, ARM_SMMU_CB_SCTLR, 0);
+-
+-		/* Clear context bank fault address fault status registers */
+-		iommu_writel(ctx, ARM_SMMU_CB_FAR, 0);
+-		iommu_writel(ctx, ARM_SMMU_CB_FSR, ARM_SMMU_CB_FSR_FAULT);
+-
+ 		if (qcom_iommu->v7s) {
+ 			/* AArch32 short descriptors, as arm-smmu programs them */
+-			iommu_writel(ctx, ARM_SMMU_CB_TTBR0,
+-				     pgtbl_cfg.arm_v7s_cfg.ttbr);
+-			iommu_writel(ctx, ARM_SMMU_CB_TTBR1, 0);
+-			iommu_writel(ctx, ARM_SMMU_CB_CONTEXTIDR, ctx->asid);
+-			iommu_writel(ctx, ARM_SMMU_CB_TCR,
+-				     pgtbl_cfg.arm_v7s_cfg.tcr);
+-			iommu_writel(ctx, ARM_SMMU_CB_S1_MAIR0,
+-				     pgtbl_cfg.arm_v7s_cfg.prrr);
+-			iommu_writel(ctx, ARM_SMMU_CB_S1_MAIR1,
+-				     pgtbl_cfg.arm_v7s_cfg.nmrr);
++			ctx->ttbr0 = pgtbl_cfg.arm_v7s_cfg.ttbr;
++			ctx->tcr = pgtbl_cfg.arm_v7s_cfg.tcr;
++			ctx->mair0 = pgtbl_cfg.arm_v7s_cfg.prrr;
++			ctx->mair1 = pgtbl_cfg.arm_v7s_cfg.nmrr;
+ 		} else {
+-			/* TTBRs */
+-			iommu_writeq(ctx, ARM_SMMU_CB_TTBR0,
+-					pgtbl_cfg.arm_lpae_s1_cfg.ttbr |
+-					FIELD_PREP(ARM_SMMU_TTBRn_ASID, ctx->asid));
+-			iommu_writeq(ctx, ARM_SMMU_CB_TTBR1, 0);
+-
+-			/* TCR */
+-			iommu_writel(ctx, ARM_SMMU_CB_TCR2,
+-					arm_smmu_lpae_tcr2(&pgtbl_cfg));
+-			iommu_writel(ctx, ARM_SMMU_CB_TCR,
+-				     arm_smmu_lpae_tcr(&pgtbl_cfg) | ARM_SMMU_TCR_EAE);
+-
++			ctx->ttbr0 = pgtbl_cfg.arm_lpae_s1_cfg.ttbr |
++				     FIELD_PREP(ARM_SMMU_TTBRn_ASID, ctx->asid);
++			ctx->tcr2 = arm_smmu_lpae_tcr2(&pgtbl_cfg);
++			ctx->tcr = arm_smmu_lpae_tcr(&pgtbl_cfg) | ARM_SMMU_TCR_EAE;
+ 			/* MAIRs (stage-1 only) */
+-			iommu_writel(ctx, ARM_SMMU_CB_S1_MAIR0,
+-					pgtbl_cfg.arm_lpae_s1_cfg.mair);
+-			iommu_writel(ctx, ARM_SMMU_CB_S1_MAIR1,
+-					pgtbl_cfg.arm_lpae_s1_cfg.mair >> 32);
++			ctx->mair0 = pgtbl_cfg.arm_lpae_s1_cfg.mair;
++			ctx->mair1 = pgtbl_cfg.arm_lpae_s1_cfg.mair >> 32;
+ 		}
+ 
+ 		/* SCTLR */
+@@ -341,7 +351,9 @@ static int qcom_iommu_init_domain(struct iommu_domain *domain,
+ 		if (IS_ENABLED(CONFIG_CPU_BIG_ENDIAN))
+ 			reg |= ARM_SMMU_SCTLR_E;
+ 
+-		iommu_writel(ctx, ARM_SMMU_CB_SCTLR, reg);
++		ctx->sctlr = reg;
++
++		qcom_iommu_program_ctx(qcom_iommu, ctx);
+ 
+ 		ctx->domain = domain;
+ 	}
+@@ -950,16 +962,35 @@ static void qcom_iommu_device_remove(struct platform_device *pdev)
+ static int __maybe_unused qcom_iommu_resume(struct device *dev)
+ {
+ 	struct qcom_iommu_dev *qcom_iommu = dev_get_drvdata(dev);
+-	int ret;
++	int ret, i;
+ 
+ 	ret = clk_bulk_prepare_enable(CLK_NUM, qcom_iommu->clks);
+ 	if (ret < 0)
+ 		return ret;
+ 
+-	if (dev->pm_domain)
+-		return qcom_scm_restore_sec_cfg(qcom_iommu->sec_id, 0);
++	if (!dev->pm_domain)
++		return 0;
+ 
+-	return ret;
++	ret = qcom_scm_restore_sec_cfg(qcom_iommu->sec_id, 0);
++	if (ret) {
++		clk_bulk_disable_unprepare(CLK_NUM, qcom_iommu->clks);
++		return ret;
++	}
++
++	/*
++	 * The secure world only brings back its own part: a non-secure bank
++	 * comes up disabled, and lets its stream through untranslated.
++	 */
++	for (i = 0; i <= qcom_iommu->max_asid; i++) {
++		struct qcom_iommu_ctx *ctx = qcom_iommu->ctxs[i];
++
++		if (ctx && ctx->domain && !ctx->secured_ctx) {
++			qcom_iommu_program_ctx(qcom_iommu, ctx);
++			iommu_writel(ctx, ARM_SMMU_CB_S1_TLBIASID, ctx->asid);
++		}
++	}
++
++	return 0;
+ }
+ 
+ static int __maybe_unused qcom_iommu_suspend(struct device *dev)

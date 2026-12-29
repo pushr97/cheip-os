@@ -1,0 +1,36 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ProjectNexus <nexus@localhost>
+Date: Tue, 29 Dec 2026 19:15:52 +0100
+Subject: [PATCH 61/62] drm/msm/mdp5: do a full mode set when the display comes
+ back on
+
+The tear check of the command mode encoder, the CTL and the interface
+selection are only programmed by a mode set. When only the active state
+changes there is none, and with the MDSS power domain off in the meantime
+the registers are back at their reset values: each frame ends with a pp
+done time out. DPU forces a mode set here already, do the same.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/gpu/drm/msm/disp/mdp5/mdp5_crtc.c | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/drivers/gpu/drm/msm/disp/mdp5/mdp5_crtc.c b/drivers/gpu/drm/msm/disp/mdp5/mdp5_crtc.c
+index 4c4a897fc..7626da1f1 100644
+--- a/drivers/gpu/drm/msm/disp/mdp5/mdp5_crtc.c
++++ b/drivers/gpu/drm/msm/disp/mdp5/mdp5_crtc.c
+@@ -711,6 +711,14 @@ static int mdp5_crtc_atomic_check(struct drm_crtc *crtc,
+ 
+ 	DBG("%s: check", crtc->name);
+ 
++	/*
++	 * The encoder and the CTL are only programmed by a mode set, and with
++	 * the MDSS power domain off they forget everything: ask for one each
++	 * time the display comes back on.
++	 */
++	if (crtc_state->active_changed)
++		crtc_state->mode_changed = true;
++
+ 	drm_atomic_crtc_state_for_each_plane_state(plane, pstate, crtc_state) {
+ 		struct mdp5_plane_state *mdp5_pstate =
+ 				to_mdp5_plane_state(pstate);

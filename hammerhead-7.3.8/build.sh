@@ -12,7 +12,7 @@ STAGE=$ROOT/.h-work/stage
 ART=$ROOT/h-artifacts
 TAG=v7.3.8
 COMMIT=5c986616994475d0e5f56f22dfddd2fadcd2c07b
-REV=H22
+REV=H23
 DTB=qcom-msm8974-lge-nexus5-hammerhead
 mkdir -p "$ART" "$OUT" "$STAGE" "$ROOT/.ccache-h"
 exec > >(tee "$ART/build.log") 2>&1
@@ -75,6 +75,8 @@ cp "$HERE/nura-6.16.12.config" "$OUT/.config"
 # H21: the CPU supply goes back to the voltage of the bootloader before a
 # restart (0056).
 # H22: NFC switches on (0057), the motion sensor is found at the first try (0058).
+# H23: the display can really go off and come back (0060, 0061) with the panel
+# asleep (0062), and the battery current is measured (0059).
 "$SRC/scripts/config" --file "$OUT/.config" \
     --set-str LOCALVERSION "-hammerhead-$REV" --disable LOCALVERSION_AUTO \
     --enable PSTORE --enable PSTORE_RAM --enable PSTORE_CONSOLE --enable PSTORE_PMSG \
@@ -92,6 +94,7 @@ cp "$HERE/nura-6.16.12.config" "$OUT/.config"
     --enable QCOM_HFPLL --enable KRAIT_CLOCKS --module KRAITCC \
     --enable ARM_QCOM_CPUFREQ_NVMEM --enable CPUFREQ_DT --enable CPU_THERMAL --enable CPU_FREQ_THERMAL \
     --disable CPU_FREQ_DEFAULT_GOV_CONSERVATIVE --enable CPU_FREQ_DEFAULT_GOV_SCHEDUTIL --enable SCHED_MC \
+    --enable DRM_PANEL_LG_ACX467AKM \
     --disable CC_OPTIMIZE_FOR_SIZE --enable CC_OPTIMIZE_FOR_PERFORMANCE --disable DEBUG_PREEMPT
 grep -v '^#' "$HERE/nexus-extra.txt" | xargs "$SRC/scripts/config" --file "$OUT/.config"
 make -C "$SRC" O="$OUT" CC="ccache clang" olddefconfig
@@ -125,6 +128,7 @@ want={"PSTORE":"y","PSTORE_RAM":"y","PSTORE_CONSOLE":"y","PSTORE_PMSG":"y","DRM_
       "SND_SOC_QDSP6":"m","SND_SOC_MSM8996":"m","SND_SOC_WCD9320":"m","SPMI_PMIC_CLKDIV":"m",
       "I2C_QCOM_CCI":"m","VIDEO_QCOM_CAMSS":"m","VIDEO_IMX179":"m","VIDEO_MT9M114":"m","VIDEO_DW9714":"m",
       "VIDEOBUF2_DMA_CONTIG":"m",
+      "DRM_PANEL_LG_ACX467AKM":"y","QCOM_SPMI_IADC":"m",
       "QCOM_HFPLL":"y","KRAITCC":"m","ARM_QCOM_CPUFREQ_NVMEM":"y","CPUFREQ_DT":"y","CPU_THERMAL":"y",
       "CPU_FREQ_DEFAULT_GOV_SCHEDUTIL":"y","SCHED_MC":"y","CC_OPTIMIZE_FOR_PERFORMANCE":"y","NFC_BCM2079X":"m","NETFILTER_XT_MATCH_CONNMARK":"m","IP_NF_NAT":"m","JUMP_LABEL":"y","DEBUG_PREEMPT":"n","QCOM_TSENS":"y","NVMEM_QCOM_QFPROM":"y"}
 for k,v in want.items():

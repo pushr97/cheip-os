@@ -36,5 +36,6 @@ come quelli del Nexus 4 nel ramo `mako-7.3.8`.
 | H20 | Come H19, con la correzione dei PLL dei core (0055) e senza il watchdog del PMIC, che sul PM8941 non scatta. Provato in RAM il 29/12: velocità variabile dall'avvio |
 | H21 | Come H20, più la tensione del bootloader rimessa ai core prima di ogni riavvio (0056). Provato in RAM il 29/12 |
 | H22 | Come H21, con l'NFC che si accende (0057) e il sensore di movimento trovato al primo colpo (0058). Installato il 29/12 con HN12 |
+| H23 | Come H22, con lo schermo che si può spegnere davvero e riaccendere: la IOMMU dello schermo (0060) e il controllore (0061) tornano come prima dopo essere rimasti senza corrente, e il pannello dorme (driver nuovo, 0062). Più la corrente della batteria misurata dal PM8941 (0059). Da provare |
 
 Il primo obiettivo di H2 è il driver `msm` che parte con la IOMMU: col 7.3 senza IOMMU si ferma.

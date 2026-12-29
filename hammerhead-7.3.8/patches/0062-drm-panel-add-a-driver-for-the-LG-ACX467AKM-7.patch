@@ -1,0 +1,277 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ProjectNexus <nexus@localhost>
+Date: Tue, 29 Dec 2026 19:15:52 +0100
+Subject: [PATCH 62/62] drm/panel: add a driver for the LG ACX467AKM-7
+
+panel-simple never sends anything to this panel. It keeps working because
+the bootloader brings it up, but it also stays awake behind a dark
+backlight, with all of its own electronics running. Put it to sleep with
+the display and wake it up again, with the commands and the delays of the
+downstream kernel of the LG Nexus 5.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/gpu/drm/panel/Kconfig              |   9 ++
+ drivers/gpu/drm/panel/Makefile             |   1 +
+ drivers/gpu/drm/panel/panel-lg-acx467akm.c | 170 +++++++++++++++++++++
+ drivers/gpu/drm/panel/panel-simple.c       |  31 ----
+ 4 files changed, 180 insertions(+), 31 deletions(-)
+ create mode 100644 drivers/gpu/drm/panel/panel-lg-acx467akm.c
+
+diff --git a/drivers/gpu/drm/panel/Kconfig b/drivers/gpu/drm/panel/Kconfig
+index 67fc67134..1be2caf75 100644
+--- a/drivers/gpu/drm/panel/Kconfig
++++ b/drivers/gpu/drm/panel/Kconfig
+@@ -499,6 +499,15 @@ config DRM_PANEL_LINCOLNTECH_LCD197
+ 	  24 bit RGB per pixel. It provides a MIPI DSI interface to
+ 	  the host.
+ 
++config DRM_PANEL_LG_ACX467AKM
++	tristate "LG ACX467AKM-7 command mode panel"
++	depends on OF
++	depends on DRM_MIPI_DSI
++	depends on BACKLIGHT_CLASS_DEVICE
++	help
++	  Say Y here if you want to enable support for the 1080x1920 command
++	  mode panel of the LG Nexus 5 (hammerhead).
++
+ config DRM_PANEL_LG_LB035Q02
+ 	tristate "LG LB035Q024573 RGB panel"
+ 	depends on GPIOLIB && OF && SPI
+diff --git a/drivers/gpu/drm/panel/Makefile b/drivers/gpu/drm/panel/Makefile
+index 3b523cf37..9118cbb23 100644
+--- a/drivers/gpu/drm/panel/Makefile
++++ b/drivers/gpu/drm/panel/Makefile
+@@ -49,6 +49,7 @@ obj-$(CONFIG_DRM_PANEL_KINGDISPLAY_KD097D04) += panel-kingdisplay-kd097d04.o
+ obj-$(CONFIG_DRM_PANEL_LEADTEK_LTK050H3146W) += panel-leadtek-ltk050h3146w.o
+ obj-$(CONFIG_DRM_PANEL_LEADTEK_LTK500HD1829) += panel-leadtek-ltk500hd1829.o
+ obj-$(CONFIG_DRM_PANEL_LINCOLNTECH_LCD197) += panel-lincolntech-lcd197.o
++obj-$(CONFIG_DRM_PANEL_LG_ACX467AKM) += panel-lg-acx467akm.o
+ obj-$(CONFIG_DRM_PANEL_LG_LB035Q02) += panel-lg-lb035q02.o
+ obj-$(CONFIG_DRM_PANEL_LG_LD070WX3) += panel-lg-ld070wx3.o
+ obj-$(CONFIG_DRM_PANEL_LG_LG4573) += panel-lg-lg4573.o
+diff --git a/drivers/gpu/drm/panel/panel-lg-acx467akm.c b/drivers/gpu/drm/panel/panel-lg-acx467akm.c
+new file mode 100644
+index 000000000..17f050eb0
+--- /dev/null
++++ b/drivers/gpu/drm/panel/panel-lg-acx467akm.c
+@@ -0,0 +1,170 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * LG ACX467AKM-7, the 1080x1920 command mode panel of the LG Nexus 5
++ *
++ * The bootloader brings the panel up and nothing here takes its power away:
++ * its registers and its own frame memory stay. All this driver does is put
++ * the panel to sleep while the display is off, and wake it up again, with the
++ * commands and the delays of the downstream kernel. Left awake behind a dark
++ * backlight, the panel goes on refreshing itself.
++ */
++
++#include <linux/delay.h>
++#include <linux/module.h>
++#include <linux/of.h>
++
++#include <drm/drm_mipi_dsi.h>
++#include <drm/drm_modes.h>
++#include <drm/drm_panel.h>
++
++struct lg_acx467akm {
++	struct drm_panel panel;
++	struct mipi_dsi_device *dsi;
++	bool asleep;
++};
++
++static inline struct lg_acx467akm *to_lg_acx467akm(struct drm_panel *panel)
++{
++	return container_of(panel, struct lg_acx467akm, panel);
++}
++
++static int lg_acx467akm_enable(struct drm_panel *panel)
++{
++	struct lg_acx467akm *ctx = to_lg_acx467akm(panel);
++	struct mipi_dsi_multi_context dsi = { .dsi = ctx->dsi };
++
++	/* The bootloader leaves the panel awake */
++	if (!ctx->asleep)
++		return 0;
++
++	ctx->dsi->mode_flags |= MIPI_DSI_MODE_LPM;
++	mipi_dsi_dcs_exit_sleep_mode_multi(&dsi);
++	mipi_dsi_msleep(&dsi, 120);
++	mipi_dsi_dcs_set_display_on_multi(&dsi);
++	ctx->dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
++
++	if (!dsi.accum_err)
++		ctx->asleep = false;
++
++	return dsi.accum_err;
++}
++
++static int lg_acx467akm_disable(struct drm_panel *panel)
++{
++	struct lg_acx467akm *ctx = to_lg_acx467akm(panel);
++	struct mipi_dsi_multi_context dsi = { .dsi = ctx->dsi };
++
++	/* Whatever comes of the commands, send the others before the next use */
++	ctx->asleep = true;
++
++	mipi_dsi_dcs_set_display_off_multi(&dsi);
++	mipi_dsi_msleep(&dsi, 50);
++	mipi_dsi_dcs_enter_sleep_mode_multi(&dsi);
++	mipi_dsi_msleep(&dsi, 100);
++
++	return dsi.accum_err;
++}
++
++static const struct drm_display_mode lg_acx467akm_mode = {
++	.clock = 150000,
++	.hdisplay = 1080,
++	.hsync_start = 1080 + 2,
++	.hsync_end = 1080 + 2 + 2,
++	.htotal = 1080 + 2 + 2 + 2,
++	.vdisplay = 1920,
++	.vsync_start = 1920 + 2,
++	.vsync_end = 1920 + 2 + 2,
++	.vtotal = 1920 + 2 + 2 + 2,
++	.width_mm = 62,
++	.height_mm = 110,
++	.type = DRM_MODE_TYPE_DRIVER | DRM_MODE_TYPE_PREFERRED,
++};
++
++static int lg_acx467akm_get_modes(struct drm_panel *panel,
++				  struct drm_connector *connector)
++{
++	struct drm_display_mode *mode;
++
++	mode = drm_mode_duplicate(connector->dev, &lg_acx467akm_mode);
++	if (!mode)
++		return -ENOMEM;
++
++	drm_mode_set_name(mode);
++	drm_mode_probed_add(connector, mode);
++
++	connector->display_info.width_mm = mode->width_mm;
++	connector->display_info.height_mm = mode->height_mm;
++	connector->display_info.bpc = 8;
++
++	return 1;
++}
++
++static const struct drm_panel_funcs lg_acx467akm_funcs = {
++	.enable = lg_acx467akm_enable,
++	.disable = lg_acx467akm_disable,
++	.get_modes = lg_acx467akm_get_modes,
++};
++
++static int lg_acx467akm_probe(struct mipi_dsi_device *dsi)
++{
++	struct device *dev = &dsi->dev;
++	struct lg_acx467akm *ctx;
++	int ret;
++
++	ctx = devm_drm_panel_alloc(dev, struct lg_acx467akm, panel,
++				   &lg_acx467akm_funcs,
++				   DRM_MODE_CONNECTOR_DSI);
++	if (IS_ERR(ctx))
++		return PTR_ERR(ctx);
++
++	ctx->dsi = dsi;
++	mipi_dsi_set_drvdata(dsi, ctx);
++
++	dsi->lanes = 4;
++	dsi->format = MIPI_DSI_FMT_RGB888;
++	dsi->mode_flags = 0;
++
++	/* The commands go out while the DSI host is on */
++	ctx->panel.prepare_prev_first = true;
++
++	ret = drm_panel_of_backlight(&ctx->panel);
++	if (ret)
++		return dev_err_probe(dev, ret, "failed to get the backlight\n");
++
++	drm_panel_add(&ctx->panel);
++
++	ret = mipi_dsi_attach(dsi);
++	if (ret) {
++		drm_panel_remove(&ctx->panel);
++		return dev_err_probe(dev, ret, "failed to attach to the DSI host\n");
++	}
++
++	return 0;
++}
++
++static void lg_acx467akm_remove(struct mipi_dsi_device *dsi)
++{
++	struct lg_acx467akm *ctx = mipi_dsi_get_drvdata(dsi);
++
++	mipi_dsi_detach(dsi);
++	drm_panel_remove(&ctx->panel);
++}
++
++static const struct of_device_id lg_acx467akm_of_match[] = {
++	{ .compatible = "lg,acx467akm-7" },
++	{ /* sentinel */ }
++};
++MODULE_DEVICE_TABLE(of, lg_acx467akm_of_match);
++
++static struct mipi_dsi_driver lg_acx467akm_driver = {
++	.probe = lg_acx467akm_probe,
++	.remove = lg_acx467akm_remove,
++	.driver = {
++		.name = "panel-lg-acx467akm",
++		.of_match_table = lg_acx467akm_of_match,
++	},
++};
++module_mipi_dsi_driver(lg_acx467akm_driver);
++
++MODULE_DESCRIPTION("LG ACX467AKM-7 command mode panel (LG Nexus 5)");
++MODULE_LICENSE("GPL");
+diff --git a/drivers/gpu/drm/panel/panel-simple.c b/drivers/gpu/drm/panel/panel-simple.c
+index 70e37ff12..0651021c0 100644
+--- a/drivers/gpu/drm/panel/panel-simple.c
++++ b/drivers/gpu/drm/panel/panel-simple.c
+@@ -6419,34 +6419,6 @@ static const struct panel_desc_dsi panasonic_vvx10f004b00 = {
+ 	.lanes = 4,
+ };
+ 
+-static const struct drm_display_mode lg_acx467akm_7_mode = {
+-	.clock = 150000,
+-	.hdisplay = 1080,
+-	.hsync_start = 1080 + 2,
+-	.hsync_end = 1080 + 2 + 2,
+-	.htotal = 1080 + 2 + 2 + 2,
+-	.vdisplay = 1920,
+-	.vsync_start = 1920 + 2,
+-	.vsync_end = 1920 + 2 + 2,
+-	.vtotal = 1920 + 2 + 2 + 2,
+-};
+-
+-static const struct panel_desc_dsi lg_acx467akm_7 = {
+-	.desc = {
+-		.modes = &lg_acx467akm_7_mode,
+-		.num_modes = 1,
+-		.bpc = 8,
+-		.size = {
+-			.width = 62,
+-			.height = 110,
+-		},
+-		.connector_type = DRM_MODE_CONNECTOR_DSI,
+-	},
+-	.flags = 0,
+-	.format = MIPI_DSI_FMT_RGB888,
+-	.lanes = 4,
+-};
+-
+ static const struct drm_display_mode osd101t2045_53ts_mode = {
+ 	.clock = 154500,
+ 	.hdisplay = 1920,
+@@ -6524,9 +6496,6 @@ static const struct of_device_id dsi_of_match[] = {
+ 	}, {
+ 		.compatible = "panasonic,vvx10f004b00",
+ 		.data = &panasonic_vvx10f004b00
+-	}, {
+-		.compatible = "lg,acx467akm-7",
+-		.data = &lg_acx467akm_7
+ 	}, {
+ 		.compatible = "osddisplays,osd101t2045-53ts",
+ 		.data = &osd101t2045_53ts
