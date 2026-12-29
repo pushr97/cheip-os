@@ -1,0 +1,60 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ProjectNexus <nexus@localhost>
+Date: Tue, 29 Dec 2026 14:43:39 +0100
+Subject: [PATCH 57/58] nfc: bcm2079x: accept a chip that already has its
+ address
+
+The BCM20791 of the Nexus 5 answers at its normal address from the start and
+never acknowledges the 10-bit one, so it could not be switched on. Go on
+without giving it an address, and do not try again once it has answered.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/nfc/bcm2079x.c | 17 ++++++++++++++++-
+ 1 file changed, 16 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/nfc/bcm2079x.c b/drivers/nfc/bcm2079x.c
+index d5f2360d1..4988403bd 100644
+--- a/drivers/nfc/bcm2079x.c
++++ b/drivers/nfc/bcm2079x.c
+@@ -71,6 +71,9 @@ struct bcm2079x {
+ 	u8 dsp[3 + BCM2079X_PREINIT_DSP_MAX];
+ 	int dsp_len;
+ 	bool told;
++	/* It did not take an address this time; it answers without one */
++	bool refused;
++	bool no_alias;
+ };
+ 
+ static int bcm2079x_write(struct bcm2079x *bcm, u16 addr, const u8 *data,
+@@ -163,7 +166,15 @@ static int bcm2079x_open(struct nci_dev *ndev)
+ 	gpiod_set_value_cansleep(bcm->enable, 1);
+ 	msleep(BCM2079X_POWER_ON_MS);
+ 
+-	ret = bcm2079x_set_addr(bcm);
++	/*
++	 * Some chips only answer at the 10-bit address until they are given a
++	 * normal one, some have it from the start and never acknowledge the
++	 * other.  If this one is not there at all the first command says so.
++	 */
++	ret = bcm->no_alias ? 0 : bcm2079x_set_addr(bcm);
++	bcm->refused = ret == -ENXIO;
++	if (bcm->refused)
++		ret = 0;
+ 	if (ret) {
+ 		dev_err(&bcm->client->dev, "does not take its address: %d\n",
+ 			ret);
+@@ -245,6 +256,10 @@ static int bcm2079x_post_setup(struct nci_dev *ndev)
+ 	struct bcm2079x *bcm = nci_get_drvdata(ndev);
+ 	int ret;
+ 
++	/* Here it has answered: do not try to give it an address again */
++	if (bcm->refused)
++		bcm->no_alias = true;
++
+ 	if (!bcm->told) {
+ 		ret = nci_prop_cmd(ndev, BCM2079X_PROP_GET_BUILD_INFO, 0, NULL);
+ 		if (ret)
+-- 
+2.56.1
+

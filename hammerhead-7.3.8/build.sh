@@ -12,7 +12,7 @@ STAGE=$ROOT/.h-work/stage
 ART=$ROOT/h-artifacts
 TAG=v7.3.8
 COMMIT=5c986616994475d0e5f56f22dfddd2fadcd2c07b
-REV=H21
+REV=H22
 DTB=qcom-msm8974-lge-nexus5-hammerhead
 mkdir -p "$ART" "$OUT" "$STAGE" "$ROOT/.ccache-h"
 exec > >(tee "$ART/build.log") 2>&1
@@ -74,6 +74,7 @@ cp "$HERE/nura-6.16.12.config" "$OUT/.config"
 # PMIC watchdog, which on the PM8941 never fires. The one of the CPU does.
 # H21: the CPU supply goes back to the voltage of the bootloader before a
 # restart (0056).
+# H22: NFC switches on (0057), the motion sensor is found at the first try (0058).
 "$SRC/scripts/config" --file "$OUT/.config" \
     --set-str LOCALVERSION "-hammerhead-$REV" --disable LOCALVERSION_AUTO \
     --enable PSTORE --enable PSTORE_RAM --enable PSTORE_CONSOLE --enable PSTORE_PMSG \

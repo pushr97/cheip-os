@@ -1,0 +1,31 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ProjectNexus <nexus@localhost>
+Date: Tue, 29 Dec 2026 14:43:39 +0100
+Subject: [PATCH 58/58] iio: imu: inv_mpu6050: wait longer when the chip starts
+ from nothing
+
+On a Nexus 5 the MPU-6515 does not acknowledge 5 ms after its I/O supply has
+come up, if that had been off for some seconds, and the probe fails without a
+word. Give it the power-up time, only in the probe: later the supply stays on.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/iio/imu/inv_mpu6050/inv_mpu_core.c | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/drivers/iio/imu/inv_mpu6050/inv_mpu_core.c b/drivers/iio/imu/inv_mpu6050/inv_mpu_core.c
+index 3bdcf9247..1adae9615 100644
+--- a/drivers/iio/imu/inv_mpu6050/inv_mpu_core.c
++++ b/drivers/iio/imu/inv_mpu6050/inv_mpu_core.c
+@@ -2034,6 +2034,8 @@ int inv_mpu_core_probe(struct regmap *regmap, int irq, const char *name,
+ 		regulator_disable(st->vdd_supply);
+ 		return result;
+ 	}
++	/* The first time the chip starts from nothing and needs much longer */
++	msleep(INV_MPU6050_POWER_UP_TIME);
+ 
+ 	result = devm_add_action_or_reset(dev, inv_mpu_core_disable_regulator_action,
+ 				 st);
+-- 
+2.56.1
+
