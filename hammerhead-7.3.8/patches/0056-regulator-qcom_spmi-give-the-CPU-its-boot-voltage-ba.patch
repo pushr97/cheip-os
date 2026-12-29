@@ -1,0 +1,153 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ProjectNexus <nexus@localhost>
+Date: Tue, 29 Dec 2026 13:58:17 +0100
+Subject: [PATCH] regulator: qcom_spmi: give the CPU its boot voltage back
+ before a restart
+
+With CPU frequency scaling an idle CPU sits at 775 mV on a Nexus 5, where
+the bootloader leaves 900 mV.  The one regular warm restart done from there
+never left the download mode of the boot ROM, until somebody held the power
+key; those done with the supply held at 910 mV came back by themselves.
+
+Remember the voltage found at probe and select it again, only ever upwards,
+ahead of the restart handlers and as soon as the kernel panics.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/regulator/qcom_spmi-regulator.c | 104 ++++++++++++++++++++++++
+ 1 file changed, 104 insertions(+)
+
+diff --git a/drivers/regulator/qcom_spmi-regulator.c b/drivers/regulator/qcom_spmi-regulator.c
+index a04ddb1ea..6379860ce 100644
+--- a/drivers/regulator/qcom_spmi-regulator.c
++++ b/drivers/regulator/qcom_spmi-regulator.c
+@@ -14,8 +14,10 @@
+ #include <linux/of.h>
+ #include <linux/of_address.h>
+ #include <linux/of_device.h>
++#include <linux/panic_notifier.h>
+ #include <linux/platform_device.h>
+ #include <linux/ktime.h>
++#include <linux/reboot.h>
+ #include <linux/regulator/driver.h>
+ #include <linux/regmap.h>
+ #include <linux/list.h>
+@@ -1418,6 +1420,102 @@ spmi_regulator_saw_set_voltage(struct regulator_dev *rdev, unsigned selector)
+ 
+ static struct regulator_ops spmi_saw_ops = {};
+ 
++/* What the bootloader had selected, 0 if it is not known */
++static u8 saw_boot_sel;
++
++/*
++ * The boot ROM and the bootloader run the CPU at a rate of their own, which may
++ * need more than the slowest operating points do, and nothing says that a warm
++ * reset puts the supply back.  Never hand the CPU over with less than what the
++ * bootloader itself had left.
++ *
++ * This runs with the interrupts off and the other CPUs stopped, so it can
++ * neither count on jiffies nor ask another CPU to do the writes.
++ */
++static void spmi_saw_restore_boot_vdd(void)
++{
++	u32 vctl, data3, avs_ctl, pmic_sts;
++
++	if (!saw_regmap || !saw_boot_sel)
++		return;
++
++	regmap_read(saw_regmap, SAW3_PMIC_STS, &pmic_sts);
++	if ((pmic_sts & SAW3_VCTL_DATA_MASK) >= saw_boot_sel)
++		return;
++
++	regmap_read(saw_regmap, SAW3_AVS_CTL, &avs_ctl);
++	regmap_read(saw_regmap, SAW3_VCTL, &vctl);
++	regmap_read(saw_regmap, SAW3_SPM_PMIC_DATA_3, &data3);
++
++	if (avs_ctl & SAW3_AVS_CTL_EN_MASK)
++		regmap_write(saw_regmap, SAW3_AVS_CTL,
++			     avs_ctl & ~SAW3_AVS_CTL_TGGL_MASK);
++
++	vctl = (vctl & ~SAW3_VCTL_CLEAR_MASK) | saw_boot_sel;
++	data3 = (data3 & ~SAW3_VCTL_CLEAR_MASK) | saw_boot_sel;
++
++	regmap_write(saw_regmap, SAW3_RST, 1);
++	regmap_write(saw_regmap, SAW3_VCTL, vctl);
++	regmap_write(saw_regmap, SAW3_SPM_PMIC_DATA_3, data3);
++
++	/* Far more than the ramp from the lowest to the highest voltage takes */
++	udelay(500);
++
++	regmap_read(saw_regmap, SAW3_PMIC_STS, &pmic_sts);
++	pr_info("qcom-spmi-regulator: CPU supply back to %#x for the restart, now %#lx\n",
++		saw_boot_sel, pmic_sts & (unsigned long)SAW3_VCTL_DATA_MASK);
++}
++
++static int spmi_saw_restart(struct sys_off_data *data)
++{
++	spmi_saw_restore_boot_vdd();
++
++	return NOTIFY_DONE;
++}
++
++/* The watchdog may bite before a panicking kernel gets to restart */
++static int spmi_saw_panic(struct notifier_block *nb, unsigned long action,
++			  void *data)
++{
++	spmi_saw_restore_boot_vdd();
++
++	return NOTIFY_DONE;
++}
++
++static struct notifier_block spmi_saw_panic_nb = {
++	.notifier_call = spmi_saw_panic,
++};
++
++static void spmi_saw_unregister_panic(void *data)
++{
++	atomic_notifier_chain_unregister(&panic_notifier_list,
++					 &spmi_saw_panic_nb);
++}
++
++static int spmi_saw_keep_boot_vdd(struct spmi_regulator *vreg)
++{
++	u8 sel;
++	int ret;
++
++	ret = spmi_vreg_read(vreg, SPMI_COMMON_REG_VOLTAGE_SET, &sel, 1);
++	if (ret)
++		return ret;
++
++	saw_boot_sel = sel;
++
++	atomic_notifier_chain_register(&panic_notifier_list,
++				       &spmi_saw_panic_nb);
++	ret = devm_add_action_or_reset(vreg->dev, spmi_saw_unregister_panic,
++				       NULL);
++	if (ret)
++		return ret;
++
++	/* Ahead of whatever really restarts the machine */
++	return devm_register_sys_off_handler(vreg->dev, SYS_OFF_MODE_RESTART,
++					     SYS_OFF_PRIO_HIGH,
++					     spmi_saw_restart, NULL);
++}
++
+ static const struct regulator_ops spmi_smps_ops = {
+ 	.enable			= regulator_enable_regmap,
+ 	.disable		= regulator_disable_regmap,
+@@ -2596,6 +2694,12 @@ static int qcom_spmi_regulator_probe(struct platform_device *pdev)
+ 				spmi_saw_ops.set_voltage_sel =
+ 					spmi_regulator_saw_set_voltage;
+ 				vreg->desc.ops = &spmi_saw_ops;
++
++				ret = spmi_saw_keep_boot_vdd(vreg);
++				if (ret) {
++					of_node_put(reg_node);
++					return ret;
++				}
+ 			}
+ 			of_node_put(reg_node);
+ 		}
+-- 
+2.56.1
+

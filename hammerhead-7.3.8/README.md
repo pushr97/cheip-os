@@ -33,6 +33,7 @@ come quelli del Nexus 4 nel ramo `mako-7.3.8`.
 | H17 | Come H16, più la velocità del processore: PLL dei core (HFPLL), controllore dei clock Krait (modulo), gradini e tensioni di fabbrica da 300 a 2265,6 MHz per ogni tipo di chip, tensione dei core tramite il SAW della L2, sensori di temperatura (prima non partivano) e rallentamento a 75 °C. Più due correzioni alle fotocamere: reset più lungo per la frontale e ripartenza dopo un avvio fallito. Da provare |
 | H18 | Come H17, più il watchdog del PMIC (quello del processore scade senza riavviare il telefono) e il gradino di fabbrica della GPU a 450 MHz. Compilato per la velocità e non per lo spazio, senza i controlli di prelazione, come il Mako. Da provare |
 | H19 | Come H18, più l'NFC (BCM20791, il driver del Mako) e i moduli di rete per Android in Waydroid. Da provare |
-| H20 | Come H19, con la correzione dei PLL dei core (0055) e senza il watchdog del PMIC, che sul PM8941 non scatta. Da provare |
+| H20 | Come H19, con la correzione dei PLL dei core (0055) e senza il watchdog del PMIC, che sul PM8941 non scatta. Provato in RAM il 29/12: velocità variabile dall'avvio |
+| H21 | Come H20, più la tensione del bootloader rimessa ai core prima di ogni riavvio (0056). Da provare |
 
 Il primo obiettivo di H2 è il driver `msm` che parte con la IOMMU: col 7.3 senza IOMMU si ferma.
