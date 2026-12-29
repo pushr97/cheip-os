@@ -1,0 +1,119 @@
+From 770a0063f3be14b9b11578726247c74bbda094e3 Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Tue, 29 Dec 2026 01:03:04 +0100
+Subject: [PATCH] media: qcom: camss: stop what was started when a pipeline
+ does not start
+
+If a subdevice refuses to start, the ones before it are left running and
+the vb2 queue is only told to give the buffers back. The next start of the
+same pipeline then fails too: the CSID and the VFE still think they are
+streaming, v4l2_subdev_call(s_stream) warns and the VFE waits for a frame
+that does not come.
+
+Stop, from the video node on, the subdevices up to the one that failed.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ .../media/platform/qcom/camss/camss-video.c   | 70 ++++++++++++-------
+ 1 file changed, 45 insertions(+), 25 deletions(-)
+
+diff --git a/drivers/media/platform/qcom/camss/camss-video.c b/drivers/media/platform/qcom/camss/camss-video.c
+index 6e62cbc98..ed404f484 100644
+--- a/drivers/media/platform/qcom/camss/camss-video.c
++++ b/drivers/media/platform/qcom/camss/camss-video.c
+@@ -256,6 +256,46 @@ static int video_prepare_streaming(struct vb2_queue *q)
+ 	return ret;
+ }
+ 
++/*
++ * video_streamoff - Stop the subdevices of a pipeline, from the video node on
++ * @video: The video node
++ * @last: The entity to stop before, or NULL for all of them
++ */
++static int video_streamoff(struct camss_video *video,
++			   const struct media_entity *last)
++{
++	struct media_entity *entity = &video->vdev.entity;
++	struct v4l2_subdev *subdev;
++	struct media_pad *pad;
++	int ret;
++
++	while (1) {
++		pad = &entity->pads[0];
++		if (!(pad->flags & MEDIA_PAD_FL_SINK))
++			break;
++
++		pad = media_pad_remote_pad_first(pad);
++		if (!pad || !is_media_entity_v4l2_subdev(pad->entity) ||
++		    pad->entity == last)
++			break;
++
++		entity = pad->entity;
++		subdev = media_entity_to_v4l2_subdev(entity);
++
++		/* As at the start: a part of a sensor may have none */
++		ret = v4l2_subdev_call(subdev, video, s_stream, 0);
++		if (ret && ret != -ENOIOCTLCMD) {
++			dev_err(video->camss->dev,
++				"Video pipeline stop failed: %d\n", ret);
++			/* Of a pipeline that did not start, stop what can be */
++			if (!last)
++				return ret;
++		}
++	}
++
++	return 0;
++}
++
+ static int video_start_streaming(struct vb2_queue *q, unsigned int count)
+ {
+ 	struct camss_video *video = vb2_get_drv_priv(q);
+@@ -289,8 +329,10 @@ static int video_start_streaming(struct vb2_queue *q, unsigned int count)
+ 		subdev = media_entity_to_v4l2_subdev(entity);
+ 
+ 		ret = v4l2_subdev_call(subdev, video, s_stream, 1);
+-		if (ret < 0 && ret != -ENOIOCTLCMD)
++		if (ret < 0 && ret != -ENOIOCTLCMD) {
++			video_streamoff(video, entity);
+ 			goto error;
++		}
+ 	}
+ 
+ 	return 0;
+@@ -308,31 +350,9 @@ static void video_stop_streaming(struct vb2_queue *q)
+ {
+ 	struct camss_video *video = vb2_get_drv_priv(q);
+ 	struct video_device *vdev = &video->vdev;
+-	struct media_entity *entity;
+-	struct media_pad *pad;
+-	struct v4l2_subdev *subdev;
+-	int ret;
+-
+-	entity = &vdev->entity;
+-	while (1) {
+-		pad = &entity->pads[0];
+-		if (!(pad->flags & MEDIA_PAD_FL_SINK))
+-			break;
+ 
+-		pad = media_pad_remote_pad_first(pad);
+-		if (!pad || !is_media_entity_v4l2_subdev(pad->entity))
+-			break;
+-
+-		entity = pad->entity;
+-		subdev = media_entity_to_v4l2_subdev(entity);
+-
+-		/* As at the start: a part of a sensor may have none */
+-		ret = v4l2_subdev_call(subdev, video, s_stream, 0);
+-		if (ret && ret != -ENOIOCTLCMD) {
+-			dev_err(video->camss->dev, "Video pipeline stop failed: %d\n", ret);
+-			return;
+-		}
+-	}
++	if (video_streamoff(video, NULL))
++		return;
+ 
+ 	video_device_pipeline_stop(vdev);
+ 
+-- 
+2.56.1
+

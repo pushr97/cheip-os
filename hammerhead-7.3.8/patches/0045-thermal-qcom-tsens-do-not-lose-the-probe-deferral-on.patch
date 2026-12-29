@@ -1,0 +1,128 @@
+From 3dcb4088567755a0b2c91c36ab5ebfe17afbb239 Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Tue, 29 Dec 2026 01:03:26 +0100
+Subject: [PATCH] thermal: qcom: tsens: do not lose the probe deferral on
+ MSM8974
+
+calibrate_8974() takes any error of the separate calibration cells for
+their absence and looks for the old "calib" cells instead. If the QFPROM
+is not there yet, with fw_devlink=permissive, -EPROBE_DEFER becomes
+-ENOENT and the sensors are never probed again: no temperature of the CPUs.
+Fall back only on -ENOENT.
+
+The init functions are called from the probe of a driver that can be bound
+at any time, but are marked __init: binding it by hand after the boot jumps
+into freed memory. Drop the annotation.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/thermal/qcom/tsens-v0_1.c | 13 +++++++------
+ drivers/thermal/qcom/tsens-v1.c   |  4 ++--
+ drivers/thermal/qcom/tsens-v2.c   |  2 +-
+ drivers/thermal/qcom/tsens.c      |  2 +-
+ 4 files changed, 11 insertions(+), 10 deletions(-)
+
+diff --git a/drivers/thermal/qcom/tsens-v0_1.c b/drivers/thermal/qcom/tsens-v0_1.c
+index 32d2d3e33..30094283e 100644
+--- a/drivers/thermal/qcom/tsens-v0_1.c
++++ b/drivers/thermal/qcom/tsens-v0_1.c
+@@ -173,9 +173,10 @@ static int calibrate_8974(struct tsens_priv *priv)
+ 	u32 calib_redun_sel;
+ 	int mode, ret;
+ 
++	/* Only without the separate cells look for the old ones */
+ 	ret = calibrate_8974_nvmem(priv);
+-	if (ret == 0)
+-		return 0;
++	if (ret != -ENOENT)
++		return ret;
+ 
+ 	calib = (u32 *)qfprom_read(priv->dev, "calib");
+ 	if (IS_ERR(calib))
+@@ -207,7 +208,7 @@ static int calibrate_8974(struct tsens_priv *priv)
+ 	return 0;
+ }
+ 
+-static int __init init_8226(struct tsens_priv *priv)
++static int init_8226(struct tsens_priv *priv)
+ {
+ 	priv->sensor[0].slope = 2901;
+ 	priv->sensor[1].slope = 2846;
+@@ -219,7 +220,7 @@ static int __init init_8226(struct tsens_priv *priv)
+ 	return init_common(priv);
+ }
+ 
+-static int __init init_8909(struct tsens_priv *priv)
++static int init_8909(struct tsens_priv *priv)
+ {
+ 	int i;
+ 
+@@ -240,7 +241,7 @@ static int __init init_8909(struct tsens_priv *priv)
+ 	return init_common(priv);
+ }
+ 
+-static int __init init_8939(struct tsens_priv *priv) {
++static int init_8939(struct tsens_priv *priv) {
+ 	priv->sensor[0].slope = 2911;
+ 	priv->sensor[1].slope = 2789;
+ 	priv->sensor[2].slope = 2906;
+@@ -255,7 +256,7 @@ static int __init init_8939(struct tsens_priv *priv) {
+ 	return init_common(priv);
+ }
+ 
+-static int __init init_9607(struct tsens_priv *priv)
++static int init_9607(struct tsens_priv *priv)
+ {
+ 	int i;
+ 
+diff --git a/drivers/thermal/qcom/tsens-v1.c b/drivers/thermal/qcom/tsens-v1.c
+index faa5d0078..b558a0e43 100644
+--- a/drivers/thermal/qcom/tsens-v1.c
++++ b/drivers/thermal/qcom/tsens-v1.c
+@@ -145,7 +145,7 @@ static const struct reg_field tsens_v1_regfields[MAX_REGFIELDS] = {
+ 	[TRDY] = REG_FIELD(TM_TRDY_OFF, 0, 0),
+ };
+ 
+-static int __init init_8956(struct tsens_priv *priv) {
++static int init_8956(struct tsens_priv *priv) {
+ 	priv->sensor[0].slope = 3313;
+ 	priv->sensor[1].slope = 3275;
+ 	priv->sensor[2].slope = 3320;
+@@ -161,7 +161,7 @@ static int __init init_8956(struct tsens_priv *priv) {
+ 	return init_common(priv);
+ }
+ 
+-static int __init init_tsens_v1_no_rpm(struct tsens_priv *priv)
++static int init_tsens_v1_no_rpm(struct tsens_priv *priv)
+ {
+ 	int i, ret;
+ 	u32 mask = 0;
+diff --git a/drivers/thermal/qcom/tsens-v2.c b/drivers/thermal/qcom/tsens-v2.c
+index 2ee117aa9..397cccf0c 100644
+--- a/drivers/thermal/qcom/tsens-v2.c
++++ b/drivers/thermal/qcom/tsens-v2.c
+@@ -220,7 +220,7 @@ static int tsens_v2_calibration(struct tsens_priv *priv)
+ 	return 0;
+ }
+ 
+-static int __init init_tsens_v2_no_rpm(struct tsens_priv *priv)
++static int init_tsens_v2_no_rpm(struct tsens_priv *priv)
+ {
+ 	struct device *dev = priv->dev;
+ 	int i, ret;
+diff --git a/drivers/thermal/qcom/tsens.c b/drivers/thermal/qcom/tsens.c
+index b5ec70201..7c5ee0cd9 100644
+--- a/drivers/thermal/qcom/tsens.c
++++ b/drivers/thermal/qcom/tsens.c
+@@ -929,7 +929,7 @@ static const struct regmap_config tsens_srot_config = {
+ 	.reg_stride	= 4,
+ };
+ 
+-int __init init_common(struct tsens_priv *priv)
++int init_common(struct tsens_priv *priv)
+ {
+ 	void __iomem *tm_base, *srot_base;
+ 	struct device *dev = priv->dev;
+-- 
+2.56.1
+

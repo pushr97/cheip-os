@@ -1,0 +1,40 @@
+From 01d05e2421b19ba98d55764fd7e8199c7f88bbc1 Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Tue, 29 Dec 2026 01:03:04 +0100
+Subject: [PATCH] media: mt9m114: let the supplies and the clock settle before
+ the reset
+
+The reset pulse follows the supplies and the clock at once and lasts a few
+microseconds. If the supplies are not stable yet it is no reset. Seen on an
+LG Nexus 5: after some ten seconds without power, when the supplies start
+from zero, the sensor sometimes does not come up and holds its I2C bus, so
+that the first read of its registers times out.
+
+Hold the reset for 10 ms first, as the vendor kernel of that phone does.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/media/i2c/mt9m114.c | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/drivers/media/i2c/mt9m114.c b/drivers/media/i2c/mt9m114.c
+index 10026aadb..b2c8f3d9e 100644
+--- a/drivers/media/i2c/mt9m114.c
++++ b/drivers/media/i2c/mt9m114.c
+@@ -2260,7 +2260,13 @@ static int mt9m114_power_on(struct mt9m114 *sensor)
+ 		 */
+ 		duration = DIV_ROUND_UP(2 * 50 * 1000000, freq);
+ 
++		/*
++		 * The supplies and the clock may have just been turned on. A
++		 * reset that ends before they are stable is no reset: the
++		 * sensor then starts most of the times, but not always.
++		 */
+ 		gpiod_set_value(sensor->reset, 1);
++		usleep_range(10000, 11000);
+ 		fsleep(duration);
+ 		gpiod_set_value(sensor->reset, 0);
+ 	} else {
+-- 
+2.56.1
+

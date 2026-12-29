@@ -12,7 +12,7 @@ STAGE=$ROOT/.h-work/stage
 ART=$ROOT/h-artifacts
 TAG=v7.3.8
 COMMIT=5c986616994475d0e5f56f22dfddd2fadcd2c07b
-REV=H16
+REV=H17
 DTB=qcom-msm8974-lge-nexus5-hammerhead
 mkdir -p "$ART" "$OUT" "$STAGE" "$ROOT/.ccache-h"
 exec > >(tee "$ART/build.log") 2>&1
@@ -61,6 +61,10 @@ cp "$HERE/nura-6.16.12.config" "$OUT/.config"
 # the PM8941 clock divider (its master clock), all as modules.
 # H16: the cameras: the I2C bus and the receiver of the Snapdragon, the two
 # sensors and the motor of the lens, all as modules. Only camera drivers.
+# H17: the CPU frequency, configured as on the Mako: the Krait clock controller
+# as a module (without it nothing changes; init loads it late and a freeze
+# there cannot stop the boot), schedutil, the CPUs as cooling devices, and one
+# scheduling domain for the four cores, which share the L2.
 "$SRC/scripts/config" --file "$OUT/.config" \
     --set-str LOCALVERSION "-hammerhead-$REV" --disable LOCALVERSION_AUTO \
     --enable PSTORE --enable PSTORE_RAM --enable PSTORE_CONSOLE --enable PSTORE_PMSG \
@@ -74,7 +78,10 @@ cp "$HERE/nura-6.16.12.config" "$OUT/.config"
     --enable MEDIA_CAMERA_SUPPORT --enable MEDIA_PLATFORM_SUPPORT --enable MEDIA_PLATFORM_DRIVERS \
     --enable MEDIA_SUBDRV_AUTOSELECT --enable V4L_PLATFORM_DRIVERS --module VIDEO_QCOM_CAMSS \
     --enable VIDEO_CAMERA_SENSOR --enable VIDEO_CAMERA_LENS \
-    --module VIDEO_IMX179 --module VIDEO_MT9M114 --module VIDEO_DW9714
+    --module VIDEO_IMX179 --module VIDEO_MT9M114 --module VIDEO_DW9714 \
+    --enable QCOM_HFPLL --enable KRAIT_CLOCKS --module KRAITCC \
+    --enable ARM_QCOM_CPUFREQ_NVMEM --enable CPUFREQ_DT --enable CPU_THERMAL --enable CPU_FREQ_THERMAL \
+    --disable CPU_FREQ_DEFAULT_GOV_CONSERVATIVE --enable CPU_FREQ_DEFAULT_GOV_SCHEDUTIL --enable SCHED_MC
 make -C "$SRC" O="$OUT" CC="ccache clang" olddefconfig
 cp "$OUT/.config" "$ART/resolved.config"
 python3 "$SRC/scripts/diffconfig" "$HERE/nura-6.16.12.config" "$OUT/.config" | tee "$ART/config-diff.txt"
@@ -105,7 +112,9 @@ want={"PSTORE":"y","PSTORE_RAM":"y","PSTORE_CONSOLE":"y","PSTORE_PMSG":"y","DRM_
       "ARM_SMMU":"m","SLIMBUS":"m","SLIM_QCOM_NGD_CTRL":"m","QCOM_APR":"m","QCOM_SYSMON":"m",
       "SND_SOC_QDSP6":"m","SND_SOC_MSM8996":"m","SND_SOC_WCD9320":"m","SPMI_PMIC_CLKDIV":"m",
       "I2C_QCOM_CCI":"m","VIDEO_QCOM_CAMSS":"m","VIDEO_IMX179":"m","VIDEO_MT9M114":"m","VIDEO_DW9714":"m",
-      "VIDEOBUF2_DMA_CONTIG":"m"}
+      "VIDEOBUF2_DMA_CONTIG":"m",
+      "QCOM_HFPLL":"y","KRAITCC":"m","ARM_QCOM_CPUFREQ_NVMEM":"y","CPUFREQ_DT":"y","CPU_THERMAL":"y",
+      "CPU_FREQ_DEFAULT_GOV_SCHEDUTIL":"y","SCHED_MC":"y","QCOM_TSENS":"y","NVMEM_QCOM_QFPROM":"y"}
 for k,v in want.items():
     got=b.get("CONFIG_"+k,"n"); print(f"CONFIG_{k}: {got} (want {v})")
     if got!=v: bad.append("CONFIG_"+k)
