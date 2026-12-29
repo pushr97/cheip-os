@@ -40,6 +40,7 @@ come quelli del Nexus 4 nel ramo `mako-7.3.8`.
 | H24 | Come H23, con la sospensione profonda: a telefono addormentato si spengono la cache L2, il cristallo e i bus (0067), e schermo, Wi-Fi, sensori e RPM la attraversano (0063-0066, 0068). Provato in RAM il 29/12: dorme e si sveglia dall'orologio, ma con il tocco spento passano 0,5 A nel pannello |
 | H25 | Come H24, con tocco e sensori sempre alimentati nel sonno (0069) e l'alimentatore dei core a una fase, a impulsi, mentre tutto dorme (0070). Provato in RAM: 42 mA nel sonno, e la fase unica non cambia niente, quindi tolta |
 | H26 | Come H25 senza la fase unica. I ±5 V del pannello spenti mentre dorme, −13 mA (0070); GPU e schermo chiedono i bus veloci solo da accesi (0071, 0072); i core chiedono la loro parte di memoria, coi livelli di Google (0073). Provato in RAM: i core restano senza velocità variabile, perché nel driver dei bus manca il collegamento fra loro e la memoria |
-| H27 | H26 con quel collegamento (0073; i livelli diventano 0074). Da provare |
+| H27 | H26 con quel collegamento (0073; i livelli diventano 0074). Superato da H28 prima di provarlo |
+| H28 | H27 senza ripetere all'RPM le richieste che non cambiano (0075): la GPU ora ne fa a ogni risveglio e i core a ogni cambio di velocità. Da provare |
 
 Il primo obiettivo di H2 è il driver `msm` che parte con la IOMMU: col 7.3 senza IOMMU si ferma.

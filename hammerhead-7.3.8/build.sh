@@ -12,7 +12,7 @@ STAGE=$ROOT/.h-work/stage
 ART=$ROOT/h-artifacts
 TAG=v7.3.8
 COMMIT=5c986616994475d0e5f56f22dfddd2fadcd2c07b
-REV=H27
+REV=H28
 DTB=qcom-msm8974-lge-nexus5-hammerhead
 mkdir -p "$ART" "$OUT" "$STAGE" "$ROOT/.ccache-h"
 exec > >(tee "$ART/build.log") 2>&1
@@ -83,6 +83,7 @@ cp "$HERE/nura-6.16.12.config" "$OUT/.config"
 # H26: the +-5 V of the panel go off with it (0070), and the display, the GPU
 # and the CPUs ask for the memory bandwidth they need, when they need it
 # (0071-0074). H27: the link the CPUs need for that (0073).
+# H28: a request to the RPM only when something changes (0075).
 "$SRC/scripts/config" --file "$OUT/.config" \
     --set-str LOCALVERSION "-hammerhead-$REV" --disable LOCALVERSION_AUTO \
     --enable PSTORE --enable PSTORE_RAM --enable PSTORE_CONSOLE --enable PSTORE_PMSG \
