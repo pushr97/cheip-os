@@ -1,0 +1,573 @@
+From 8b15baae22972db491c75ee197cf4d8d1dc8dce8 Mon Sep 17 00:00:00 2001
+From: ProjectNexus <nexus@localhost>
+Date: Tue, 29 Dec 2026 20:48:15 +0100
+Subject: [PATCH 67/68] soc: qcom: let the MSM8974 sleep in suspend-to-idle
+
+In suspend-to-idle the CPUs are switched off, but the L2 cache, the crystal,
+the buses and the voltages stay as they are, because nobody tells the RPM
+that the application processor sleeps.
+
+Do it when the last CPU goes down: switch the L2 off with its SAW, set the
+MPM up to wake the SoC on an interrupt of the PMIC, and use the sequence of
+the CPU SAW that includes the handshake with the RPM. The sleep votes for the
+clocks are sent after all the devices are suspended.
+
+Sequences and values are the ones of the vendor kernel.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ arch/arm/boot/dts/qcom/qcom-msm8974.dtsi |  12 +
+ drivers/cpuidle/cpuidle-qcom-spm.c       |  38 +++
+ drivers/soc/qcom/Kconfig                 |   9 +
+ drivers/soc/qcom/Makefile                |   1 +
+ drivers/soc/qcom/msm8974-sleep.c         | 366 +++++++++++++++++++++++
+ drivers/soc/qcom/spm.c                   |   6 +-
+ include/soc/qcom/msm8974-sleep.h         |  17 ++
+ 7 files changed, 448 insertions(+), 1 deletion(-)
+ create mode 100644 drivers/soc/qcom/msm8974-sleep.c
+ create mode 100644 include/soc/qcom/msm8974-sleep.h
+
+diff --git a/arch/arm/boot/dts/qcom/qcom-msm8974.dtsi b/arch/arm/boot/dts/qcom/qcom-msm8974.dtsi
+index e2edd6ffe..8b97c8e3c 100644
+--- a/arch/arm/boot/dts/qcom/qcom-msm8974.dtsi
++++ b/arch/arm/boot/dts/qcom/qcom-msm8974.dtsi
+@@ -150,6 +150,14 @@ rpmcc: clock-controller {
+ 					clock-names = "xo";
+ 				};
+ 
++				sleep {
++					compatible = "qcom,msm8974-sleep";
++					interrupts = <GIC_SPI 171 IRQ_TYPE_EDGE_RISING>;
++					qcom,rpm-msg-ram = <&apss_mpm>;
++					qcom,saw = <&saw_l2>;
++					qcom,apcs = <&apcs>;
++				};
++
+ 				rpmpd: power-controller {
+ 					compatible = "qcom,msm8974-rpmpd";
+ 					#power-domain-cells = <1>;
+@@ -1144,6 +1152,10 @@ apss_master_stats: sram@150 {
+ 				reg = <0x150 0x14>;
+ 			};
+ 
++			apss_mpm: sram@1d0 {
++				reg = <0x1d0 0x40>;
++			};
++
+ 			mpss_master_stats: sram@b50 {
+ 				reg = <0xb50 0x14>;
+ 			};
+diff --git a/drivers/cpuidle/cpuidle-qcom-spm.c b/drivers/cpuidle/cpuidle-qcom-spm.c
+index 7ab6f68b9..b2606307f 100644
+--- a/drivers/cpuidle/cpuidle-qcom-spm.c
++++ b/drivers/cpuidle/cpuidle-qcom-spm.c
+@@ -17,8 +17,10 @@
+ #include <linux/cpuidle.h>
+ #include <linux/cpu_pm.h>
+ #include <linux/firmware/qcom/qcom_scm.h>
++#include <soc/qcom/msm8974-sleep.h>
+ #include <soc/qcom/spm.h>
+ 
++#include <asm/cacheflush.h>
+ #include <asm/proc-fns.h>
+ #include <asm/suspend.h>
+ 
+@@ -66,6 +68,40 @@ static __cpuidle int spm_enter_idle_state(struct cpuidle_device *dev,
+ 	return CPU_PM_CPU_IDLE_ENTER_PARAM(qcom_cpu_spc, idx, data->spm);
+ }
+ 
++static int qcom_pm_collapse_l2(unsigned long int unused)
++{
++	flush_cache_all();
++	qcom_scm_cpu_power_down(QCOM_SCM_CPU_PWR_DOWN_L2_OFF);
++
++	return -1;
++}
++
++/* In suspend-to-idle all the CPUs come here, and the SoC may sleep too */
++static __cpuidle int spm_enter_s2idle(struct cpuidle_device *dev,
++				      struct cpuidle_driver *drv, int idx)
++{
++	struct cpuidle_qcom_spm_data *data = container_of(drv, struct cpuidle_qcom_spm_data,
++							  cpuidle_driver);
++	bool last;
++
++	if (!msm8974_sleep_armed())
++		return spm_enter_idle_state(dev, drv, idx);
++
++	if (cpu_pm_enter())
++		return -1;
++
++	last = msm8974_sleep_prepare();
++	/* The RPM hears of it only when all the CPUs tell it */
++	spm_set_low_power_mode(data->spm, last || smp_processor_id() ?
++			       PM_SLEEP_MODE_PC : PM_SLEEP_MODE_SPC);
++	cpu_suspend(0, last ? qcom_pm_collapse_l2 : qcom_pm_collapse);
++	spm_set_low_power_mode(data->spm, PM_SLEEP_MODE_STBY);
++	msm8974_sleep_finish(last);
++	cpu_pm_exit();
++
++	return idx;
++}
++
+ static struct cpuidle_driver qcom_spm_idle_driver = {
+ 	.name = "qcom_spm",
+ 	.owner = THIS_MODULE,
+@@ -124,6 +160,8 @@ static int spm_cpuidle_register(struct device *cpuidle_dev, int cpu)
+ 	if (ret <= 0)
+ 		return ret ? : -ENODEV;
+ 
++	data->cpuidle_driver.states[ret].enter_s2idle = spm_enter_s2idle;
++
+ 	return cpuidle_register(&data->cpuidle_driver, NULL);
+ }
+ 
+diff --git a/drivers/soc/qcom/Kconfig b/drivers/soc/qcom/Kconfig
+index 2b524154d..5389e3542 100644
+--- a/drivers/soc/qcom/Kconfig
++++ b/drivers/soc/qcom/Kconfig
+@@ -231,6 +231,15 @@ config QCOM_SPM
+ 	  to manage cores, L2 low power modes and to configure the internal
+ 	  Adaptive Voltage Scaler parameters, where supported.
+ 
++config QCOM_MSM8974_SLEEP
++	bool "Qualcomm MSM8974 deep sleep in suspend"
++	depends on ARM_QCOM_SPM_CPUIDLE && QCOM_SMD_RPM=y
++	select KRAIT_L2_ACCESSORS
++	help
++	  Switch off the L2 cache and let the RPM stop the crystal and lower
++	  the voltages of the SoC while the system is in suspend-to-idle.
++	  Without it only the CPUs are switched off.
++
+ config QCOM_STATS
+ 	tristate "Qualcomm Sleep stats driver"
+ 	depends on DEBUG_FS || COMPILE_TEST
+diff --git a/drivers/soc/qcom/Makefile b/drivers/soc/qcom/Makefile
+index 798643be3..1cf8348c0 100644
+--- a/drivers/soc/qcom/Makefile
++++ b/drivers/soc/qcom/Makefile
+@@ -31,6 +31,7 @@ obj-$(CONFIG_QCOM_SMP2P)	+= smp2p.o
+ obj-$(CONFIG_QCOM_SMSM)	+= smsm.o
+ obj-$(CONFIG_QCOM_SOCINFO)	+= socinfo.o
+ obj-$(CONFIG_QCOM_SPM)		+= spm.o
++obj-$(CONFIG_QCOM_MSM8974_SLEEP)	+= msm8974-sleep.o
+ obj-$(CONFIG_QCOM_STATS)	+= qcom_stats.o
+ obj-$(CONFIG_QCOM_WCNSS_CTRL) += wcnss_ctrl.o
+ obj-$(CONFIG_QCOM_APR) += apr.o
+diff --git a/drivers/soc/qcom/msm8974-sleep.c b/drivers/soc/qcom/msm8974-sleep.c
+new file mode 100644
+index 000000000..0be668fb7
+--- /dev/null
++++ b/drivers/soc/qcom/msm8974-sleep.c
+@@ -0,0 +1,366 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Deep sleep of the MSM8974 during suspend-to-idle
++ *
++ * There is no PSCI on this SoC. When every CPU is idle in suspend-to-idle,
++ * CPU 0 waits for the others to go down, lets the power manager (SAW) of the
++ * L2 cache switch it off, and tells the RPM that the application processor
++ * sleeps. The RPM then applies the "sleep" votes, and when no other processor
++ * needs them it stops the buses and the crystal and lowers the voltages.
++ *
++ * The interrupt controller sleeps as well. The MPM, which is on the RPM side,
++ * watches a few interrupts in its place. The one that matters here is the one
++ * of the SPMI bus: the PMIC has the power key, the clock and the charger.
++ *
++ * The sequences and values are the ones of the vendor kernel (msm-3.4).
++ */
++
++#include <linux/atomic.h>
++#include <linux/debugfs.h>
++#include <linux/delay.h>
++#include <linux/interrupt.h>
++#include <linux/io.h>
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/of_address.h>
++#include <linux/platform_device.h>
++#include <linux/seq_file.h>
++#include <linux/soc/qcom/smd-rpm.h>
++#include <linux/suspend.h>
++
++#include <asm/arch_timer.h>
++#include <asm/krait-l2-accessors.h>
++
++#include <soc/qcom/msm8974-sleep.h>
++
++/* L2 SAW, version 2.1 */
++#define SAW_CFG			0x08
++#define SAW_SPM_CTL		0x30
++#define  SAW_SPM_CTL_EN		BIT(0)
++#define  SAW_SPM_CTL_INDEX	GENMASK(10, 4)
++#define SAW_DLY			0x34
++#define SAW_PMIC_DATA_0		0x40
++#define SAW_PMIC_DATA_1		0x44
++#define SAW_SEQ			0x80
++
++/* MPM: every register is 64 bit wide, one bit for each of its pins */
++#define MPM_TIMER		0x00
++#define MPM_ENABLE		0x08
++#define MPM_FALLING		0x10
++#define MPM_RISING		0x18
++#define MPM_POLARITY		0x20
++#define MPM_STATUS		0x28
++
++#define MPM_PIN_SPMI		62
++
++/* APCS */
++#define APCS_IPC		0x08
++#define  APCS_IPC_MPM		BIT(1)
++
++/* The part of the L2 that is not kept by its SAW */
++static const u32 l2_regs[] = { 0x500, 0x4501, 0x5501, 0x6501, 0x7501 };
++
++/* Switch the L2 off, tell the RPM, and the way back */
++static const u8 l2_seq[] __aligned(4) = {
++	0x00, 0x10, 0x32, 0xb0, 0x11, 0x42, 0x07, 0x01,
++	0xb0, 0x12, 0x44, 0x50, 0x02, 0x32, 0x50, 0x0f,
++};
++
++static struct {
++	struct device *dev;
++	struct qcom_smd_rpm *rpm;
++	void __iomem *saw;
++	void __iomem *mpm;
++	void __iomem *apcs;
++	atomic_t others;
++	bool armed;
++	u32 l2_saved[ARRAY_SIZE(l2_regs)];
++	/* for debugfs */
++	unsigned int entered, missed;
++	u64 start, slept, status;
++} msm8974_sleep;
++
++static bool enable = true;
++module_param(enable, bool, 0644);
++MODULE_PARM_DESC(enable, "Switch off the L2 and tell the RPM in suspend");
++
++static unsigned int timeout;
++module_param(timeout, uint, 0644);
++MODULE_PARM_DESC(timeout, "Wake up after this many seconds, 0 for never (for tests)");
++
++static void saw_set(bool on)
++{
++	void __iomem *ctl = msm8974_sleep.saw + SAW_SPM_CTL;
++	u32 val = readl_relaxed(ctl);
++
++	/* The sequence is at index 0 */
++	val &= ~(SAW_SPM_CTL_INDEX | SAW_SPM_CTL_EN);
++	if (on)
++		val |= SAW_SPM_CTL_EN;
++
++	/* The write takes a while to arrive */
++	do {
++		writel_relaxed(val, ctl);
++	} while (readl_relaxed(ctl) != val);
++}
++
++static void mpm_write(unsigned int reg, u64 val)
++{
++	writel_relaxed(lower_32_bits(val), msm8974_sleep.mpm + reg);
++	writel_relaxed(upper_32_bits(val), msm8974_sleep.mpm + reg + 4);
++}
++
++static u64 mpm_read(unsigned int reg)
++{
++	return readl_relaxed(msm8974_sleep.mpm + reg) |
++	       (u64)readl_relaxed(msm8974_sleep.mpm + reg + 4) << 32;
++}
++
++/* True between the last request to the RPM and the first wakeup */
++bool msm8974_sleep_armed(void)
++{
++	return READ_ONCE(msm8974_sleep.armed);
++}
++
++/*
++ * Called by every CPU before it goes down, with interrupts off. Returns true
++ * on the one that has to take the L2 with it.
++ */
++bool msm8974_sleep_prepare(void)
++{
++	int others = num_online_cpus() - 1;
++	u64 wakeup = ~0ULL;
++	int i;
++
++	if (smp_processor_id()) {
++		atomic_inc(&msm8974_sleep.others);
++		return false;
++	}
++
++	for (i = 0; atomic_read(&msm8974_sleep.others) < others; i++) {
++		if (i == 2000) {
++			msm8974_sleep.missed++;
++			return false;
++		}
++		udelay(5);
++	}
++	/* From there to their WFI */
++	udelay(200);
++
++	for (i = 0; i < ARRAY_SIZE(l2_regs); i++)
++		msm8974_sleep.l2_saved[i] = krait_get_l2_indirect_reg(l2_regs[i]);
++
++	msm8974_sleep.start = __arch_counter_get_cntpct();
++	if (timeout)
++		wakeup = msm8974_sleep.start +
++			 (u64)timeout * arch_timer_get_cntfrq();
++
++	mpm_write(MPM_TIMER, wakeup);
++	mpm_write(MPM_ENABLE, BIT_ULL(MPM_PIN_SPMI));
++	mpm_write(MPM_FALLING, 0);
++	mpm_write(MPM_RISING, 0);
++	mpm_write(MPM_POLARITY, BIT_ULL(MPM_PIN_SPMI));
++	mpm_write(MPM_STATUS, 0);
++	wmb();		/* the RPM reads them when it hears the doorbell */
++	writel_relaxed(APCS_IPC_MPM, msm8974_sleep.apcs + APCS_IPC);
++	wmb();		/* and has to hear it before the CPU is gone */
++
++	saw_set(true);
++
++	return true;
++}
++
++void msm8974_sleep_finish(bool last)
++{
++	int i;
++
++	if (smp_processor_id()) {
++		atomic_dec(&msm8974_sleep.others);
++		return;
++	}
++
++	if (!last)
++		return;
++
++	saw_set(false);
++
++	for (i = 0; i < ARRAY_SIZE(l2_regs); i++)
++		if (krait_get_l2_indirect_reg(l2_regs[i]) != msm8974_sleep.l2_saved[i])
++			krait_set_l2_indirect_reg(l2_regs[i], msm8974_sleep.l2_saved[i]);
++
++	msm8974_sleep.entered++;
++	msm8974_sleep.slept += __arch_counter_get_cntpct() - msm8974_sleep.start;
++	msm8974_sleep.status = mpm_read(MPM_STATUS);
++}
++
++struct msm8974_sleep_vote {
++	u32 type;
++	u32 id;
++	u32 key;
++};
++
++/*
++ * Nothing in the application processor uses these while it sleeps. Their
++ * drivers ask for the same in both sets, so take the votes back here, when
++ * all of them are done.
++ */
++static const struct msm8974_sleep_vote sleep_votes[] = {
++	{ QCOM_SMD_RPM_BUS_CLK, 0, QCOM_RPM_SMD_KEY_RATE },	/* pnoc */
++	{ QCOM_SMD_RPM_BUS_CLK, 1, QCOM_RPM_SMD_KEY_RATE },	/* snoc */
++	{ QCOM_SMD_RPM_BUS_CLK, 2, QCOM_RPM_SMD_KEY_RATE },	/* cnoc */
++	{ QCOM_SMD_RPM_BUS_CLK, 3, QCOM_RPM_SMD_KEY_RATE },	/* mmssnoc */
++	{ QCOM_SMD_RPM_MEM_CLK, 0, QCOM_RPM_SMD_KEY_RATE },	/* bimc */
++	{ QCOM_SMD_RPM_MEM_CLK, 1, QCOM_RPM_SMD_KEY_RATE },	/* ocmemgx */
++	{ QCOM_SMD_RPM_MEM_CLK, 2, QCOM_RPM_SMD_KEY_RATE },	/* gfx3d */
++	{ QCOM_SMD_RPM_MISC_CLK, 0, QCOM_RPM_SMD_KEY_ENABLE },	/* cxo */
++	{ QCOM_SMD_RPM_MISC_CLK, 1, QCOM_RPM_SMD_KEY_STATE },	/* qdss */
++};
++
++static int msm8974_sleep_prepare_late(void)
++{
++	struct {
++		__le32 key;
++		__le32 nbytes;
++		__le32 value;
++	} req = {
++		.nbytes = cpu_to_le32(sizeof(u32)),
++	};
++	int i, ret;
++
++	if (!enable)
++		return 0;
++
++	for (i = 0; i < ARRAY_SIZE(sleep_votes); i++) {
++		const struct msm8974_sleep_vote *v = &sleep_votes[i];
++
++		req.key = cpu_to_le32(v->key);
++		ret = qcom_rpm_smd_write(msm8974_sleep.rpm,
++					 QCOM_SMD_RPM_SLEEP_STATE,
++					 v->type, v->id, &req, sizeof(req));
++		if (ret) {
++			/* Not fatal: the CPUs sleep, the rest stays on */
++			dev_warn(msm8974_sleep.dev,
++				 "no deep sleep, vote %d: %d\n", i, ret);
++			return 0;
++		}
++	}
++
++	atomic_set(&msm8974_sleep.others, 0);
++	WRITE_ONCE(msm8974_sleep.armed, true);
++
++	return 0;
++}
++
++static void msm8974_sleep_restore_early(void)
++{
++	WRITE_ONCE(msm8974_sleep.armed, false);
++}
++
++static const struct platform_s2idle_ops msm8974_s2idle_ops = {
++	.prepare_late = msm8974_sleep_prepare_late,
++	.restore_early = msm8974_sleep_restore_early,
++};
++
++/* Whatever woke the MPM has its own interrupt, except for its timer */
++static irqreturn_t msm8974_sleep_irq(int irq, void *data)
++{
++	if (timeout && msm8974_sleep_armed())
++		pm_system_wakeup();
++
++	return IRQ_HANDLED;
++}
++
++static int stats_show(struct seq_file *s, void *unused)
++{
++	seq_printf(s, "entered: %u\nmissed: %u\nslept_ms: %llu\nlast_pins: %016llx\n",
++		   msm8974_sleep.entered, msm8974_sleep.missed,
++		   div_u64(msm8974_sleep.slept, arch_timer_get_cntfrq() / 1000),
++		   msm8974_sleep.status);
++
++	return 0;
++}
++DEFINE_SHOW_ATTRIBUTE(stats);
++
++static void __iomem *msm8974_sleep_map(struct device *dev, const char *name)
++{
++	struct device_node *np;
++	struct resource res;
++	void __iomem *base;
++	int ret;
++
++	np = of_parse_phandle(dev->of_node, name, 0);
++	if (!np)
++		return IOMEM_ERR_PTR(-EINVAL);
++
++	ret = of_address_to_resource(np, 0, &res);
++	of_node_put(np);
++	if (ret)
++		return IOMEM_ERR_PTR(ret);
++
++	/* They belong to other drivers too: do not claim the region */
++	base = devm_ioremap(dev, res.start, resource_size(&res));
++
++	return base ?: IOMEM_ERR_PTR(-ENOMEM);
++}
++
++static int msm8974_sleep_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	int irq, ret;
++
++	msm8974_sleep.dev = dev;
++	msm8974_sleep.rpm = dev_get_drvdata(dev->parent);
++	if (!msm8974_sleep.rpm)
++		return -ENODEV;
++
++	msm8974_sleep.saw = msm8974_sleep_map(dev, "qcom,saw");
++	if (IS_ERR(msm8974_sleep.saw))
++		return dev_err_probe(dev, PTR_ERR(msm8974_sleep.saw), "no SAW\n");
++
++	msm8974_sleep.mpm = msm8974_sleep_map(dev, "qcom,rpm-msg-ram");
++	if (IS_ERR(msm8974_sleep.mpm))
++		return dev_err_probe(dev, PTR_ERR(msm8974_sleep.mpm), "no MPM\n");
++
++	msm8974_sleep.apcs = msm8974_sleep_map(dev, "qcom,apcs");
++	if (IS_ERR(msm8974_sleep.apcs))
++		return dev_err_probe(dev, PTR_ERR(msm8974_sleep.apcs), "no APCS\n");
++
++	irq = platform_get_irq(pdev, 0);
++	if (irq < 0)
++		return irq;
++
++	ret = devm_request_irq(dev, irq, msm8974_sleep_irq, IRQF_NO_SUSPEND,
++			       "mpm", &msm8974_sleep);
++	if (ret)
++		return dev_err_probe(dev, ret, "no interrupt\n");
++
++	saw_set(false);
++	writel_relaxed(0x14, msm8974_sleep.saw + SAW_CFG);
++	writel_relaxed(0x3c102800, msm8974_sleep.saw + SAW_DLY);
++	writel_relaxed(0x02030080, msm8974_sleep.saw + SAW_PMIC_DATA_0);
++	writel_relaxed(0x00030000, msm8974_sleep.saw + SAW_PMIC_DATA_1);
++	__iowrite32_copy(msm8974_sleep.saw + SAW_SEQ, l2_seq,
++			 sizeof(l2_seq) / sizeof(u32));
++	/* The sequence is complete before anything enables it */
++	mb();
++
++	s2idle_set_ops(&msm8974_s2idle_ops);
++	debugfs_create_file("msm8974_sleep", 0444, NULL, NULL, &stats_fops);
++
++	return 0;
++}
++
++static const struct of_device_id msm8974_sleep_of_match[] = {
++	{ .compatible = "qcom,msm8974-sleep" },
++	{ }
++};
++
++static struct platform_driver msm8974_sleep_driver = {
++	.probe = msm8974_sleep_probe,
++	.driver = {
++		.name = "msm8974-sleep",
++		.of_match_table = msm8974_sleep_of_match,
++		.suppress_bind_attrs = true,
++	},
++};
++builtin_platform_driver(msm8974_sleep_driver);
+diff --git a/drivers/soc/qcom/spm.c b/drivers/soc/qcom/spm.c
+index f75659fff..eb3c935a7 100644
+--- a/drivers/soc/qcom/spm.c
++++ b/drivers/soc/qcom/spm.c
+@@ -201,9 +201,13 @@ static const struct spm_reg_data spm_reg_8974_8084_cpu  = {
+ 	.spm_dly = 0x3C102800,
+ 	.seq = { 0x03, 0x0B, 0x0F, 0x00, 0x20, 0x80, 0x10, 0xE8, 0x5B, 0x03,
+ 		0x3B, 0xE8, 0x5B, 0x82, 0x10, 0x0B, 0x30, 0x06, 0x26, 0x30,
+-		0x0F },
++		0x0F,
++		/* The same with 0x07 for 0x03: the RPM is told about it */
++		0x00, 0x20, 0x80, 0x10, 0xE8, 0x5B, 0x07, 0x3B, 0xE8, 0x5B,
++		0x82, 0x10, 0x0B, 0x30, 0x06, 0x26, 0x30, 0x0F },
+ 	.start_index[PM_SLEEP_MODE_STBY] = 0,
+ 	.start_index[PM_SLEEP_MODE_SPC] = 3,
++	.start_index[PM_SLEEP_MODE_PC] = 21,
+ };
+ 
+ /* SPM register data for 8226 */
+diff --git a/include/soc/qcom/msm8974-sleep.h b/include/soc/qcom/msm8974-sleep.h
+new file mode 100644
+index 000000000..335256b67
+--- /dev/null
++++ b/include/soc/qcom/msm8974-sleep.h
+@@ -0,0 +1,17 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef __SOC_QCOM_MSM8974_SLEEP_H__
++#define __SOC_QCOM_MSM8974_SLEEP_H__
++
++#include <linux/types.h>
++
++#if IS_ENABLED(CONFIG_QCOM_MSM8974_SLEEP)
++bool msm8974_sleep_armed(void);
++bool msm8974_sleep_prepare(void);
++void msm8974_sleep_finish(bool last);
++#else
++static inline bool msm8974_sleep_armed(void) { return false; }
++static inline bool msm8974_sleep_prepare(void) { return false; }
++static inline void msm8974_sleep_finish(bool last) { }
++#endif
++
++#endif
+-- 
+2.56.1
+

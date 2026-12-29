@@ -1,0 +1,55 @@
+From 7a029a6b1a54c1c6766de21da9d9c98033c69d03 Mon Sep 17 00:00:00 2001
+From: ProjectNexus <nexus@localhost>
+Date: Tue, 29 Dec 2026 20:48:15 +0100
+Subject: [PATCH 66/68] drm/panel: lg-acx467akm: send the commands before the
+ first frame
+
+A command sent while a frame is on its way makes the DSI host of the MSM8974
+lose that frame. Wake the panel up in .prepare and put it to sleep in
+.unprepare, when no frame is being sent.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/gpu/drm/panel/panel-lg-acx467akm.c | 12 ++++++++----
+ 1 file changed, 8 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/gpu/drm/panel/panel-lg-acx467akm.c b/drivers/gpu/drm/panel/panel-lg-acx467akm.c
+index 17f050eb0..4a06ee624 100644
+--- a/drivers/gpu/drm/panel/panel-lg-acx467akm.c
++++ b/drivers/gpu/drm/panel/panel-lg-acx467akm.c
+@@ -28,7 +28,11 @@ static inline struct lg_acx467akm *to_lg_acx467akm(struct drm_panel *panel)
+ 	return container_of(panel, struct lg_acx467akm, panel);
+ }
+ 
+-static int lg_acx467akm_enable(struct drm_panel *panel)
++/*
++ * Not in .enable and .disable: a command sent while the first frame is on its
++ * way makes the DSI host lose that frame.
++ */
++static int lg_acx467akm_prepare(struct drm_panel *panel)
+ {
+ 	struct lg_acx467akm *ctx = to_lg_acx467akm(panel);
+ 	struct mipi_dsi_multi_context dsi = { .dsi = ctx->dsi };
+@@ -49,7 +53,7 @@ static int lg_acx467akm_enable(struct drm_panel *panel)
+ 	return dsi.accum_err;
+ }
+ 
+-static int lg_acx467akm_disable(struct drm_panel *panel)
++static int lg_acx467akm_unprepare(struct drm_panel *panel)
+ {
+ 	struct lg_acx467akm *ctx = to_lg_acx467akm(panel);
+ 	struct mipi_dsi_multi_context dsi = { .dsi = ctx->dsi };
+@@ -100,8 +104,8 @@ static int lg_acx467akm_get_modes(struct drm_panel *panel,
+ }
+ 
+ static const struct drm_panel_funcs lg_acx467akm_funcs = {
+-	.enable = lg_acx467akm_enable,
+-	.disable = lg_acx467akm_disable,
++	.prepare = lg_acx467akm_prepare,
++	.unprepare = lg_acx467akm_unprepare,
+ 	.get_modes = lg_acx467akm_get_modes,
+ };
+ 
+-- 
+2.56.1
+

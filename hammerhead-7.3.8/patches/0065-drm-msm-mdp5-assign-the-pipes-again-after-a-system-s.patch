@@ -1,0 +1,43 @@
+From 8b1a13c86e275246e9c876759161372055b43a27 Mon Sep 17 00:00:00 2001
+From: ProjectNexus <nexus@localhost>
+Date: Tue, 29 Dec 2026 20:43:39 +0100
+Subject: [PATCH 65/68] drm/msm/mdp5: assign the pipes again after a system
+ suspend
+
+drm_atomic_helper_suspend() keeps a copy of the plane state, then turns the
+plane off, which gives its pipe and its SMP blocks back. The copy still names
+the pipe, so on resume none is assigned: the plane runs without SMP blocks,
+and the next time it is turned off mdp5_pipe_release() finds nothing to
+release and fails. The second suspend is then refused with -EINVAL.
+
+Forget the pipe if the plane has none at the moment.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/gpu/drm/msm/disp/mdp5/mdp5_plane.c | 10 ++++++++++
+ 1 file changed, 10 insertions(+)
+
+diff --git a/drivers/gpu/drm/msm/disp/mdp5/mdp5_plane.c b/drivers/gpu/drm/msm/disp/mdp5/mdp5_plane.c
+index 841f444a8..93c242ecf 100644
+--- a/drivers/gpu/drm/msm/disp/mdp5/mdp5_plane.c
++++ b/drivers/gpu/drm/msm/disp/mdp5/mdp5_plane.c
+@@ -212,6 +212,16 @@ static int mdp5_plane_atomic_check_with_state(struct drm_crtc_state *crtc_state,
+ 	if (ret)
+ 		return ret;
+ 
++	/*
++	 * The state that suspend sets aside still names the pipe of that time,
++	 * but turning the plane off has given the pipe back since, with its
++	 * SMP blocks: on resume it needs to be assigned again.
++	 */
++	if (!to_mdp5_plane_state(old_state)->hwpipe) {
++		mdp5_state->hwpipe = NULL;
++		mdp5_state->r_hwpipe = NULL;
++	}
++
+ 	if (plane_enabled(state)) {
+ 		unsigned int rotation;
+ 		const struct msm_format *format;
+-- 
+2.56.1
+

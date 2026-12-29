@@ -1,0 +1,36 @@
+From cebebf188c2ab7b5e955168065ceb3e637895195 Mon Sep 17 00:00:00 2001
+From: ProjectNexus <nexus@localhost>
+Date: Tue, 29 Dec 2026 20:43:39 +0100
+Subject: [PATCH 64/68] drm/msm/mdp5: do not wait for a frame from a CRTC that
+ is off
+
+A commit that turns a command mode display off ends waiting for the frame
+that nobody sends, and complains after 50 ms:
+
+  msm_mdp fd900100.display-controller: pp done time out, lm=0
+
+Skip the wait when the CRTC is not active.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/gpu/drm/msm/disp/mdp5/mdp5_crtc.c | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/drivers/gpu/drm/msm/disp/mdp5/mdp5_crtc.c b/drivers/gpu/drm/msm/disp/mdp5/mdp5_crtc.c
+index 7626da1f1..0a2518440 100644
+--- a/drivers/gpu/drm/msm/disp/mdp5/mdp5_crtc.c
++++ b/drivers/gpu/drm/msm/disp/mdp5/mdp5_crtc.c
+@@ -1317,6 +1317,10 @@ void mdp5_crtc_wait_for_commit_done(struct drm_crtc *crtc)
+ {
+ 	struct mdp5_crtc_state *mdp5_cstate = to_mdp5_crtc_state(crtc->state);
+ 
++	/* No frame goes out, and nothing answers, once the CRTC is off */
++	if (!crtc->state->active)
++		return;
++
+ 	if (mdp5_cstate->cmd_mode)
+ 		mdp5_crtc_wait_for_pp_done(crtc);
+ 	else
+-- 
+2.56.1
+
