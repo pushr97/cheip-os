@@ -1,0 +1,65 @@
+From ca7014a4dc439d00a8a41b1ad82d5bfe6e878026 Mon Sep 17 00:00:00 2001
+From: ProjectNexus <nexus@localhost>
+Date: Tue, 29 Dec 2026 10:53:27 +0100
+Subject: [PATCH] clk: qcom: hfpll: keep the VCO of the new rate on the first
+ change
+
+A HFPLL that the bootloader left running is configured by
+__clk_hfpll_init_once() only when it is enabled for the first time. If that
+happens inside clk_hfpll_set_rate(), the VCO has just been picked for the
+new rate, but the clock framework still reports the old one:
+__clk_hfpll_init_once() writes the user register again for the old rate, the
+PLL does not lock and the CPU runs on whatever comes out of it. Seen on a
+Nexus 5 going from 960 MHz to 2265.6 MHz. Configure it before the choice.
+
+Also give a PLL that was never programmed the lowest rate before it is
+enabled: with L at 0 it cannot lock.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/clk/qcom/clk-hfpll.c | 18 ++++++++++++++++--
+ 1 file changed, 16 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/clk/qcom/clk-hfpll.c b/drivers/clk/qcom/clk-hfpll.c
+index 01535d577..da5da1fea 100644
+--- a/drivers/clk/qcom/clk-hfpll.c
++++ b/drivers/clk/qcom/clk-hfpll.c
+@@ -98,12 +98,20 @@ static int clk_hfpll_enable(struct clk_hw *hw)
+ 	struct clk_hfpll *h = to_clk_hfpll(hw);
+ 	struct hfpll_data const *hd = h->d;
+ 	struct regmap *regmap = h->clkr.regmap;
+-	u32 mode;
++	unsigned long parent_rate;
++	u32 mode, l_val;
+ 
+ 	spin_lock_irqsave(&h->lock, flags);
+ 	regmap_read(regmap, hd->mode_reg, &mode);
+-	if (!(mode & (PLL_BYPASSNL | PLL_RESET_N | PLL_OUTCTRL)))
++	if (!(mode & (PLL_BYPASSNL | PLL_RESET_N | PLL_OUTCTRL))) {
++		/* Never programmed: there is nothing it could lock on. */
++		regmap_read(regmap, hd->l_reg, &l_val);
++		parent_rate = clk_hw_get_rate(clk_hw_get_parent(hw));
++		if (!l_val && parent_rate)
++			regmap_write(regmap, hd->l_reg,
++				     DIV_ROUND_UP(hd->min_rate, parent_rate));
+ 		__clk_hfpll_enable(hw);
++	}
+ 	spin_unlock_irqrestore(&h->lock, flags);
+ 
+ 	return 0;
+@@ -170,6 +178,12 @@ static int clk_hfpll_set_rate(struct clk_hw *hw, unsigned long rate,
+ 	if (enabled)
+ 		__clk_hfpll_disable(h);
+ 
++	/*
++	 * This picks the VCO of the old rate: do it now, not when the PLL is
++	 * enabled again below, or it would undo the choice for the new rate.
++	 */
++	__clk_hfpll_init_once(hw);
++
+ 	/* Pick the right VCO. */
+ 	if (hd->user_reg && hd->user_vco_mask) {
+ 		regmap_read(regmap, hd->user_reg, &val);
+-- 
+2.56.1
+

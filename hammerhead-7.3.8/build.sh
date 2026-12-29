@@ -12,7 +12,7 @@ STAGE=$ROOT/.h-work/stage
 ART=$ROOT/h-artifacts
 TAG=v7.3.8
 COMMIT=5c986616994475d0e5f56f22dfddd2fadcd2c07b
-REV=H19
+REV=H20
 DTB=qcom-msm8974-lge-nexus5-hammerhead
 mkdir -p "$ART" "$OUT" "$STAGE" "$ROOT/.ccache-h"
 exec > >(tee "$ART/build.log") 2>&1
@@ -70,11 +70,13 @@ cp "$HERE/nura-6.16.12.config" "$OUT/.config"
 # speed instead of size and without the preemption checks, as on the Mako.
 # H19: NFC (the driver of the Mako) and the netfilter modules that Android in
 # a container needs, from nexus-extra.txt.
+# H20: the CPU PLLs lock when their first change crosses the VCOs (0055); no
+# PMIC watchdog, which on the PM8941 never fires. The one of the CPU does.
 "$SRC/scripts/config" --file "$OUT/.config" \
     --set-str LOCALVERSION "-hammerhead-$REV" --disable LOCALVERSION_AUTO \
     --enable PSTORE --enable PSTORE_RAM --enable PSTORE_CONSOLE --enable PSTORE_PMSG \
     --module DRM_MSM --enable QCOM_IOMMU --enable MODULE_DECOMPRESS \
-    --enable WATCHDOG --enable WATCHDOG_CORE --enable QCOM_WDT --enable WATCHDOG_SYSFS --enable PM8916_WATCHDOG \
+    --enable WATCHDOG --enable WATCHDOG_CORE --enable QCOM_WDT --enable WATCHDOG_SYSFS \
     --enable SOFTLOCKUP_DETECTOR --enable DETECT_HUNG_TASK --enable SYSCON_REBOOT_MODE \
     --module ARM_SMMU \
     --module SLIMBUS --module SLIM_QCOM_NGD_CTRL --module QCOM_APR --module QCOM_SYSMON \
@@ -114,7 +116,7 @@ for k in same:
     if x!=y or y=="n": bad.append(key)
 want={"PSTORE":"y","PSTORE_RAM":"y","PSTORE_CONSOLE":"y","PSTORE_PMSG":"y","DRM_MSM":"m",
       "DRM_MSM_MDP5":"y","DRM_MSM_DSI":"y","QCOM_IOMMU":"y","MODULE_DECOMPRESS":"y",
-      "WATCHDOG":"y","QCOM_WDT":"y","WATCHDOG_SYSFS":"y","PM8916_WATCHDOG":"y","SOFTLOCKUP_DETECTOR":"y",
+      "WATCHDOG":"y","QCOM_WDT":"y","WATCHDOG_SYSFS":"y","SOFTLOCKUP_DETECTOR":"y",
       "DETECT_HUNG_TASK":"y","SYSCON_REBOOT_MODE":"y","ARM_DMA_USE_IOMMU":"y",
       "ARM_SMMU":"m","SLIMBUS":"m","SLIM_QCOM_NGD_CTRL":"m","QCOM_APR":"m","QCOM_SYSMON":"m",
       "SND_SOC_QDSP6":"m","SND_SOC_MSM8996":"m","SND_SOC_WCD9320":"m","SPMI_PMIC_CLKDIV":"m",
