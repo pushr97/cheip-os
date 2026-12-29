@@ -12,7 +12,7 @@ STAGE=$ROOT/.h-work/stage
 ART=$ROOT/h-artifacts
 TAG=v7.3.8
 COMMIT=5c986616994475d0e5f56f22dfddd2fadcd2c07b
-REV=H24
+REV=H25
 DTB=qcom-msm8974-lge-nexus5-hammerhead
 mkdir -p "$ART" "$OUT" "$STAGE" "$ROOT/.ccache-h"
 exec > >(tee "$ART/build.log") 2>&1
@@ -79,6 +79,8 @@ cp "$HERE/nura-6.16.12.config" "$OUT/.config"
 # asleep (0062), and the battery current is measured (0059).
 # H24: suspend: the SoC really sleeps (0067), and the display, the Wi-Fi, the
 # sensors and the RPM go through it (0063-0066, 0068).
+# H25: the touchscreen and the sensors keep their supplies in suspend (0069),
+# and the CPU supply works in pulses with one phase (0070).
 "$SRC/scripts/config" --file "$OUT/.config" \
     --set-str LOCALVERSION "-hammerhead-$REV" --disable LOCALVERSION_AUTO \
     --enable PSTORE --enable PSTORE_RAM --enable PSTORE_CONSOLE --enable PSTORE_PMSG \

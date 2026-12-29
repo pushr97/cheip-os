@@ -1,0 +1,91 @@
+From 2168d81c3d57faeb8c7988081410f7d1681d59e8 Mon Sep 17 00:00:00 2001
+From: ProjectNexus <nexus@localhost>
+Date: Tue, 29 Dec 2026 21:59:25 +0100
+Subject: [PATCH 69/70] ARM: dts: qcom: hammerhead: keep the touchscreen and
+ the sensors powered
+
+- without L22, and with the +-5 V of the panel on, half an ampere flows from
+  the panel into the touchscreen, which is part of it;
+- without LVS1 the motion sensor raises its interrupt in the middle of the
+  suspend, on an I2C bus that has no supply: 15 s of timeouts, and it does
+  not answer on resume.
+
+Asleep, these chips need a few microamperes. The CPUs go to 300 MHz, and to
+the voltage of it, for the suspend: their supply stays on.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ .../boot/dts/qcom/qcom-msm8974-cpufreq.dtsi   |  2 ++
+ .../qcom-msm8974-lge-nexus5-hammerhead.dts    | 21 +++++++++++++++++--
+ 2 files changed, 21 insertions(+), 2 deletions(-)
+
+diff --git a/arch/arm/boot/dts/qcom/qcom-msm8974-cpufreq.dtsi b/arch/arm/boot/dts/qcom/qcom-msm8974-cpufreq.dtsi
+index 029317de7..2f1e87c84 100644
+--- a/arch/arm/boot/dts/qcom/qcom-msm8974-cpufreq.dtsi
++++ b/arch/arm/boot/dts/qcom/qcom-msm8974-cpufreq.dtsi
+@@ -17,6 +17,8 @@ cpu_opp_table: opp-table-cpu {
+ 
+ 		opp-300000000 {
+ 			opp-hz = /bits/ 64 <300000000>;
++			/* The supply of the CPUs stays on in suspend */
++			opp-suspend;
+ 			opp-microvolt-speed0-pvs0-v0 = <815000 815000 1100000>;
+ 			opp-microvolt-speed0-pvs1-v0 = <800000 800000 1100000>;
+ 			opp-microvolt-speed0-pvs2-v0 = <785000 785000 1100000>;
+diff --git a/arch/arm/boot/dts/qcom/qcom-msm8974-lge-nexus5-hammerhead.dts b/arch/arm/boot/dts/qcom/qcom-msm8974-lge-nexus5-hammerhead.dts
+index 4ff7f0361..b679f3d2f 100644
+--- a/arch/arm/boot/dts/qcom/qcom-msm8974-lge-nexus5-hammerhead.dts
++++ b/arch/arm/boot/dts/qcom/qcom-msm8974-lge-nexus5-hammerhead.dts
+@@ -838,9 +838,15 @@ pm8941_l16: l16 {
+ 			regulator-max-microvolt = <2700000>;
+ 		};
+ 
++		/*
++		 * The sensors, with LVS1. They sleep with a few microamperes,
++		 * and without a supply they pull their interrupts and their
++		 * I2C bus down in the middle of a suspend.
++		 */
+ 		pm8941_l17: l17 {
+ 			regulator-min-microvolt = <2850000>;
+ 			regulator-max-microvolt = <2850000>;
++			regulator-always-on;
+ 		};
+ 
+ 		pm8941_l18: l18 {
+@@ -867,9 +873,15 @@ pm8941_l21: l21 {
+ 			regulator-boot-on;
+ 		};
+ 
++		/*
++		 * The touchscreen is part of the panel. Without this supply,
++		 * and with the +-5 V of the panel on, half an ampere flows
++		 * into it.
++		 */
+ 		pm8941_l22: l22 {
+ 			regulator-min-microvolt = <3000000>;
+ 			regulator-max-microvolt = <3300000>;
++			regulator-always-on;
+ 		};
+ 
+ 		pm8941_l23: l23 {
+@@ -883,10 +895,15 @@ pm8941_l24: l24 {
+ 			regulator-boot-on;
+ 		};
+ 
+-		pm8941_lvs1: lvs1 {};
++		pm8941_lvs1: lvs1 {
++			regulator-always-on;
++		};
+ 
+ 		pm8941_lvs2: lvs2 {};
+-		pm8941_lvs3: lvs3 {};
++		/* The I/O of the touchscreen and of the panel */
++		pm8941_lvs3: lvs3 {
++			regulator-always-on;
++		};
+ 	};
+ };
+ 
+-- 
+2.56.1
+
