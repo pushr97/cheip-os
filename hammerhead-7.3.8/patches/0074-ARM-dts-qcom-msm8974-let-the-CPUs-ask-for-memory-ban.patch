@@ -1,7 +1,7 @@
-From f9db49e498d0ea8f4e63cfb09c310c18d46af45b Mon Sep 17 00:00:00 2001
+From eb24bca04747b988f3a6498250ab192569e48cb1 Mon Sep 17 00:00:00 2001
 From: ProjectNexus <nexus@localhost>
 Date: Tue, 29 Dec 2026 23:04:13 +0100
-Subject: [PATCH 73/73] ARM: dts: qcom: msm8974: let the CPUs ask for memory
+Subject: [PATCH 74/74] ARM: dts: qcom: msm8974: let the CPUs ask for memory
  bandwidth
 
 Until now only the display and the GPU asked for any, and always for the
