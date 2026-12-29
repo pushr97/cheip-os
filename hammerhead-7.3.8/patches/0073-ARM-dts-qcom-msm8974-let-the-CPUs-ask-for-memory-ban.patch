@@ -1,0 +1,186 @@
+From f9db49e498d0ea8f4e63cfb09c310c18d46af45b Mon Sep 17 00:00:00 2001
+From: ProjectNexus <nexus@localhost>
+Date: Tue, 29 Dec 2026 23:04:13 +0100
+Subject: [PATCH 73/73] ARM: dts: qcom: msm8974: let the CPUs ask for memory
+ bandwidth
+
+Until now only the display and the GPU asked for any, and always for the
+most. Now that they ask for none when they are off, the CPUs need a vote of
+their own: these are the levels of the vendor kernel.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ .../boot/dts/qcom/qcom-msm8974-cpufreq.dtsi   | 23 +++++++++++++++++++
+ 1 file changed, 23 insertions(+)
+
+diff --git a/arch/arm/boot/dts/qcom/qcom-msm8974-cpufreq.dtsi b/arch/arm/boot/dts/qcom/qcom-msm8974-cpufreq.dtsi
+index 2f1e87c84..dfa5de2b2 100644
+--- a/arch/arm/boot/dts/qcom/qcom-msm8974-cpufreq.dtsi
++++ b/arch/arm/boot/dts/qcom/qcom-msm8974-cpufreq.dtsi
+@@ -7,7 +7,11 @@
+  * The four cores and nothing else are fed by the four ganged phases S5-S8 of
+  * PM8841, set through the SAW of the L2 cache. The regulator core gives them
+  * the highest of the voltages that the CPUs ask for.
++ *
++ * The memory bandwidth of each level is that of the vendor kernel too. With no
++ * other user of the memory, as when the display is dark, it is all there is.
+  */
++#include <dt-bindings/interconnect/qcom,msm8974.h>
+ #include <dt-bindings/thermal/thermal.h>
+ 
+ / {
+@@ -17,6 +21,7 @@ cpu_opp_table: opp-table-cpu {
+ 
+ 		opp-300000000 {
+ 			opp-hz = /bits/ 64 <300000000>;
++			opp-peak-kBps = <600000>;
+ 			/* The supply of the CPUs stays on in suspend */
+ 			opp-suspend;
+ 			opp-microvolt-speed0-pvs0-v0 = <815000 815000 1100000>;
+@@ -49,6 +54,7 @@ opp-300000000 {
+ 
+ 		opp-422400000 {
+ 			opp-hz = /bits/ 64 <422400000>;
++			opp-peak-kBps = <1200000>;
+ 			opp-microvolt-speed0-pvs0-v0 = <835000 835000 1100000>;
+ 			opp-microvolt-speed0-pvs1-v0 = <820000 820000 1100000>;
+ 			opp-microvolt-speed0-pvs2-v0 = <805000 805000 1100000>;
+@@ -79,6 +85,7 @@ opp-422400000 {
+ 
+ 		opp-652800000 {
+ 			opp-hz = /bits/ 64 <652800000>;
++			opp-peak-kBps = <1600000>;
+ 			opp-microvolt-speed0-pvs0-v0 = <865000 865000 1100000>;
+ 			opp-microvolt-speed0-pvs1-v0 = <850000 850000 1100000>;
+ 			opp-microvolt-speed0-pvs2-v0 = <835000 835000 1100000>;
+@@ -109,6 +116,7 @@ opp-652800000 {
+ 
+ 		opp-729600000 {
+ 			opp-hz = /bits/ 64 <729600000>;
++			opp-peak-kBps = <2456000>;
+ 			opp-microvolt-speed0-pvs0-v0 = <875000 875000 1100000>;
+ 			opp-microvolt-speed0-pvs1-v0 = <860000 860000 1100000>;
+ 			opp-microvolt-speed0-pvs2-v0 = <845000 845000 1100000>;
+@@ -139,6 +147,7 @@ opp-729600000 {
+ 
+ 		opp-883200000 {
+ 			opp-hz = /bits/ 64 <883200000>;
++			opp-peak-kBps = <2456000>;
+ 			opp-microvolt-speed0-pvs0-v0 = <900000 900000 1100000>;
+ 			opp-microvolt-speed0-pvs1-v0 = <885000 885000 1100000>;
+ 			opp-microvolt-speed0-pvs2-v0 = <865000 865000 1100000>;
+@@ -169,6 +178,7 @@ opp-883200000 {
+ 
+ 		opp-960000000 {
+ 			opp-hz = /bits/ 64 <960000000>;
++			opp-peak-kBps = <3680000>;
+ 			opp-microvolt-speed0-pvs0-v0 = <915000 915000 1100000>;
+ 			opp-microvolt-speed0-pvs1-v0 = <895000 895000 1100000>;
+ 			opp-microvolt-speed0-pvs2-v0 = <875000 875000 1100000>;
+@@ -199,6 +209,7 @@ opp-960000000 {
+ 
+ 		opp-1036800000 {
+ 			opp-hz = /bits/ 64 <1036800000>;
++			opp-peak-kBps = <3680000>;
+ 			opp-microvolt-speed0-pvs0-v0 = <925000 925000 1100000>;
+ 			opp-microvolt-speed0-pvs1-v0 = <910000 910000 1100000>;
+ 			opp-microvolt-speed0-pvs2-v0 = <890000 890000 1100000>;
+@@ -229,6 +240,7 @@ opp-1036800000 {
+ 
+ 		opp-1190400000 {
+ 			opp-hz = /bits/ 64 <1190400000>;
++			opp-peak-kBps = <3680000>;
+ 			opp-microvolt-speed0-pvs0-v0 = <950000 950000 1100000>;
+ 			opp-microvolt-speed0-pvs1-v0 = <930000 930000 1100000>;
+ 			opp-microvolt-speed0-pvs2-v0 = <910000 910000 1100000>;
+@@ -259,6 +271,7 @@ opp-1190400000 {
+ 
+ 		opp-1267200000 {
+ 			opp-hz = /bits/ 64 <1267200000>;
++			opp-peak-kBps = <4912000>;
+ 			opp-microvolt-speed0-pvs0-v0 = <965000 965000 1100000>;
+ 			opp-microvolt-speed0-pvs1-v0 = <945000 945000 1100000>;
+ 			opp-microvolt-speed0-pvs2-v0 = <925000 925000 1100000>;
+@@ -289,6 +302,7 @@ opp-1267200000 {
+ 
+ 		opp-1497600000 {
+ 			opp-hz = /bits/ 64 <1497600000>;
++			opp-peak-kBps = <4912000>;
+ 			opp-microvolt-speed0-pvs0-v0 = <1010000 1010000 1100000>;
+ 			opp-microvolt-speed0-pvs1-v0 = <990000 990000 1100000>;
+ 			opp-microvolt-speed0-pvs2-v0 = <970000 970000 1100000>;
+@@ -319,6 +333,7 @@ opp-1497600000 {
+ 
+ 		opp-1574400000 {
+ 			opp-hz = /bits/ 64 <1574400000>;
++			opp-peak-kBps = <6400000>;
+ 			opp-microvolt-speed0-pvs0-v0 = <1025000 1025000 1100000>;
+ 			opp-microvolt-speed0-pvs1-v0 = <1005000 1005000 1100000>;
+ 			opp-microvolt-speed0-pvs2-v0 = <980000 980000 1100000>;
+@@ -349,6 +364,7 @@ opp-1574400000 {
+ 
+ 		opp-1728000000 {
+ 			opp-hz = /bits/ 64 <1728000000>;
++			opp-peak-kBps = <6400000>;
+ 			opp-microvolt-speed0-pvs0-v0 = <1055000 1055000 1100000>;
+ 			opp-microvolt-speed0-pvs1-v0 = <1030000 1030000 1100000>;
+ 			opp-microvolt-speed0-pvs2-v0 = <1005000 1005000 1100000>;
+@@ -379,6 +395,7 @@ opp-1728000000 {
+ 
+ 		opp-1958400000 {
+ 			opp-hz = /bits/ 64 <1958400000>;
++			opp-peak-kBps = <7448000>;
+ 			opp-microvolt-speed0-pvs0-v0 = <1100000 1100000 1100000>;
+ 			opp-microvolt-speed0-pvs1-v0 = <1075000 1075000 1100000>;
+ 			opp-microvolt-speed0-pvs2-v0 = <1050000 1050000 1100000>;
+@@ -409,6 +426,7 @@ opp-1958400000 {
+ 
+ 		opp-2150400000 {
+ 			opp-hz = /bits/ 64 <2150400000>;
++			opp-peak-kBps = <7448000>;
+ 			opp-microvolt-speed2-pvs0-v0 = <1100000 1100000 1100000>;
+ 			opp-microvolt-speed2-pvs1-v0 = <1075000 1075000 1100000>;
+ 			opp-microvolt-speed2-pvs2-v0 = <1050000 1050000 1100000>;
+@@ -423,6 +441,7 @@ opp-2150400000 {
+ 
+ 		opp-2265600000 {
+ 			opp-hz = /bits/ 64 <2265600000>;
++			opp-peak-kBps = <7448000>;
+ 			opp-microvolt-speed1-pvs0-v0 = <1100000 1100000 1100000>;
+ 			opp-microvolt-speed1-pvs1-v0 = <1075000 1075000 1100000>;
+ 			opp-microvolt-speed1-pvs2-v0 = <1050000 1050000 1100000>;
+@@ -513,6 +532,7 @@ kraitcc: clock-controller-krait {
+ };
+ 
+ &cpu0 {
++	interconnects = <&bimc BIMC_MAS_AMPSS_M0 &bimc BIMC_SLV_EBI_CH0>;
+ 	clocks = <&kraitcc 0>;
+ 	clock-names = "cpu";
+ 	operating-points-v2 = <&cpu_opp_table>;
+@@ -521,6 +541,7 @@ &cpu0 {
+ };
+ 
+ &cpu1 {
++	interconnects = <&bimc BIMC_MAS_AMPSS_M0 &bimc BIMC_SLV_EBI_CH0>;
+ 	clocks = <&kraitcc 1>;
+ 	clock-names = "cpu";
+ 	operating-points-v2 = <&cpu_opp_table>;
+@@ -529,6 +550,7 @@ &cpu1 {
+ };
+ 
+ &cpu2 {
++	interconnects = <&bimc BIMC_MAS_AMPSS_M0 &bimc BIMC_SLV_EBI_CH0>;
+ 	clocks = <&kraitcc 2>;
+ 	clock-names = "cpu";
+ 	operating-points-v2 = <&cpu_opp_table>;
+@@ -537,6 +559,7 @@ &cpu2 {
+ };
+ 
+ &cpu3 {
++	interconnects = <&bimc BIMC_MAS_AMPSS_M0 &bimc BIMC_SLV_EBI_CH0>;
+ 	clocks = <&kraitcc 3>;
+ 	clock-names = "cpu";
+ 	operating-points-v2 = <&cpu_opp_table>;
+-- 
+2.56.1
+

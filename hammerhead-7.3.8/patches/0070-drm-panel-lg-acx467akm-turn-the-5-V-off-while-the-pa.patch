@@ -1,0 +1,122 @@
+From 7b4111d7e4e9176385d36e127cc63f69b89a91c1 Mon Sep 17 00:00:00 2001
+From: ProjectNexus <nexus@localhost>
+Date: Tue, 29 Dec 2026 23:03:46 +0100
+Subject: [PATCH 70/73] drm/panel: lg-acx467akm: turn the +-5 V off while the
+ panel sleeps
+
+The converter of the +-5 V of the panel draws 13 mA from the battery even
+when the panel is asleep, a third of what the whole phone draws in suspend.
+The downstream kernel turns it off with the display.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ .../qcom-msm8974-lge-nexus5-hammerhead.dts    |  3 ++
+ drivers/gpu/drm/panel/panel-lg-acx467akm.c    | 40 ++++++++++++++++---
+ 2 files changed, 38 insertions(+), 5 deletions(-)
+
+diff --git a/arch/arm/boot/dts/qcom/qcom-msm8974-lge-nexus5-hammerhead.dts b/arch/arm/boot/dts/qcom/qcom-msm8974-lge-nexus5-hammerhead.dts
+index b679f3d2f..dc355b973 100644
+--- a/arch/arm/boot/dts/qcom/qcom-msm8974-lge-nexus5-hammerhead.dts
++++ b/arch/arm/boot/dts/qcom/qcom-msm8974-lge-nexus5-hammerhead.dts
+@@ -552,6 +552,9 @@ panel: panel@0 {
+ 		compatible = "lg,acx467akm-7";
+ 
+ 		backlight = <&backlight>;
++		/* The converter of the +-5 V, and its load switch */
++		enable-gpios = <&tlmm 58 GPIO_ACTIVE_HIGH>,
++			       <&tlmm 23 GPIO_ACTIVE_HIGH>;
+ 
+ 		pinctrl-names = "default";
+ 		pinctrl-0 = <&panel_pin>;
+diff --git a/drivers/gpu/drm/panel/panel-lg-acx467akm.c b/drivers/gpu/drm/panel/panel-lg-acx467akm.c
+index 4a06ee624..4fe81a8cf 100644
+--- a/drivers/gpu/drm/panel/panel-lg-acx467akm.c
++++ b/drivers/gpu/drm/panel/panel-lg-acx467akm.c
+@@ -2,14 +2,18 @@
+ /*
+  * LG ACX467AKM-7, the 1080x1920 command mode panel of the LG Nexus 5
+  *
+- * The bootloader brings the panel up and nothing here takes its power away:
+- * its registers and its own frame memory stay. All this driver does is put
+- * the panel to sleep while the display is off, and wake it up again, with the
+- * commands and the delays of the downstream kernel. Left awake behind a dark
+- * backlight, the panel goes on refreshing itself.
++ * The bootloader brings the panel up and nothing here takes its logic supply
++ * away: its registers stay. All this driver does is put the panel to sleep
++ * while the display is off, and wake it up again, with the commands and the
++ * delays of the downstream kernel. Left awake behind a dark backlight, the
++ * panel goes on refreshing itself.
++ *
++ * Asleep, the panel does not need its +-5 V. Their converter draws 13 mA from
++ * the battery with nothing to feed, so it is turned off as well.
+  */
+ 
+ #include <linux/delay.h>
++#include <linux/gpio/consumer.h>
+ #include <linux/module.h>
+ #include <linux/of.h>
+ 
+@@ -20,6 +24,7 @@
+ struct lg_acx467akm {
+ 	struct drm_panel panel;
+ 	struct mipi_dsi_device *dsi;
++	struct gpio_descs *enable;
+ 	bool asleep;
+ };
+ 
+@@ -28,6 +33,17 @@ static inline struct lg_acx467akm *to_lg_acx467akm(struct drm_panel *panel)
+ 	return container_of(panel, struct lg_acx467akm, panel);
+ }
+ 
++static void lg_acx467akm_set_bias(struct lg_acx467akm *ctx, bool on)
++{
++	unsigned int i;
++
++	if (!ctx->enable)
++		return;
++
++	for (i = 0; i < ctx->enable->ndescs; i++)
++		gpiod_set_value_cansleep(ctx->enable->desc[i], on);
++}
++
+ /*
+  * Not in .enable and .disable: a command sent while the first frame is on its
+  * way makes the DSI host lose that frame.
+@@ -41,6 +57,9 @@ static int lg_acx467akm_prepare(struct drm_panel *panel)
+ 	if (!ctx->asleep)
+ 		return 0;
+ 
++	lg_acx467akm_set_bias(ctx, true);
++	msleep(20);
++
+ 	ctx->dsi->mode_flags |= MIPI_DSI_MODE_LPM;
+ 	mipi_dsi_dcs_exit_sleep_mode_multi(&dsi);
+ 	mipi_dsi_msleep(&dsi, 120);
+@@ -66,6 +85,10 @@ static int lg_acx467akm_unprepare(struct drm_panel *panel)
+ 	mipi_dsi_dcs_enter_sleep_mode_multi(&dsi);
+ 	mipi_dsi_msleep(&dsi, 100);
+ 
++	/* A panel that did not hear the commands is still scanning */
++	if (!dsi.accum_err)
++		lg_acx467akm_set_bias(ctx, false);
++
+ 	return dsi.accum_err;
+ }
+ 
+@@ -131,6 +154,13 @@ static int lg_acx467akm_probe(struct mipi_dsi_device *dsi)
+ 	/* The commands go out while the DSI host is on */
+ 	ctx->panel.prepare_prev_first = true;
+ 
++	/* Already on, and so they stay */
++	ctx->enable = devm_gpiod_get_array_optional(dev, "enable",
++						    GPIOD_OUT_HIGH);
++	if (IS_ERR(ctx->enable))
++		return dev_err_probe(dev, PTR_ERR(ctx->enable),
++				     "failed to get the enable GPIOs\n");
++
+ 	ret = drm_panel_of_backlight(&ctx->panel);
+ 	if (ret)
+ 		return dev_err_probe(dev, ret, "failed to get the backlight\n");
+-- 
+2.56.1
+

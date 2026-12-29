@@ -38,6 +38,7 @@ come quelli del Nexus 4 nel ramo `mako-7.3.8`.
 | H22 | Come H21, con l'NFC che si accende (0057) e il sensore di movimento trovato al primo colpo (0058). Installato il 29/12 con HN12 |
 | H23 | Come H22, con lo schermo che si può spegnere davvero e riaccendere: la IOMMU dello schermo (0060) e il controllore (0061) tornano come prima dopo essere rimasti senza corrente, e il pannello dorme (driver nuovo, 0062). Più la corrente della batteria misurata dal PM8941 (0059). Da provare |
 | H24 | Come H23, con la sospensione profonda: a telefono addormentato si spengono la cache L2, il cristallo e i bus (0067), e schermo, Wi-Fi, sensori e RPM la attraversano (0063-0066, 0068). Provato in RAM il 29/12: dorme e si sveglia dall'orologio, ma con il tocco spento passano 0,5 A nel pannello |
-| H25 | Come H24, con tocco e sensori sempre alimentati nel sonno (0069) e l'alimentatore dei core a una fase, a impulsi, mentre tutto dorme (0070). Da provare |
+| H25 | Come H24, con tocco e sensori sempre alimentati nel sonno (0069) e l'alimentatore dei core a una fase, a impulsi, mentre tutto dorme (0070). Provato in RAM: 42 mA nel sonno, e la fase unica non cambia niente, quindi tolta |
+| H26 | Come H25 senza la fase unica. I ±5 V del pannello spenti mentre dorme, −13 mA (0070); GPU e schermo chiedono i bus veloci solo da accesi (0071, 0072); i core chiedono la loro parte di memoria, coi livelli di Google (0073). Da provare |
 
 Il primo obiettivo di H2 è il driver `msm` che parte con la IOMMU: col 7.3 senza IOMMU si ferma.

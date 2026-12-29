@@ -1,0 +1,107 @@
+From 78cee96ef9600b1283d5a34e158ea571b3104b07 Mon Sep 17 00:00:00 2001
+From: ProjectNexus <nexus@localhost>
+Date: Tue, 29 Dec 2026 23:04:13 +0100
+Subject: [PATCH 72/73] drm/msm/mdp5: ask for bandwidth only while the display
+ is on
+
+The vote set at probe was never dropped, and kept the memory at its highest
+speed behind a dark display.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/gpu/drm/msm/disp/mdp5/mdp5_kms.c | 29 +++++++++++++++++-------
+ drivers/gpu/drm/msm/disp/mdp5/mdp5_kms.h |  3 +++
+ 2 files changed, 24 insertions(+), 8 deletions(-)
+
+diff --git a/drivers/gpu/drm/msm/disp/mdp5/mdp5_kms.c b/drivers/gpu/drm/msm/disp/mdp5/mdp5_kms.c
+index 026913583..7b1156455 100644
+--- a/drivers/gpu/drm/msm/disp/mdp5/mdp5_kms.c
++++ b/drivers/gpu/drm/msm/disp/mdp5/mdp5_kms.c
+@@ -233,6 +233,15 @@ static const struct mdp_kms_funcs kms_funcs = {
+ 	.set_irqmask         = mdp5_set_irqmask,
+ };
+ 
++static void mdp5_set_bw(struct mdp5_kms *mdp5_kms, u32 bw)
++{
++	int i;
++
++	for (i = 0; i < ARRAY_SIZE(mdp5_kms->paths); i++)
++		if (!IS_ERR_OR_NULL(mdp5_kms->paths[i]))
++			icc_set_bw(mdp5_kms->paths[i], 0, bw);
++}
++
+ static int mdp5_disable(struct mdp5_kms *mdp5_kms)
+ {
+ 	DBG("");
+@@ -247,6 +256,9 @@ static int mdp5_disable(struct mdp5_kms *mdp5_kms)
+ 	clk_disable_unprepare(mdp5_kms->core_clk);
+ 	clk_disable_unprepare(mdp5_kms->lut_clk);
+ 
++	/* Nothing is read from memory now */
++	mdp5_set_bw(mdp5_kms, 0);
++
+ 	return 0;
+ }
+ 
+@@ -256,6 +268,8 @@ static int mdp5_enable(struct mdp5_kms *mdp5_kms)
+ 
+ 	mdp5_kms->enable_count++;
+ 
++	mdp5_set_bw(mdp5_kms, MBps_to_icc(6400));
++
+ 	clk_prepare_enable(mdp5_kms->ahb_clk);
+ 	clk_prepare_enable(mdp5_kms->axi_clk);
+ 	clk_prepare_enable(mdp5_kms->core_clk);
+@@ -789,7 +803,8 @@ static int mdp5_init(struct platform_device *pdev, struct drm_device *dev)
+ 	return ret;
+ }
+ 
+-static int mdp5_setup_interconnect(struct platform_device *pdev)
++static int mdp5_setup_interconnect(struct platform_device *pdev,
++				   struct mdp5_kms *mdp5_kms)
+ {
+ 	struct icc_path *path0 = msm_icc_get(&pdev->dev, "mdp0-mem");
+ 	struct icc_path *path1 = msm_icc_get(&pdev->dev, "mdp1-mem");
+@@ -809,12 +824,10 @@ static int mdp5_setup_interconnect(struct platform_device *pdev)
+ 		return 0;
+ 	}
+ 
+-	icc_set_bw(path0, 0, MBps_to_icc(6400));
+-
+-	if (!IS_ERR_OR_NULL(path1))
+-		icc_set_bw(path1, 0, MBps_to_icc(6400));
+-	if (!IS_ERR_OR_NULL(path_rot))
+-		icc_set_bw(path_rot, 0, MBps_to_icc(6400));
++	mdp5_kms->paths[0] = path0;
++	mdp5_kms->paths[1] = path1;
++	mdp5_kms->paths[2] = path_rot;
++	mdp5_set_bw(mdp5_kms, MBps_to_icc(6400));
+ 
+ 	return 0;
+ }
+@@ -833,7 +846,7 @@ static int mdp5_dev_probe(struct platform_device *pdev)
+ 	if (!mdp5_kms)
+ 		return -ENOMEM;
+ 
+-	ret = mdp5_setup_interconnect(pdev);
++	ret = mdp5_setup_interconnect(pdev, mdp5_kms);
+ 	if (ret)
+ 		return ret;
+ 
+diff --git a/drivers/gpu/drm/msm/disp/mdp5/mdp5_kms.h b/drivers/gpu/drm/msm/disp/mdp5/mdp5_kms.h
+index 7bf2172fc..35e3e008a 100644
+--- a/drivers/gpu/drm/msm/disp/mdp5/mdp5_kms.h
++++ b/drivers/gpu/drm/msm/disp/mdp5/mdp5_kms.h
+@@ -56,6 +56,9 @@ struct mdp5_kms {
+ 	struct clk *tbu_rt_clk;
+ 	struct clk *vsync_clk;
+ 
++	/* mdp0-mem, mdp1-mem and rotator-mem */
++	struct icc_path *paths[3];
++
+ 	/*
+ 	 * lock to protect access to global resources: ie., following register:
+ 	 *	- REG_MDP5_DISP_INTF_SEL
+-- 
+2.56.1
+

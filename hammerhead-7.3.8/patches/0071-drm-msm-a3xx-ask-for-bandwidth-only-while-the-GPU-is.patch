@@ -1,0 +1,114 @@
+From 183a8bd12c09afb40ffa6a50dd3aaf59a6fb36e5 Mon Sep 17 00:00:00 2001
+From: ProjectNexus <nexus@localhost>
+Date: Tue, 29 Dec 2026 23:04:13 +0100
+Subject: [PATCH 71/73] drm/msm/a3xx: ask for bandwidth only while the GPU is
+ on
+
+The votes set at probe were never dropped: with the GPU off and the display
+dark, the memory, the multimedia NoC and the OCMEM went on at full speed. On
+the LG Nexus 5 the OCMEM alone is 20 mA from the battery.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/gpu/drm/msm/adreno/a3xx_gpu.c | 49 +++++++++++++++++++++------
+ drivers/gpu/drm/msm/adreno/a3xx_gpu.h |  3 ++
+ 2 files changed, 42 insertions(+), 10 deletions(-)
+
+diff --git a/drivers/gpu/drm/msm/adreno/a3xx_gpu.c b/drivers/gpu/drm/msm/adreno/a3xx_gpu.c
+index f672abd5e..644a67c01 100644
+--- a/drivers/gpu/drm/msm/adreno/a3xx_gpu.c
++++ b/drivers/gpu/drm/msm/adreno/a3xx_gpu.c
+@@ -520,6 +520,34 @@ static int a3xx_vbif_halt(struct msm_gpu *gpu)
+ 	return 0;
+ }
+ 
++/*
++ * Set the ICC path to maximum speed for now by multiplying the fastest
++ * frequency by the bus width (8). We'll want to scale this later on to
++ * improve battery life. With the GPU off nothing is asked for: the buses and
++ * the power domain of the OCMEM would stay on for nobody.
++ */
++static void a3xx_set_bw(struct msm_gpu *gpu, bool on)
++{
++	struct a3xx_gpu *a3xx_gpu = to_a3xx_gpu(to_adreno_gpu(gpu));
++	u32 bw = on ? Bps_to_icc(gpu->fast_rate) * 8 : 0;
++
++	icc_set_bw(a3xx_gpu->icc_path, 0, bw);
++	icc_set_bw(a3xx_gpu->ocmem_icc_path, 0, bw);
++}
++
++static int a3xx_pm_resume(struct msm_gpu *gpu)
++{
++	int ret;
++
++	a3xx_set_bw(gpu, true);
++
++	ret = msm_gpu_pm_resume(gpu);
++	if (ret)
++		a3xx_set_bw(gpu, false);
++
++	return ret;
++}
++
+ static int a3xx_pm_suspend(struct msm_gpu *gpu)
+ {
+ 	int ret;
+@@ -531,7 +559,13 @@ static int a3xx_pm_suspend(struct msm_gpu *gpu)
+ 	if (ret)
+ 		return ret;
+ 
+-	return msm_gpu_pm_suspend(gpu);
++	ret = msm_gpu_pm_suspend(gpu);
++	if (ret)
++		return ret;
++
++	a3xx_set_bw(gpu, false);
++
++	return 0;
+ }
+ 
+ static u32 a3xx_get_rptr(struct msm_gpu *gpu, struct msm_ringbuffer *ring)
+@@ -596,14 +630,9 @@ static struct msm_gpu *a3xx_gpu_init(struct drm_device *dev)
+ 		ocmem_icc_path = NULL;
+ 	}
+ 
+-
+-	/*
+-	 * Set the ICC path to maximum speed for now by multiplying the fastest
+-	 * frequency by the bus width (8). We'll want to scale this later on to
+-	 * improve battery life.
+-	 */
+-	icc_set_bw(icc_path, 0, Bps_to_icc(gpu->fast_rate) * 8);
+-	icc_set_bw(ocmem_icc_path, 0, Bps_to_icc(gpu->fast_rate) * 8);
++	a3xx_gpu->icc_path = icc_path;
++	a3xx_gpu->ocmem_icc_path = ocmem_icc_path;
++	a3xx_set_bw(gpu, true);
+ 
+ 	return gpu;
+ 
+@@ -620,7 +649,7 @@ const struct adreno_gpu_funcs a3xx_gpu_funcs = {
+ 		.set_param = adreno_set_param,
+ 		.hw_init = a3xx_hw_init,
+ 		.pm_suspend = a3xx_pm_suspend,
+-		.pm_resume = msm_gpu_pm_resume,
++		.pm_resume = a3xx_pm_resume,
+ 		.recover = a3xx_recover,
+ 		.submit = a3xx_submit,
+ 		.active_ring = adreno_active_ring,
+diff --git a/drivers/gpu/drm/msm/adreno/a3xx_gpu.h b/drivers/gpu/drm/msm/adreno/a3xx_gpu.h
+index 3d4ec9dbd..c277a239d 100644
+--- a/drivers/gpu/drm/msm/adreno/a3xx_gpu.h
++++ b/drivers/gpu/drm/msm/adreno/a3xx_gpu.h
+@@ -20,6 +20,9 @@ struct a3xx_gpu {
+ 
+ 	/* if OCMEM is used for GMEM: */
+ 	struct adreno_ocmem ocmem;
++
++	struct icc_path *icc_path;
++	struct icc_path *ocmem_icc_path;
+ };
+ #define to_a3xx_gpu(x) container_of(x, struct a3xx_gpu, base)
+ 
+-- 
+2.56.1
+
