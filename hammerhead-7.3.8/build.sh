@@ -12,7 +12,7 @@ STAGE=$ROOT/.h-work/stage
 ART=$ROOT/h-artifacts
 TAG=v7.3.8
 COMMIT=5c986616994475d0e5f56f22dfddd2fadcd2c07b
-REV=H18
+REV=H19
 DTB=qcom-msm8974-lge-nexus5-hammerhead
 mkdir -p "$ART" "$OUT" "$STAGE" "$ROOT/.ccache-h"
 exec > >(tee "$ART/build.log") 2>&1
@@ -68,6 +68,8 @@ cp "$HERE/nura-6.16.12.config" "$OUT/.config"
 # H18: the watchdog of the PMIC, which really resets the phone (the one of the
 # CPUs expires and nothing happens), and the 450 MHz of the GPU. Compiled for
 # speed instead of size and without the preemption checks, as on the Mako.
+# H19: NFC (the driver of the Mako) and the netfilter modules that Android in
+# a container needs, from nexus-extra.txt.
 "$SRC/scripts/config" --file "$OUT/.config" \
     --set-str LOCALVERSION "-hammerhead-$REV" --disable LOCALVERSION_AUTO \
     --enable PSTORE --enable PSTORE_RAM --enable PSTORE_CONSOLE --enable PSTORE_PMSG \
@@ -86,6 +88,7 @@ cp "$HERE/nura-6.16.12.config" "$OUT/.config"
     --enable ARM_QCOM_CPUFREQ_NVMEM --enable CPUFREQ_DT --enable CPU_THERMAL --enable CPU_FREQ_THERMAL \
     --disable CPU_FREQ_DEFAULT_GOV_CONSERVATIVE --enable CPU_FREQ_DEFAULT_GOV_SCHEDUTIL --enable SCHED_MC \
     --disable CC_OPTIMIZE_FOR_SIZE --enable CC_OPTIMIZE_FOR_PERFORMANCE --disable DEBUG_PREEMPT
+grep -v '^#' "$HERE/nexus-extra.txt" | xargs "$SRC/scripts/config" --file "$OUT/.config"
 make -C "$SRC" O="$OUT" CC="ccache clang" olddefconfig
 cp "$OUT/.config" "$ART/resolved.config"
 python3 "$SRC/scripts/diffconfig" "$HERE/nura-6.16.12.config" "$OUT/.config" | tee "$ART/config-diff.txt"
@@ -118,7 +121,7 @@ want={"PSTORE":"y","PSTORE_RAM":"y","PSTORE_CONSOLE":"y","PSTORE_PMSG":"y","DRM_
       "I2C_QCOM_CCI":"m","VIDEO_QCOM_CAMSS":"m","VIDEO_IMX179":"m","VIDEO_MT9M114":"m","VIDEO_DW9714":"m",
       "VIDEOBUF2_DMA_CONTIG":"m",
       "QCOM_HFPLL":"y","KRAITCC":"m","ARM_QCOM_CPUFREQ_NVMEM":"y","CPUFREQ_DT":"y","CPU_THERMAL":"y",
-      "CPU_FREQ_DEFAULT_GOV_SCHEDUTIL":"y","SCHED_MC":"y","CC_OPTIMIZE_FOR_PERFORMANCE":"y","DEBUG_PREEMPT":"n","QCOM_TSENS":"y","NVMEM_QCOM_QFPROM":"y"}
+      "CPU_FREQ_DEFAULT_GOV_SCHEDUTIL":"y","SCHED_MC":"y","CC_OPTIMIZE_FOR_PERFORMANCE":"y","NFC_BCM2079X":"m","NETFILTER_XT_MATCH_CONNMARK":"m","IP_NF_NAT":"m","JUMP_LABEL":"y","DEBUG_PREEMPT":"n","QCOM_TSENS":"y","NVMEM_QCOM_QFPROM":"y"}
 for k,v in want.items():
     got=b.get("CONFIG_"+k,"n"); print(f"CONFIG_{k}: {got} (want {v})")
     if got!=v: bad.append("CONFIG_"+k)

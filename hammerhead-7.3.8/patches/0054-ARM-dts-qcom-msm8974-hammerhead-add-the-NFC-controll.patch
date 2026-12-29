@@ -1,0 +1,74 @@
+From 7cadc45a0df7d0e75f7aca427180754343f2df2a Mon Sep 17 00:00:00 2001
+From: Project Nexus <nexus@localhost>
+Date: Tue, 29 Dec 2026 01:42:14 +0100
+Subject: [PATCH 54/54] ARM: dts: qcom: msm8974-hammerhead: add the NFC
+ controller
+
+The Nexus 5 has the BCM20791 of the Nexus 4, one patch level later, on the
+bus of the backlight. GPIOs from the vendor device tree, the antenna as in
+Android's configuration for this phone.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ .../qcom-msm8974-lge-nexus5-hammerhead.dts    | 38 +++++++++++++++++++
+ 1 file changed, 38 insertions(+)
+
+diff --git a/arch/arm/boot/dts/qcom/qcom-msm8974-lge-nexus5-hammerhead.dts b/arch/arm/boot/dts/qcom/qcom-msm8974-lge-nexus5-hammerhead.dts
+index 87dc3561f..036a4d448 100644
+--- a/arch/arm/boot/dts/qcom/qcom-msm8974-lge-nexus5-hammerhead.dts
++++ b/arch/arm/boot/dts/qcom/qcom-msm8974-lge-nexus5-hammerhead.dts
+@@ -332,6 +332,19 @@ led@0 {
+ 			default-brightness = <200>;
+ 		};
+ 	};
++
++	nfc@77 {
++		compatible = "brcm,bcm20791";
++		reg = <0x77>;
++		interrupts-extended = <&tlmm 59 IRQ_TYPE_LEVEL_HIGH>;
++		enable-gpios = <&tlmm 94 GPIO_ACTIVE_HIGH>;
++		wake-gpios = <&tlmm 92 GPIO_ACTIVE_LOW>;
++		/* PREINIT_DSP_CFG of the Android configuration of this phone */
++		brcm,dsp-config = [06 3f 00 0a 03 30 00 04 24 00 1c 00 75 00 77
++				   00 76 00 1c 00 03 00 0a 00 4c 01 00 00 40 04];
++		pinctrl-0 = <&nfc_pins>;
++		pinctrl-names = "default";
++	};
+ };
+ 
+ &blsp2_i2c6 {
+@@ -1075,6 +1088,31 @@ cmd-data-pins {
+ 		};
+ 	};
+ 
++	nfc_pins: nfc-state {
++		enable-pins {
++			pins = "gpio94";
++			function = "gpio";
++			drive-strength = <2>;
++			bias-disable;
++			output-low;
++		};
++
++		wake-pins {
++			pins = "gpio92";
++			function = "gpio";
++			drive-strength = <2>;
++			bias-disable;
++			output-low;
++		};
++
++		irq-pins {
++			pins = "gpio59";
++			function = "gpio";
++			drive-strength = <2>;
++			bias-pull-down;
++		};
++	};
++
+ 	mpu6515_pin: mpu6515-state {
+ 		pins = "gpio73";
+ 		function = "gpio";
+-- 
+2.56.1
+
