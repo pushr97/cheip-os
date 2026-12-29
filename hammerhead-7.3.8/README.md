@@ -35,6 +35,6 @@ come quelli del Nexus 4 nel ramo `mako-7.3.8`.
 | H19 | Come H18, più l'NFC (BCM20791, il driver del Mako) e i moduli di rete per Android in Waydroid. Da provare |
 | H20 | Come H19, con la correzione dei PLL dei core (0055) e senza il watchdog del PMIC, che sul PM8941 non scatta. Provato in RAM il 29/12: velocità variabile dall'avvio |
 | H21 | Come H20, più la tensione del bootloader rimessa ai core prima di ogni riavvio (0056). Provato in RAM il 29/12 |
-| H22 | Come H21, con l'NFC che si accende (0057) e il sensore di movimento trovato al primo colpo (0058). Da provare |
+| H22 | Come H21, con l'NFC che si accende (0057) e il sensore di movimento trovato al primo colpo (0058). Installato il 29/12 con HN12 |
 
 Il primo obiettivo di H2 è il driver `msm` che parte con la IOMMU: col 7.3 senza IOMMU si ferma.
