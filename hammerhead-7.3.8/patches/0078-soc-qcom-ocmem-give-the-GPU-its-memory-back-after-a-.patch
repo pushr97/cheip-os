@@ -1,0 +1,201 @@
+From 0a9c64575a5bc8b9dadc5e4623561891d0623321 Mon Sep 17 00:00:00 2001
+From: ProjectNexus <nexus@localhost>
+Date: Wed, 30 Dec 2026 02:05:16 +0100
+Subject: [PATCH] soc: qcom: ocmem: give the GPU its memory back after a system
+ sleep
+
+On MSM8974 the lock that TrustZone holds on the OCMEM, for the GPU, does not
+survive a system sleep in which the SoC reaches its deepest state. Nothing
+reports it: the registers that turn on the memory macros keep their values,
+the GPU works and signals its fences, but its GMEM reads as zeroes. Anything
+that Mesa renders with tiles comes out black, for every process, until the
+next boot; what it renders straight to memory is fine, so a simple compositor
+does not notice.
+
+On the LG Nexus 5 one sleep of 6 seconds is enough. Unlocking then returns
+-EIO, as the lock is gone, and locking again brings the images back.
+
+Remember in the noirq phase of suspend that the lock may be lost, and take it
+again the first time the GPU wakes up after that.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/gpu/drm/msm/adreno/a3xx_gpu.c   |  3 ++
+ drivers/gpu/drm/msm/adreno/adreno_gpu.c |  9 ++++
+ drivers/gpu/drm/msm/adreno/adreno_gpu.h |  1 +
+ drivers/soc/qcom/ocmem.c                | 65 +++++++++++++++++++++++++
+ include/soc/qcom/ocmem.h                |  8 +++
+ 5 files changed, 86 insertions(+)
+
+diff --git a/drivers/gpu/drm/msm/adreno/a3xx_gpu.c b/drivers/gpu/drm/msm/adreno/a3xx_gpu.c
+index 81e6dff5d..a2236c625 100644
+--- a/drivers/gpu/drm/msm/adreno/a3xx_gpu.c
++++ b/drivers/gpu/drm/msm/adreno/a3xx_gpu.c
+@@ -568,6 +568,9 @@ static int a3xx_pm_resume(struct msm_gpu *gpu)
+ 	 */
+ 	a3xx_sw_reset(gpu);
+ 
++	/* Without its GMEM the GPU draws, but nothing comes out of it */
++	adreno_gpu_ocmem_restore(&to_a3xx_gpu(to_adreno_gpu(gpu))->ocmem);
++
+ 	return 0;
+ }
+ 
+diff --git a/drivers/gpu/drm/msm/adreno/adreno_gpu.c b/drivers/gpu/drm/msm/adreno/adreno_gpu.c
+index f7882bb80..4e4a20f14 100644
+--- a/drivers/gpu/drm/msm/adreno/adreno_gpu.c
++++ b/drivers/gpu/drm/msm/adreno/adreno_gpu.c
+@@ -1188,6 +1188,15 @@ void adreno_gpu_ocmem_cleanup(struct adreno_ocmem *adreno_ocmem)
+ 			   adreno_ocmem->hdl);
+ }
+ 
++int adreno_gpu_ocmem_restore(struct adreno_ocmem *adreno_ocmem)
++{
++	if (!adreno_ocmem->hdl)
++		return 0;
++
++	return ocmem_restore(adreno_ocmem->ocmem, OCMEM_GRAPHICS,
++			     adreno_ocmem->hdl);
++}
++
+ int adreno_read_speedbin(struct device *dev, u32 *speedbin)
+ {
+ 	return nvmem_cell_read_variable_le_u32(dev, "speed_bin", speedbin);
+diff --git a/drivers/gpu/drm/msm/adreno/adreno_gpu.h b/drivers/gpu/drm/msm/adreno/adreno_gpu.h
+index e0d0043cd..9299ac93a 100644
+--- a/drivers/gpu/drm/msm/adreno/adreno_gpu.h
++++ b/drivers/gpu/drm/msm/adreno/adreno_gpu.h
+@@ -641,6 +641,7 @@ struct msm_ringbuffer *adreno_active_ring(struct msm_gpu *gpu);
+ int adreno_gpu_ocmem_init(struct device *dev, struct adreno_gpu *adreno_gpu,
+ 			  struct adreno_ocmem *ocmem);
+ void adreno_gpu_ocmem_cleanup(struct adreno_ocmem *ocmem);
++int adreno_gpu_ocmem_restore(struct adreno_ocmem *ocmem);
+ 
+ int adreno_gpu_init(struct drm_device *drm, struct platform_device *pdev,
+ 		struct adreno_gpu *gpu, const struct adreno_gpu_funcs *funcs,
+diff --git a/drivers/soc/qcom/ocmem.c b/drivers/soc/qcom/ocmem.c
+index 96ca0b87b..b9ee5e647 100644
+--- a/drivers/soc/qcom/ocmem.c
++++ b/drivers/soc/qcom/ocmem.c
+@@ -63,6 +63,8 @@ struct ocmem {
+ 	bool interleaved;
+ 	struct ocmem_region *regions;
+ 	unsigned long active_allocations;
++	/* the system slept: TrustZone may have forgotten who owns what */
++	bool lock_lost;
+ };
+ 
+ #define OCMEM_MIN_ALIGN				SZ_64K
+@@ -290,6 +292,54 @@ void ocmem_free(struct ocmem *ocmem, enum ocmem_client client,
+ }
+ EXPORT_SYMBOL_GPL(ocmem_free);
+ 
++/**
++ * ocmem_restore() - make an allocation usable again after a system sleep
++ * @ocmem: the OCMEM
++ * @client: owner of the allocation
++ * @buf: the allocation
++ *
++ * If the SoC reached its deepest state, the OCMEM lost its power and the lock
++ * that TrustZone gave to the client: reads return zeroes and writes are
++ * dropped, with no error. To be called with the client powered up, each time
++ * it wakes up; it does something only after a system sleep.
++ *
++ * Return: 0, or a negative errno.
++ */
++int ocmem_restore(struct ocmem *ocmem, enum ocmem_client client,
++		  struct ocmem_buf *buf)
++{
++	int ret;
++
++	if (WARN_ON(client != OCMEM_GRAPHICS))
++		return -ENODEV;
++
++	if (!ocmem->lock_lost)
++		return 0;
++
++	if (qcom_scm_ocmem_lock_available()) {
++		/* This fails if the lock is lost, but a shallow sleep keeps it */
++		qcom_scm_ocmem_unlock(QCOM_SCM_OCMEM_GRAPHICS_ID, buf->offset,
++				      buf->len);
++
++		ret = qcom_scm_ocmem_lock(QCOM_SCM_OCMEM_GRAPHICS_ID,
++					  buf->offset, buf->len, WIDE_MODE);
++		if (ret) {
++			dev_err(ocmem->dev, "could not lock again: %d\n", ret);
++			return ret;
++		}
++	} else {
++		update_ocmem(ocmem);
++		ocmem_write(ocmem, OCMEM_REG_GFX_MPU_START, buf->offset);
++		ocmem_write(ocmem, OCMEM_REG_GFX_MPU_END,
++			    buf->offset + buf->len);
++	}
++
++	ocmem->lock_lost = false;
++
++	return 0;
++}
++EXPORT_SYMBOL_GPL(ocmem_restore);
++
+ static int ocmem_dev_probe(struct platform_device *pdev)
+ {
+ 	struct device *dev = &pdev->dev;
+@@ -418,6 +468,20 @@ static void ocmem_dev_remove(struct platform_device *pdev)
+ 	clk_disable_unprepare(ocmem->iface_clk);
+ }
+ 
++/* Late, when the clients are already asleep: they restore when they wake up */
++static int ocmem_suspend_noirq(struct device *dev)
++{
++	struct ocmem *ocmem = dev_get_drvdata(dev);
++
++	ocmem->lock_lost = true;
++
++	return 0;
++}
++
++static const struct dev_pm_ops ocmem_pm_ops = {
++	NOIRQ_SYSTEM_SLEEP_PM_OPS(ocmem_suspend_noirq, NULL)
++};
++
+ static const struct ocmem_config ocmem_8226_config = {
+ 	.num_regions = 1,
+ 	.macro_size = SZ_128K,
+@@ -442,6 +506,7 @@ static struct platform_driver ocmem_driver = {
+ 	.driver = {
+ 		.name = "ocmem",
+ 		.of_match_table = ocmem_of_match,
++		.pm = pm_sleep_ptr(&ocmem_pm_ops),
+ 	},
+ };
+ 
+diff --git a/include/soc/qcom/ocmem.h b/include/soc/qcom/ocmem.h
+index 02a8bc267..b5625679a 100644
+--- a/include/soc/qcom/ocmem.h
++++ b/include/soc/qcom/ocmem.h
+@@ -40,6 +40,8 @@ struct ocmem_buf *ocmem_allocate(struct ocmem *ocmem, enum ocmem_client client,
+ 				 unsigned long size);
+ void ocmem_free(struct ocmem *ocmem, enum ocmem_client client,
+ 		struct ocmem_buf *buf);
++int ocmem_restore(struct ocmem *ocmem, enum ocmem_client client,
++		  struct ocmem_buf *buf);
+ 
+ #else /* IS_ENABLED(CONFIG_QCOM_OCMEM) */
+ 
+@@ -60,6 +62,12 @@ static inline void ocmem_free(struct ocmem *ocmem, enum ocmem_client client,
+ {
+ }
+ 
++static inline int ocmem_restore(struct ocmem *ocmem, enum ocmem_client client,
++				struct ocmem_buf *buf)
++{
++	return 0;
++}
++
+ #endif /* IS_ENABLED(CONFIG_QCOM_OCMEM) */
+ 
+ #endif /* __OCMEM_H__ */
+-- 
+2.56.1
+

@@ -12,7 +12,7 @@ STAGE=$ROOT/.h-work/stage
 ART=$ROOT/h-artifacts
 TAG=v7.3.8
 COMMIT=5c986616994475d0e5f56f22dfddd2fadcd2c07b
-REV=H29
+REV=H30
 DTB=qcom-msm8974-lge-nexus5-hammerhead
 mkdir -p "$ART" "$OUT" "$STAGE" "$ROOT/.ccache-h"
 exec > >(tee "$ART/build.log") 2>&1
@@ -87,6 +87,7 @@ cp "$HERE/nura-6.16.12.config" "$OUT/.config"
 # H29: two programs on the GPU at once, as Android in Waydroid: shared buffers
 # stay mapped until their last user (0076), and the GPU starts from a reset
 # every time it wakes up (0077).
+# H30: after a deep sleep TrustZone gives the OCMEM back to the GPU (0078).
 "$SRC/scripts/config" --file "$OUT/.config" \
     --set-str LOCALVERSION "-hammerhead-$REV" --disable LOCALVERSION_AUTO \
     --enable PSTORE --enable PSTORE_RAM --enable PSTORE_CONSOLE --enable PSTORE_PMSG \

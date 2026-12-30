@@ -42,6 +42,7 @@ come quelli del Nexus 4 nel ramo `mako-7.3.8`.
 | H26 | Come H25 senza la fase unica. I ±5 V del pannello spenti mentre dorme, −13 mA (0070); GPU e schermo chiedono i bus veloci solo da accesi (0071, 0072); i core chiedono la loro parte di memoria, coi livelli di Google (0073). Provato in RAM: i core restano senza velocità variabile, perché nel driver dei bus manca il collegamento fra loro e la memoria |
 | H27 | H26 con quel collegamento (0073; i livelli diventano 0074). Superato da H28 prima di provarlo |
 | H28 | H27 senza ripetere all'RPM le richieste che non cambiano (0075): la GPU ora ne fa a ogni risveglio e i core a ogni cambio di velocità. Provato in RAM: 25-27 mA nel sonno, 132-139 da sveglio al buio, 100 sospensioni su 100 |
-| H29 | La GPU con due programmi insieme (Android in Waydroid): i buffer condivisi restano mappati fino all'ultimo che li usa (0076, dal Nexus 4) e la GPU riparte da capo a ogni risveglio (0077): prima si bloccava 4-8 volte al minuto. Da provare |
+| H29 | La GPU con due programmi insieme (Android in Waydroid): i buffer condivisi restano mappati fino all'ultimo che li usa (0076, dal Nexus 4) e la GPU riparte da capo a ogni risveglio (0077): prima si bloccava 4-8 volte al minuto. Provato in RAM: Android senza blocchi, ma nero dopo un sonno profondo |
+| H30 | L'OCMEM torna alla GPU dopo il sonno profondo (0078): TrustZone dimenticava la concessione, e tutto quello che la GPU disegna a piastrelle (Android) restava nero. Da provare |
 
 Il primo obiettivo di H2 è il driver `msm` che parte con la IOMMU: col 7.3 senza IOMMU si ferma.
