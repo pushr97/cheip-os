@@ -1,0 +1,109 @@
+From 5b1013f59a208a07bdab636971e1bb5f51ca5d20 Mon Sep 17 00:00:00 2001
+From: ProjectNexus <nexus@localhost>
+Date: Wed, 30 Dec 2026 04:19:46 +0100
+Subject: [PATCH] drm/msm/a3xx: stop the memory port before resetting a hung
+ GPU
+
+a3xx_recover() resets the GPU while it may still have transactions on their
+way to the memory. On the MSM8974 of the LG Nexus 5, after that, the RPM often
+no longer puts the SoC in its deepest state when the system sleeps, and only a
+reboot cures it: 65 mA instead of 30. The clocks, power domains and bandwidth
+votes that Linux knows of are all back to normal.
+
+Halt the VBIF first, as a3xx_pm_suspend() does, and let it go only after the
+reset. This makes the problem much rarer, but does not remove it: with hangs
+provoked on purpose, it still shows up after some more sleeps, and never (33
+of 33) without hangs.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/gpu/drm/msm/adreno/a3xx_gpu.c | 51 +++++++++++++++------------
+ 1 file changed, 29 insertions(+), 22 deletions(-)
+
+diff --git a/drivers/gpu/drm/msm/adreno/a3xx_gpu.c b/drivers/gpu/drm/msm/adreno/a3xx_gpu.c
+index a2236c625..af85b62ac 100644
+--- a/drivers/gpu/drm/msm/adreno/a3xx_gpu.c
++++ b/drivers/gpu/drm/msm/adreno/a3xx_gpu.c
+@@ -370,6 +370,25 @@ static void a3xx_sw_reset(struct msm_gpu *gpu)
+ 	gpu_write(gpu, REG_A3XX_RBBM_SW_RESET_CMD, 0);
+ }
+ 
++/* Stop the traffic to the memory, until 0 is written to the same register */
++static int a3xx_vbif_halt(struct msm_gpu *gpu)
++{
++	struct adreno_gpu *adreno_gpu = to_adreno_gpu(gpu);
++	u32 mask = A3XX_VBIF_XIN_HALT_CTRL0_MASK;
++	u32 ack;
++	int ret;
++
++	/* A306(A) only have three VBIF XIN ports. */
++	if (adreno_is_a306(adreno_gpu) || adreno_is_a306a(adreno_gpu))
++		mask = GENMASK(2, 0);
++
++	gpu_write(gpu, REG_A3XX_VBIF_XIN_HALT_CTRL0, mask);
++	ret = spin_until(((ack = gpu_read(gpu, REG_A3XX_VBIF_XIN_HALT_CTRL1)) &
++			  mask) == mask);
++
++	return ret ? -EBUSY : 0;
++}
++
+ static void a3xx_recover(struct msm_gpu *gpu)
+ {
+ 	struct a3xx_gpu *a3xx_gpu = to_a3xx_gpu(to_adreno_gpu(gpu));
+@@ -386,7 +405,16 @@ static void a3xx_recover(struct msm_gpu *gpu)
+ 	if (hang_debug)
+ 		a3xx_dump(gpu);
+ 
++	/*
++	 * Let the transactions that are on their way to the memory end before
++	 * the reset. A bus left waiting for the GPU would keep the whole SoC
++	 * out of its deepest sleep until the next boot.
++	 */
++	if (a3xx_vbif_halt(gpu))
++		DRM_DEV_ERROR(gpu->dev->dev, "%s: VBIF did not halt\n", gpu->name);
++
+ 	a3xx_sw_reset(gpu);
++	gpu_write(gpu, REG_A3XX_VBIF_XIN_HALT_CTRL0, 0);
+ 
+ 	a3xx_gpu->hung = true;
+ 	adreno_recover(gpu);
+@@ -511,28 +539,6 @@ static u64 a3xx_gpu_busy(struct msm_gpu *gpu, unsigned long *out_sample_rate)
+ 	return busy_cycles;
+ }
+ 
+-static int a3xx_vbif_halt(struct msm_gpu *gpu)
+-{
+-	struct adreno_gpu *adreno_gpu = to_adreno_gpu(gpu);
+-	u32 mask = A3XX_VBIF_XIN_HALT_CTRL0_MASK;
+-	u32 ack;
+-	int ret;
+-
+-	/* A306(A) only have three VBIF XIN ports. */
+-	if (adreno_is_a306(adreno_gpu) || adreno_is_a306a(adreno_gpu))
+-		mask = GENMASK(2, 0);
+-
+-	gpu_write(gpu, REG_A3XX_VBIF_XIN_HALT_CTRL0, mask);
+-	ret = spin_until(((ack = gpu_read(gpu, REG_A3XX_VBIF_XIN_HALT_CTRL1)) &
+-			  mask) == mask);
+-	gpu_write(gpu, REG_A3XX_VBIF_XIN_HALT_CTRL0, 0);
+-
+-	if (ret)
+-		return -EBUSY;
+-
+-	return 0;
+-}
+-
+ /*
+  * Set the ICC path to maximum speed for now by multiplying the fastest
+  * frequency by the bus width (8). We'll want to scale this later on to
+@@ -584,6 +590,7 @@ static int a3xx_pm_suspend(struct msm_gpu *gpu)
+ 			return -EBUSY;
+ 
+ 		ret = a3xx_vbif_halt(gpu);
++		gpu_write(gpu, REG_A3XX_VBIF_XIN_HALT_CTRL0, 0);
+ 		if (ret)
+ 			return ret;
+ 	}
+-- 
+2.56.1
+
