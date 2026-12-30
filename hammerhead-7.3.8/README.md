@@ -45,7 +45,7 @@ come quelli del Nexus 4 nel ramo `mako-7.3.8`.
 | H29 | La GPU con due programmi insieme (Android in Waydroid): i buffer condivisi restano mappati fino all'ultimo che li usa (0076, dal Nexus 4) e la GPU riparte da capo a ogni risveglio (0077): prima si bloccava 4-8 volte al minuto. Provato in RAM: Android senza blocchi, ma nero dopo un sonno profondo |
 | H30 | L'OCMEM torna alla GPU dopo il sonno profondo (0078): TrustZone dimenticava la concessione, e tutto quello che la GPU disegna a piastrelle (Android) restava nero. Provato in RAM: Android disegna dopo 21 sonni, nove app |
 | H31 | Se la GPU si blocca, prima di azzerarla si ferma la sua porta di memoria (0079): altrimenti il telefono non torna più al sonno profondo fino al riavvio. Lo rende raro, non impossibile. Provato in RAM: 28-30 mA nel sonno, nove app Android, 57 fotogrammi al secondo |
-| H32 | Alla fine di un suono si tolgono i canali dal SLIMbus (0080): prima il processore audio restava sveglio fino al riavvio, e con lui tutto il telefono. Da provare |
-| H33 | Il tasto d'accensione conta come risveglio (0081): premuto mentre il telefono si addormenta non va perso. Da provare |
+| H32 | Alla fine di un suono si tolgono i canali dal SLIMbus (0080): prima il processore audio restava sveglio fino al riavvio, e con lui tutto il telefono. Provato in RAM con H33 |
+| H33 | Il tasto d'accensione conta come risveglio (0081): premuto mentre il telefono si addormenta non va perso. Provato in RAM: 26-29 mA nel sonno, anche dopo un suono |
 
 Il primo obiettivo di H2 è il driver `msm` che parte con la IOMMU: col 7.3 senza IOMMU si ferma.
