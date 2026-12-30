@@ -1,0 +1,126 @@
+From 47571d116d2fc343f1956913fd5095aff748bfb1 Mon Sep 17 00:00:00 2001
+From: ProjectNexus <nexus@localhost>
+Date: Wed, 30 Dec 2026 01:06:56 +0100
+Subject: [PATCH 77/77] drm/msm/a3xx: reset the GPU when it wakes up
+
+msm_gpu_pm_resume() asks for a new a3xx_hw_init(), which loads the microcode
+of the CP and moves the ring back to its start. That is fine when the GPU
+lost its power in between. When the power domain stayed on, because the
+IOMMU or anything else in it did, the micro engine is still running: its
+microcode changes under its feet, and the GPU hangs a few submits later.
+With one client that never lets the GPU sleep for long it hardly shows. With
+an Android container composed on the GPU of the LG Nexus 5 it was four to
+eight hangs in the first minute, and none or one with runtime PM disabled.
+Halt the micro engine and reset the GPU first: none in five starts.
+
+Recovery had a similar problem: after the reset the ring never drains, so
+a3xx_pm_suspend() refused with -EBUSY, the clocks were enabled once more
+than disabled, and the first CP_ME_INIT was lost. Do not wait for a GPU that
+is known to be hung.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/gpu/drm/msm/adreno/a3xx_gpu.c | 46 +++++++++++++++++++++------
+ drivers/gpu/drm/msm/adreno/a3xx_gpu.h |  3 ++
+ 2 files changed, 39 insertions(+), 10 deletions(-)
+
+diff --git a/drivers/gpu/drm/msm/adreno/a3xx_gpu.c b/drivers/gpu/drm/msm/adreno/a3xx_gpu.c
+index 644a67c01..81e6dff5d 100644
+--- a/drivers/gpu/drm/msm/adreno/a3xx_gpu.c
++++ b/drivers/gpu/drm/msm/adreno/a3xx_gpu.c
+@@ -359,8 +359,20 @@ static int a3xx_hw_init(struct msm_gpu *gpu)
+ 	return a3xx_me_init(gpu) ? 0 : -EINVAL;
+ }
+ 
++/*
++ * Stop the micro engine and bring every register back to its initial value.
++ */
++static void a3xx_sw_reset(struct msm_gpu *gpu)
++{
++	gpu_write(gpu, REG_AXXX_CP_ME_CNTL, AXXX_CP_ME_CNTL_HALT);
++	gpu_write(gpu, REG_A3XX_RBBM_SW_RESET_CMD, 1);
++	gpu_read(gpu, REG_A3XX_RBBM_SW_RESET_CMD);
++	gpu_write(gpu, REG_A3XX_RBBM_SW_RESET_CMD, 0);
++}
++
+ static void a3xx_recover(struct msm_gpu *gpu)
+ {
++	struct a3xx_gpu *a3xx_gpu = to_a3xx_gpu(to_adreno_gpu(gpu));
+ 	int i;
+ 
+ 	adreno_dump_info(gpu);
+@@ -374,10 +386,11 @@ static void a3xx_recover(struct msm_gpu *gpu)
+ 	if (hang_debug)
+ 		a3xx_dump(gpu);
+ 
+-	gpu_write(gpu, REG_A3XX_RBBM_SW_RESET_CMD, 1);
+-	gpu_read(gpu, REG_A3XX_RBBM_SW_RESET_CMD);
+-	gpu_write(gpu, REG_A3XX_RBBM_SW_RESET_CMD, 0);
++	a3xx_sw_reset(gpu);
++
++	a3xx_gpu->hung = true;
+ 	adreno_recover(gpu);
++	a3xx_gpu->hung = false;
+ }
+ 
+ static void a3xx_destroy(struct msm_gpu *gpu)
+@@ -542,22 +555,35 @@ static int a3xx_pm_resume(struct msm_gpu *gpu)
+ 	a3xx_set_bw(gpu, true);
+ 
+ 	ret = msm_gpu_pm_resume(gpu);
+-	if (ret)
++	if (ret) {
+ 		a3xx_set_bw(gpu, false);
++		return ret;
++	}
+ 
+-	return ret;
++	/*
++	 * The power domain may have stayed on, for the IOMMU for example, and
++	 * then the micro engine is still running where it was. a3xx_hw_init()
++	 * is about to load its microcode again, and to move the ring to its
++	 * start, under its feet: the GPU would hang a few submits later.
++	 */
++	a3xx_sw_reset(gpu);
++
++	return 0;
+ }
+ 
+ static int a3xx_pm_suspend(struct msm_gpu *gpu)
+ {
++	struct a3xx_gpu *a3xx_gpu = to_a3xx_gpu(to_adreno_gpu(gpu));
+ 	int ret;
+ 
+-	if (!a3xx_idle(gpu))
+-		return -EBUSY;
++	if (!a3xx_gpu->hung) {
++		if (!a3xx_idle(gpu))
++			return -EBUSY;
+ 
+-	ret = a3xx_vbif_halt(gpu);
+-	if (ret)
+-		return ret;
++		ret = a3xx_vbif_halt(gpu);
++		if (ret)
++			return ret;
++	}
+ 
+ 	ret = msm_gpu_pm_suspend(gpu);
+ 	if (ret)
+diff --git a/drivers/gpu/drm/msm/adreno/a3xx_gpu.h b/drivers/gpu/drm/msm/adreno/a3xx_gpu.h
+index c277a239d..8a8367ce8 100644
+--- a/drivers/gpu/drm/msm/adreno/a3xx_gpu.h
++++ b/drivers/gpu/drm/msm/adreno/a3xx_gpu.h
+@@ -23,6 +23,9 @@ struct a3xx_gpu {
+ 
+ 	struct icc_path *icc_path;
+ 	struct icc_path *ocmem_icc_path;
++
++	/* being recovered: do not wait for it before turning it off */
++	bool hung;
+ };
+ #define to_a3xx_gpu(x) container_of(x, struct a3xx_gpu, base)
+ 
+-- 
+2.56.1
+
