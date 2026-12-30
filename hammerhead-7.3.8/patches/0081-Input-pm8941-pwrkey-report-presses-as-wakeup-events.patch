@@ -1,0 +1,39 @@
+From cbd7514e17f561a9334dde4cb40cc0d799526ff8 Mon Sep 17 00:00:00 2001
+From: ProjectNexus <nexus@localhost>
+Date: Wed, 30 Dec 2026 09:38:51 +0100
+Subject: [PATCH] Input: pm8941-pwrkey - report presses as wakeup events
+
+The key can wake the system, but its driver never says that it did: the event
+count of its wakeup source stays at 0. So a press that comes while the system
+is on its way to sleep does not stop it, and a program that writes
+/sys/power/wakeup_count before /sys/power/state cannot notice it either.
+
+Report a wakeup event for each press, also when only the release was seen.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ drivers/input/misc/pm8941-pwrkey.c | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/drivers/input/misc/pm8941-pwrkey.c b/drivers/input/misc/pm8941-pwrkey.c
+index 53249d2c0..591810b81 100644
+--- a/drivers/input/misc/pm8941-pwrkey.c
++++ b/drivers/input/misc/pm8941-pwrkey.c
+@@ -179,6 +179,14 @@ static irqreturn_t pm8941_pwrkey_irq(int irq, void *_data)
+ 		input_report_key(pwrkey->input, pwrkey->code, 1);
+ 		input_sync(pwrkey->input);
+ 	}
++
++	/*
++	 * A press that comes while the system is going to sleep has to stop it,
++	 * and who asked for the sleep has to see that there was one.
++	 */
++	if (sts || !pwrkey->last_status)
++		pm_wakeup_event(pwrkey->dev, 0);
++
+ 	pwrkey->last_status = sts;
+ 
+ 	input_report_key(pwrkey->input, pwrkey->code, sts);
+-- 
+2.56.1
+
