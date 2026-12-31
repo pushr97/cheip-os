@@ -1,0 +1,143 @@
+From 53353c75b894656a3b7d2d3a7f8de2b07146d0a4 Mon Sep 17 00:00:00 2001
+From: ProjectNexus <nexus@localhost>
+Date: Thu, 31 Dec 2026 15:06:46 +0100
+Subject: [PATCH 83/83] wifi: brcmfmac: sdio: restart firmware that traps
+ without a word
+
+Newer firmware raises HMB_DATA_FWHALT when it stops. Older one, like that of
+the BCM4339, only leaves a flag in the memory it shares with the host, which
+was read just in debug builds and just to print it: the interface stayed up
+and every command timed out until the next reboot.
+
+When a control message gets no answer look at that flag from the data worker,
+and call brcmf_fw_crashed() if it says trap or assert. Do the same after four
+messages in a row without an answer, whatever the reason.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ .../broadcom/brcm80211/brcmfmac/sdio.c        | 53 ++++++++++++++++++-
+ 1 file changed, 52 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/sdio.c b/drivers/net/wireless/broadcom/brcm80211/brcmfmac/sdio.c
+index 381801af3..ffd22f568 100644
+--- a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/sdio.c
++++ b/drivers/net/wireless/broadcom/brcm80211/brcmfmac/sdio.c
+@@ -38,6 +38,7 @@
+ 
+ #define DCMD_RESP_TIMEOUT	msecs_to_jiffies(2500)
+ #define CTL_DONE_TIMEOUT	msecs_to_jiffies(2500)
++#define BRCMF_MAX_CTL_TIMEOUTS	4
+ 
+ /* watermark expressed in number of words */
+ #define DEFAULT_F2_WATERMARK    0x8
+@@ -520,6 +521,10 @@ struct brcmf_sdio {
+ 	bool sr_enabled; /* SaveRestore enabled */
+ 	bool sleeping;
+ 
++	uint ctl_timeouts;	/* control messages without an answer */
++	bool ctl_check;		/* the last one: see if the firmware is dead */
++	bool fw_dead;
++
+ 	u8 tx_hdrlen;		/* sdio bus header length for tx packet */
+ 	bool txglom;		/* host tx glomming enable flag */
+ 	u16 head_align;		/* buffer pointer alignment */
+@@ -1017,7 +1022,6 @@ brcmf_sdio_bus_sleep(struct brcmf_sdio *bus, bool sleep, bool pendok)
+ 
+ }
+ 
+-#ifdef DEBUG
+ static inline bool brcmf_sdio_valid_shared_address(u32 addr)
+ {
+ 	return !(addr == 0 || ((~addr >> 16) & 0xffff) == (addr & 0xffff));
+@@ -1092,6 +1096,7 @@ static int brcmf_sdio_readshared(struct brcmf_sdio *bus,
+ 	return rv;
+ }
+ 
++#ifdef DEBUG
+ static void brcmf_sdio_get_console_addr(struct brcmf_sdio *bus)
+ {
+ 	struct sdpcm_shared sh;
+@@ -2932,6 +2937,14 @@ static int brcmf_sdio_readconsole(struct brcmf_sdio *bus)
+ }
+ #endif				/* DEBUG */
+ 
++/* let the data worker see if the firmware is still alive */
++static void brcmf_sdio_ctl_timeout(struct brcmf_sdio *bus)
++{
++	bus->ctl_timeouts++;
++	bus->ctl_check = true;
++	brcmf_sdio_trigger_dpc(bus);
++}
++
+ static int
+ brcmf_sdio_bus_txctl(struct device *dev, unsigned char *msg, uint msglen)
+ {
+@@ -2975,6 +2988,9 @@ brcmf_sdio_bus_txctl(struct device *dev, unsigned char *msg, uint msglen)
+ 	else
+ 		bus->sdcnt.tx_ctlpkts++;
+ 
++	if (ret == -ETIMEDOUT)
++		brcmf_sdio_ctl_timeout(bus);
++
+ 	return ret;
+ }
+ 
+@@ -3289,6 +3305,11 @@ brcmf_sdio_bus_rxctl(struct device *dev, unsigned char *msg, uint msglen)
+ 	else
+ 		bus->sdcnt.rx_ctlerrs++;
+ 
++	if (rxlen)
++		bus->ctl_timeouts = 0;
++	else if (!timeleft)
++		brcmf_sdio_ctl_timeout(bus);
++
+ 	return rxlen ? (int)rxlen : -ETIMEDOUT;
+ }
+ 
+@@ -3754,6 +3775,32 @@ static void brcmf_sdio_bus_watchdog(struct brcmf_sdio *bus)
+ 	}
+ }
+ 
++/*
++ * A control message got no answer. Older firmware does not raise
++ * HMB_DATA_FWHALT when it traps or asserts, it only leaves a flag in the
++ * memory it shares with the host. If the flag is there, or if too many
++ * messages in a row were lost, ask for a new start.
++ */
++static void brcmf_sdio_check_fw(struct brcmf_sdio *bus)
++{
++	struct sdpcm_shared sh = { };
++
++	if (bus->fw_dead || bus->sdiodev->state != BRCMF_SDIOD_DATA)
++		return;
++
++	brcmf_sdio_readshared(bus, &sh);
++	if (sh.flags & (SDPCM_SHARED_TRAP | SDPCM_SHARED_ASSERT))
++		brcmf_err("firmware %s\n", sh.flags & SDPCM_SHARED_TRAP ?
++			  "trapped" : "assertion failed");
++	else if (bus->ctl_timeouts >= BRCMF_MAX_CTL_TIMEOUTS)
++		brcmf_err("no answer to %u messages\n", bus->ctl_timeouts);
++	else
++		return;
++
++	bus->fw_dead = true;
++	brcmf_fw_crashed(&bus->sdiodev->func1->dev);
++}
++
+ static void brcmf_sdio_dataworker(struct work_struct *work)
+ {
+ 	struct brcmf_sdio *bus = container_of(work, struct brcmf_sdio,
+@@ -3763,6 +3810,10 @@ static void brcmf_sdio_dataworker(struct work_struct *work)
+ 	wmb();
+ 	while (READ_ONCE(bus->dpc_triggered)) {
+ 		bus->dpc_triggered = false;
++		if (READ_ONCE(bus->ctl_check)) {
++			bus->ctl_check = false;
++			brcmf_sdio_check_fw(bus);
++		}
+ 		brcmf_sdio_dpc(bus);
+ 		bus->idlecount = 0;
+ 	}
+-- 
+2.56.1
+

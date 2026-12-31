@@ -1,0 +1,66 @@
+From 8c9cbba62e78449cecc15fd1342839623d89f2be Mon Sep 17 00:00:00 2001
+From: ProjectNexus <nexus@localhost>
+Date: Thu, 31 Dec 2026 15:00:26 +0100
+Subject: [PATCH 82/83] wifi: brcmfmac: give the BCM4339 firmware its PMK in
+ hexadecimal
+
+Since the PMK is passed in binary the firmware of the BCM4339 (6.37.39.113)
+traps when it gets one while it is associated, so at the first
+reassociation:
+
+  TRAP 4(23f20c): pc 181484, lr 13d25, sp 23f264, cpsr 800001df
+    dfsr: 0x8, dfar: 0xafc01fe8
+
+A look at its memory shows why: wlc_sup_set_pmk() derives the 802.11r keys
+(wpa_calc_pmkR0, label FT-R0) with a NULL R0KH-ID element, takes the byte at
+address 1 as its length (0xf1) and overruns the buffer on the stack. For a PMK
+in hexadecimal it checks that fast transition is enabled first.
+
+The chip then never answers again and every command times out (-110).
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ .../broadcom/brcm80211/brcmfmac/cfg80211.c    | 20 ++++++++++++++++++-
+ 1 file changed, 19 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/cfg80211.c b/drivers/net/wireless/broadcom/brcm80211/brcmfmac/cfg80211.c
+index 62d072b63..8b3c52671 100644
+--- a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/cfg80211.c
++++ b/drivers/net/wireless/broadcom/brcm80211/brcmfmac/cfg80211.c
+@@ -7,6 +7,7 @@
+ 
+ #include <linux/kernel.h>
+ #include <linux/etherdevice.h>
++#include <linux/hex.h>
+ #include <linux/module.h>
+ #include <linux/unaligned.h>
+ #include <linux/vmalloc.h>
+@@ -1739,7 +1740,24 @@ BRCMF_EXPORT_SYMBOL_GPL(brcmf_set_wsec);
+ 
+ static int brcmf_set_pmk(struct brcmf_if *ifp, const u8 *pmk_data, u16 pmk_len)
+ {
+-	return brcmf_set_wsec(ifp, pmk_data, pmk_len, 0);
++	char hex[2 * BRCMF_WSEC_MAX_PSK_LEN + 1];
++	int err;
++
++	/*
++	 * When the BCM4339 firmware (6.37.39.113) gets a binary PMK while it
++	 * is associated, so at every reassociation, it goes on to derive the
++	 * 802.11r keys even if fast transition is not in use: it follows a
++	 * NULL pointer to the R0KH-ID, overruns its stack and traps. The path
++	 * for a PMK in hexadecimal checks first, so use that one.
++	 */
++	if (ifp->drvr->bus_if->chip != BRCM_CC_4339_CHIP_ID ||
++	    pmk_len != BRCMF_WSEC_MAX_PSK_LEN)
++		return brcmf_set_wsec(ifp, pmk_data, pmk_len, 0);
++
++	bin2hex(hex, pmk_data, pmk_len);
++	err = brcmf_set_wsec(ifp, hex, 2 * pmk_len, BRCMF_WSEC_PASSPHRASE);
++	memzero_explicit(hex, sizeof(hex));
++	return err;
+ }
+ 
+ static void brcmf_link_down(struct brcmf_cfg80211_vif *vif, u16 reason,
+-- 
+2.56.1
+

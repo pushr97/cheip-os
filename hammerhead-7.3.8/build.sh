@@ -12,7 +12,7 @@ STAGE=$ROOT/.h-work/stage
 ART=$ROOT/h-artifacts
 TAG=v7.3.8
 COMMIT=5c986616994475d0e5f56f22dfddd2fadcd2c07b
-REV=H33
+REV=H34
 DTB=qcom-msm8974-lge-nexus5-hammerhead
 mkdir -p "$ART" "$OUT" "$STAGE" "$ROOT/.ccache-h"
 exec > >(tee "$ART/build.log") 2>&1
@@ -91,6 +91,9 @@ cp "$HERE/nura-6.16.12.config" "$OUT/.config"
 # H31: the memory port of a hung GPU stops before the reset (0079).
 # H32: the audio DSP sleeps again after a sound (0080).
 # H33: a press of the power key while falling asleep is not lost (0081).
+# H34: the Wi-Fi firmware no longer traps at every reassociation (0082), and is
+# started again if it ever does (0083). Expedited RCU stalls reported after 21 s
+# as everywhere, not 20 ms as on Android.
 "$SRC/scripts/config" --file "$OUT/.config" \
     --set-str LOCALVERSION "-hammerhead-$REV" --disable LOCALVERSION_AUTO \
     --enable PSTORE --enable PSTORE_RAM --enable PSTORE_CONSOLE --enable PSTORE_PMSG \

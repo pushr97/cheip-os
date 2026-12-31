@@ -47,5 +47,6 @@ come quelli del Nexus 4 nel ramo `mako-7.3.8`.
 | H31 | Se la GPU si blocca, prima di azzerarla si ferma la sua porta di memoria (0079): altrimenti il telefono non torna più al sonno profondo fino al riavvio. Lo rende raro, non impossibile. Provato in RAM: 28-30 mA nel sonno, nove app Android, 57 fotogrammi al secondo |
 | H32 | Alla fine di un suono si tolgono i canali dal SLIMbus (0080): prima il processore audio restava sveglio fino al riavvio, e con lui tutto il telefono. Provato in RAM con H33 |
 | H33 | Il tasto d'accensione conta come risveglio (0081): premuto mentre il telefono si addormenta non va perso. Provato in RAM: 26-29 mA nel sonno, anche dopo un suono |
+| H34 | Il firmware del Wi-Fi (BCM4339) non cade più a ogni ricollegamento: la chiave gli arriva in esadecimale (0082); se cade per altri motivi il driver se ne accorge e riavvia il chip (0083). Prima il Wi-Fi restava morto fino al riavvio del telefono |
 
 Il primo obiettivo di H2 è il driver `msm` che parte con la IOMMU: col 7.3 senza IOMMU si ferma.
