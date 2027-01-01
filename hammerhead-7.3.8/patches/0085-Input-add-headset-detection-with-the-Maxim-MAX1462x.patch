@@ -1,0 +1,381 @@
+From 744eafa564c010e8e2044c63fc9f091ede17757c Mon Sep 17 00:00:00 2001
+From: ProjectNexus <nexus@localhost>
+Date: Fri, 1 Jan 2027 15:59:04 +0100
+Subject: [PATCH 85/86] Input: add headset detection with the Maxim MAX1462x
+
+The Nexus 5 detects wired headphones with a MAX1462x: one line for the
+plug, one for microphone and buttons, and the microphone line on MPP 6 of
+the PM8941, whose voltage tells the three buttons apart. Add a driver that
+reports them as switches and keys, let the ADC driver scale that channel,
+and describe the chip for the Nexus 5.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ .../qcom-msm8974-lge-nexus5-hammerhead.dts    |  44 ++++
+ drivers/iio/adc/qcom-spmi-vadc.c              |   2 +-
+ drivers/input/misc/Kconfig                    |  11 +
+ drivers/input/misc/Makefile                   |   1 +
+ drivers/input/misc/max1462x.c                 | 221 ++++++++++++++++++
+ 5 files changed, 278 insertions(+), 1 deletion(-)
+ create mode 100644 drivers/input/misc/max1462x.c
+
+diff --git a/arch/arm/boot/dts/qcom/qcom-msm8974-lge-nexus5-hammerhead.dts b/arch/arm/boot/dts/qcom/qcom-msm8974-lge-nexus5-hammerhead.dts
+index 34f42503f..1a0c29a8d 100644
+--- a/arch/arm/boot/dts/qcom/qcom-msm8974-lge-nexus5-hammerhead.dts
++++ b/arch/arm/boot/dts/qcom/qcom-msm8974-lge-nexus5-hammerhead.dts
+@@ -6,6 +6,7 @@
+ #include <dt-bindings/input/input.h>
+ #include <dt-bindings/leds/common.h>
+ #include <dt-bindings/pinctrl/qcom,pmic-gpio.h>
++#include <dt-bindings/pinctrl/qcom,pmic-mpp.h>
+ #include <dt-bindings/sound/qcom,q6afe.h>
+ #include <dt-bindings/sound/qcom,q6asm.h>
+ 
+@@ -80,6 +81,17 @@ vibrator {
+ 		enable-gpios = <&tlmm 60 GPIO_ACTIVE_HIGH>;
+ 	};
+ 
++	headset-detect {
++		compatible = "maxim,max1462x";
++		enable-gpios = <&pm8941_gpios 29 GPIO_ACTIVE_HIGH>;
++		detect-gpios = <&tlmm 65 GPIO_ACTIVE_LOW>;
++		microphone-gpios = <&tlmm 64 GPIO_ACTIVE_HIGH>;
++		io-channels = <&pm8941_vadc VADC_P_MUX6_1_1>;
++		io-channel-names = "buttons";
++		pinctrl-0 = <&headset_pins>, <&headset_enable_pin>, <&headset_adc_pin>;
++		pinctrl-names = "default";
++	};
++
+ 	sound {
+ 		compatible = "qcom,msm8974-sndcard";
+ 		model = "Nexus 5";
+@@ -612,6 +624,15 @@ fuelgauge_pin: fuelgauge-int-state {
+ 		power-source = <PM8941_GPIO_S3>;
+ 	};
+ 
++	headset_enable_pin: headset-enable-state {
++		pins = "gpio29";
++		function = "normal";
++
++		output-high;
++		bias-disable;
++		power-source = <PM8941_GPIO_S3>;
++	};
++
+ 	wlan_sleep_clk_pin: wl-sleep-clk-state {
+ 		pins = "gpio16";
+ 		function = "func2";
+@@ -636,6 +657,22 @@ otg-hog {
+ 	};
+ };
+ 
++&pm8941_mpps {
++	headset_adc_pin: headset-adc-state {
++		pins = "mpp6";
++		function = "analog";
++		input-enable;
++		power-source = <PM8941_MPP_S3>;
++		qcom,amux-route = <PMIC_MPP_AMUX_ROUTE_CH6>;
++	};
++};
++
++&pm8941_vadc {
++	channel@15 {
++		reg = <VADC_P_MUX6_1_1>;
++	};
++};
++
+ &pm8941_chg_boost {
+ 	status = "okay";
+ };
+@@ -1009,6 +1046,13 @@ wcd9320: codec@1,0 {
+ };
+ 
+ &tlmm {
++	headset_pins: headset-state {
++		pins = "gpio64", "gpio65";
++		function = "gpio";
++		drive-strength = <2>;
++		bias-pull-up;
++	};
++
+ 	cam_reset_pin: cam-reset-state {
+ 		pins = "gpio4";
+ 		function = "gpio";
+diff --git a/drivers/iio/adc/qcom-spmi-vadc.c b/drivers/iio/adc/qcom-spmi-vadc.c
+index d7a2df3c8..16b228ab3 100644
+--- a/drivers/iio/adc/qcom-spmi-vadc.c
++++ b/drivers/iio/adc/qcom-spmi-vadc.c
+@@ -579,7 +579,7 @@ static const struct vadc_channels vadc_chans[] = {
+ 	VADC_CHAN_NO_SCALE(P_MUX3_1_1, 0)
+ 	VADC_CHAN_NO_SCALE(P_MUX4_1_1, 0)
+ 	VADC_CHAN_NO_SCALE(P_MUX5_1_1, 0)
+-	VADC_CHAN_NO_SCALE(P_MUX6_1_1, 0)
++	VADC_CHAN_VOLT(P_MUX6_1_1, 0, SCALE_DEFAULT)
+ 	VADC_CHAN_NO_SCALE(P_MUX7_1_1, 0)
+ 	VADC_CHAN_NO_SCALE(P_MUX8_1_1, 0)
+ 	VADC_CHAN_NO_SCALE(P_MUX9_1_1, 0)
+diff --git a/drivers/input/misc/Kconfig b/drivers/input/misc/Kconfig
+index 169768e3d..a20e438e9 100644
+--- a/drivers/input/misc/Kconfig
++++ b/drivers/input/misc/Kconfig
+@@ -252,6 +252,17 @@ config INPUT_M68K_BEEP
+ 	tristate "M68k Beeper support"
+ 	depends on M68K
+ 
++config INPUT_MAX1462X
++	tristate "Maxim MAX1462x headset detection"
++	depends on GPIOLIB || COMPILE_TEST
++	depends on IIO
++	help
++	  If you say yes here you get support for the MAX1462x headset
++	  detection chips: plug, microphone and the buttons on the cable.
++
++	  To compile this driver as a module, choose M here: the module will be
++	  called max1462x.
++
+ config INPUT_MAX7360_ROTARY
+ 	tristate "Maxim MAX7360 Rotary Encoder"
+ 	depends on MFD_MAX7360
+diff --git a/drivers/input/misc/Makefile b/drivers/input/misc/Makefile
+index 1339619f0..18e1a2ff6 100644
+--- a/drivers/input/misc/Makefile
++++ b/drivers/input/misc/Makefile
+@@ -54,6 +54,7 @@ obj-$(CONFIG_INPUT_ISA1200_HAPTIC)	+= isa1200.o
+ obj-$(CONFIG_INPUT_KEYSPAN_REMOTE)	+= keyspan_remote.o
+ obj-$(CONFIG_INPUT_KXTJ9)		+= kxtj9.o
+ obj-$(CONFIG_INPUT_M68K_BEEP)		+= m68kspkr.o
++obj-$(CONFIG_INPUT_MAX1462X)		+= max1462x.o
+ obj-$(CONFIG_INPUT_MAX7360_ROTARY)	+= max7360-rotary.o
+ obj-$(CONFIG_INPUT_MAX77650_ONKEY)	+= max77650-onkey.o
+ obj-$(CONFIG_INPUT_MAX77693_HAPTIC)	+= max77693-haptic.o
+diff --git a/drivers/input/misc/max1462x.c b/drivers/input/misc/max1462x.c
+new file mode 100644
+index 000000000..0240308d7
+--- /dev/null
++++ b/drivers/input/misc/max1462x.c
+@@ -0,0 +1,221 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Headset detection with the Maxim MAX1462x family: plug, microphone and the
++ * buttons on the cable.
++ *
++ * The chip has no bus. DET is low while a plug is in; SWD is then high if the
++ * plug has a microphone and no button is held. Which button it is shows in the
++ * voltage of the microphone line.
++ *
++ * Copyright (c) 2027 Project Nexus
++ */
++
++#include <linux/devm-helpers.h>
++#include <linux/gpio/consumer.h>
++#include <linux/iio/consumer.h>
++#include <linux/input.h>
++#include <linux/interrupt.h>
++#include <linux/module.h>
++#include <linux/platform_device.h>
++#include <linux/pm.h>
++#include <linux/workqueue.h>
++
++#define MAX1462X_PLUG_MS	40	/* until SWD can be trusted */
++#define MAX1462X_BUTTON_MS	50
++
++static const struct {
++	int most_uv;
++	unsigned int code;
++} max1462x_buttons[] = {
++	{ 150000, KEY_PLAYPAUSE },
++	{ 400000, KEY_VOLUMEUP },
++	{ 600000, KEY_VOLUMEDOWN },
++};
++
++struct max1462x {
++	struct input_dev *input;
++	struct gpio_desc *det;
++	struct gpio_desc *swd;
++	struct iio_channel *adc;
++	struct delayed_work plug_work;
++	struct delayed_work button_work;
++	bool plugged;
++	bool microphone;
++	unsigned int held;	/* the button's key code, or 0 */
++};
++
++static void max1462x_release(struct max1462x *m)
++{
++	if (!m->held)
++		return;
++	input_report_key(m->input, m->held, 0);
++	input_sync(m->input);
++	m->held = 0;
++}
++
++static void max1462x_plug(struct work_struct *work)
++{
++	struct max1462x *m = container_of(to_delayed_work(work),
++					  struct max1462x, plug_work);
++	bool plugged = gpiod_get_value_cansleep(m->det) > 0;
++
++	if (plugged == m->plugged)
++		return;
++
++	WRITE_ONCE(m->microphone,
++		   plugged && gpiod_get_value_cansleep(m->swd) > 0);
++	m->plugged = plugged;
++	if (!plugged) {
++		cancel_delayed_work_sync(&m->button_work);
++		max1462x_release(m);
++	}
++
++	input_report_switch(m->input, SW_HEADPHONE_INSERT, plugged);
++	input_report_switch(m->input, SW_MICROPHONE_INSERT, m->microphone);
++	input_sync(m->input);
++}
++
++static void max1462x_button(struct work_struct *work)
++{
++	struct max1462x *m = container_of(to_delayed_work(work),
++					  struct max1462x, button_work);
++	int i, uv, ret;
++
++	/* A plug on its way out looks like a button for a moment. */
++	if (!READ_ONCE(m->microphone) || gpiod_get_value_cansleep(m->det) <= 0)
++		return;
++
++	if (gpiod_get_value_cansleep(m->swd) > 0) {
++		max1462x_release(m);
++		return;
++	}
++	if (m->held)
++		return;
++
++	ret = iio_read_channel_processed(m->adc, &uv);
++	if (ret < 0) {
++		dev_warn_ratelimited(m->input->dev.parent,
++				     "cannot read the button: %d\n", ret);
++		return;
++	}
++
++	for (i = 0; i < ARRAY_SIZE(max1462x_buttons); i++) {
++		if (uv > max1462x_buttons[i].most_uv)
++			continue;
++		m->held = max1462x_buttons[i].code;
++		input_report_key(m->input, m->held, 1);
++		input_sync(m->input);
++		return;
++	}
++}
++
++static irqreturn_t max1462x_det_irq(int irq, void *data)
++{
++	struct max1462x *m = data;
++
++	mod_delayed_work(system_percpu_wq, &m->plug_work,
++			 msecs_to_jiffies(MAX1462X_PLUG_MS));
++	return IRQ_HANDLED;
++}
++
++static irqreturn_t max1462x_swd_irq(int irq, void *data)
++{
++	struct max1462x *m = data;
++
++	if (READ_ONCE(m->microphone))
++		mod_delayed_work(system_percpu_wq, &m->button_work,
++				 msecs_to_jiffies(MAX1462X_BUTTON_MS));
++	return IRQ_HANDLED;
++}
++
++static int max1462x_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct gpio_desc *enable;
++	struct max1462x *m;
++	int i, ret;
++
++	m = devm_kzalloc(dev, sizeof(*m), GFP_KERNEL);
++	if (!m)
++		return -ENOMEM;
++
++	m->adc = devm_iio_channel_get(dev, "buttons");
++	if (IS_ERR(m->adc))
++		return dev_err_probe(dev, PTR_ERR(m->adc), "no ADC channel\n");
++
++	enable = devm_gpiod_get(dev, "enable", GPIOD_OUT_HIGH);
++	if (IS_ERR(enable))
++		return dev_err_probe(dev, PTR_ERR(enable), "no enable GPIO\n");
++
++	m->det = devm_gpiod_get(dev, "detect", GPIOD_IN);
++	if (IS_ERR(m->det))
++		return dev_err_probe(dev, PTR_ERR(m->det), "no detect GPIO\n");
++
++	m->swd = devm_gpiod_get(dev, "microphone", GPIOD_IN);
++	if (IS_ERR(m->swd))
++		return dev_err_probe(dev, PTR_ERR(m->swd), "no microphone GPIO\n");
++
++	m->input = devm_input_allocate_device(dev);
++	if (!m->input)
++		return -ENOMEM;
++	m->input->name = "Headset Jack";
++	m->input->phys = "max1462x/input0";
++	m->input->id.bustype = BUS_HOST;
++	input_set_capability(m->input, EV_SW, SW_HEADPHONE_INSERT);
++	input_set_capability(m->input, EV_SW, SW_MICROPHONE_INSERT);
++	for (i = 0; i < ARRAY_SIZE(max1462x_buttons); i++)
++		input_set_capability(m->input, EV_KEY, max1462x_buttons[i].code);
++
++	ret = input_register_device(m->input);
++	if (ret)
++		return ret;
++
++	ret = devm_delayed_work_autocancel(dev, &m->button_work, max1462x_button);
++	ret = ret ?: devm_delayed_work_autocancel(dev, &m->plug_work, max1462x_plug);
++	if (ret)
++		return ret;
++
++	ret = devm_request_irq(dev, gpiod_to_irq(m->det), max1462x_det_irq,
++			       IRQF_TRIGGER_RISING | IRQF_TRIGGER_FALLING,
++			       "headset plug", m);
++	ret = ret ?: devm_request_irq(dev, gpiod_to_irq(m->swd), max1462x_swd_irq,
++				      IRQF_TRIGGER_RISING | IRQF_TRIGGER_FALLING,
++				      "headset button", m);
++	if (ret)
++		return dev_err_probe(dev, ret, "cannot request the interrupts\n");
++
++	platform_set_drvdata(pdev, m);
++
++	/* What is there already */
++	max1462x_det_irq(0, m);
++	return 0;
++}
++
++/* A plug moved during sleep wakes nobody: look again afterwards. */
++static int max1462x_resume(struct device *dev)
++{
++	max1462x_det_irq(0, dev_get_drvdata(dev));
++	return 0;
++}
++
++static DEFINE_SIMPLE_DEV_PM_OPS(max1462x_pm, NULL, max1462x_resume);
++
++static const struct of_device_id max1462x_match[] = {
++	{ .compatible = "maxim,max1462x" },
++	{}
++};
++MODULE_DEVICE_TABLE(of, max1462x_match);
++
++static struct platform_driver max1462x_driver = {
++	.driver = {
++		.name = "max1462x",
++		.of_match_table = max1462x_match,
++		.pm = pm_sleep_ptr(&max1462x_pm),
++	},
++	.probe = max1462x_probe,
++};
++module_platform_driver(max1462x_driver);
++
++MODULE_DESCRIPTION("Maxim MAX1462x headset detection driver");
++MODULE_LICENSE("GPL");
++MODULE_IMPORT_NS("IIO_CONSUMER");
+-- 
+2.56.1
+

@@ -1,0 +1,48 @@
+From 4a0f75aa42b8ad9e385f98fe1070907763bbabf0 Mon Sep 17 00:00:00 2001
+From: ProjectNexus <nexus@localhost>
+Date: Fri, 1 Jan 2027 16:11:06 +0100
+Subject: [PATCH 86/86] ARM: dts: qcom: msm8974-hammerhead: add a third sound
+ stream
+
+One of its own for wired headphones, in stereo; the speaker keeps the
+first.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ .../dts/qcom/qcom-msm8974-lge-nexus5-hammerhead.dts | 13 +++++++++++++
+ 1 file changed, 13 insertions(+)
+
+diff --git a/arch/arm/boot/dts/qcom/qcom-msm8974-lge-nexus5-hammerhead.dts b/arch/arm/boot/dts/qcom/qcom-msm8974-lge-nexus5-hammerhead.dts
+index 1a0c29a8d..c53fdaf6b 100644
+--- a/arch/arm/boot/dts/qcom/qcom-msm8974-lge-nexus5-hammerhead.dts
++++ b/arch/arm/boot/dts/qcom/qcom-msm8974-lge-nexus5-hammerhead.dts
+@@ -112,6 +112,14 @@ cpu {
+ 			};
+ 		};
+ 
++		mm3-dai-link {
++			link-name = "MultiMedia3";
++
++			cpu {
++				sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA3>;
++			};
++		};
++
+ 		slim-dai-link {
+ 			link-name = "SLIM Playback";
+ 
+@@ -729,6 +737,11 @@ dai@1 {
+ 		reg = <MSM_FRONTEND_DAI_MULTIMEDIA2>;
+ 		direction = <Q6ASM_DAI_TX>;
+ 	};
++
++	dai@2 {
++		reg = <MSM_FRONTEND_DAI_MULTIMEDIA3>;
++		direction = <Q6ASM_DAI_RX>;
++	};
+ };
+ 
+ &remoteproc_adsp {
+-- 
+2.56.1
+

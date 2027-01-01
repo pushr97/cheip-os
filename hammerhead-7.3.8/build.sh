@@ -12,7 +12,7 @@ STAGE=$ROOT/.h-work/stage
 ART=$ROOT/h-artifacts
 TAG=v7.3.8
 COMMIT=5c986616994475d0e5f56f22dfddd2fadcd2c07b
-REV=H34
+REV=H35
 DTB=qcom-msm8974-lge-nexus5-hammerhead
 mkdir -p "$ART" "$OUT" "$STAGE" "$ROOT/.ccache-h"
 exec > >(tee "$ART/build.log") 2>&1
@@ -94,6 +94,8 @@ cp "$HERE/nura-6.16.12.config" "$OUT/.config"
 # H34: the Wi-Fi firmware no longer traps at every reassociation (0082), and is
 # started again if it ever does (0083). Expedited RCU stalls reported after 21 s
 # as everywhere, not 20 ms as on Android.
+# H35: the camera's flash (0084), the detection of wired headphones and the
+# buttons on their cable (0085), and a sound stream of their own (0086).
 "$SRC/scripts/config" --file "$OUT/.config" \
     --set-str LOCALVERSION "-hammerhead-$REV" --disable LOCALVERSION_AUTO \
     --enable PSTORE --enable PSTORE_RAM --enable PSTORE_CONSOLE --enable PSTORE_PMSG \
@@ -112,6 +114,8 @@ cp "$HERE/nura-6.16.12.config" "$OUT/.config"
     --enable ARM_QCOM_CPUFREQ_NVMEM --enable CPUFREQ_DT --enable CPU_THERMAL --enable CPU_FREQ_THERMAL \
     --disable CPU_FREQ_DEFAULT_GOV_CONSERVATIVE --enable CPU_FREQ_DEFAULT_GOV_SCHEDUTIL --enable SCHED_MC \
     --enable DRM_PANEL_LG_ACX467AKM --enable QCOM_MSM8974_SLEEP \
+    --module LEDS_CLASS_FLASH --module V4L2_FLASH_LED_CLASS --module LEDS_PM8941_FLASH \
+    --module REGULATOR_QCOM_PM8941_CHG_BOOST --module INPUT_MAX1462X --module QCOM_SPMI_VADC \
     --disable CC_OPTIMIZE_FOR_SIZE --enable CC_OPTIMIZE_FOR_PERFORMANCE --disable DEBUG_PREEMPT
 grep -v '^#' "$HERE/nexus-extra.txt" | xargs "$SRC/scripts/config" --file "$OUT/.config"
 make -C "$SRC" O="$OUT" CC="ccache clang" olddefconfig
@@ -147,7 +151,10 @@ want={"PSTORE":"y","PSTORE_RAM":"y","PSTORE_CONSOLE":"y","PSTORE_PMSG":"y","DRM_
       "VIDEOBUF2_DMA_CONTIG":"m",
       "DRM_PANEL_LG_ACX467AKM":"y","QCOM_SPMI_IADC":"m",
       "QCOM_HFPLL":"y","KRAITCC":"m","ARM_QCOM_CPUFREQ_NVMEM":"y","CPUFREQ_DT":"y","CPU_THERMAL":"y",
-      "CPU_FREQ_DEFAULT_GOV_SCHEDUTIL":"y","SCHED_MC":"y","CC_OPTIMIZE_FOR_PERFORMANCE":"y","NFC_BCM2079X":"m","NETFILTER_XT_MATCH_CONNMARK":"m","IP_NF_NAT":"m","JUMP_LABEL":"y","DEBUG_PREEMPT":"n","QCOM_TSENS":"y","NVMEM_QCOM_QFPROM":"y"}
+      "CPU_FREQ_DEFAULT_GOV_SCHEDUTIL":"y","SCHED_MC":"y","CC_OPTIMIZE_FOR_PERFORMANCE":"y","NFC_BCM2079X":"m","NETFILTER_XT_MATCH_CONNMARK":"m","IP_NF_NAT":"m","JUMP_LABEL":"y","DEBUG_PREEMPT":"n","QCOM_TSENS":"y","NVMEM_QCOM_QFPROM":"y",
+      "LEDS_CLASS_FLASH":"m","V4L2_FLASH_LED_CLASS":"m","LEDS_PM8941_FLASH":"m",
+      "REGULATOR_QCOM_PM8941_CHG_BOOST":"m","INPUT_MAX1462X":"m","QCOM_SPMI_VADC":"m",
+      "RPMSG_WWAN_CTRL":"m","QCOM_BAM_DMUX":"m","QCOM_Q6V5_MSS":"m","VFAT_FS":"m"}
 for k,v in want.items():
     got=b.get("CONFIG_"+k,"n"); print(f"CONFIG_{k}: {got} (want {v})")
     if got!=v: bad.append("CONFIG_"+k)
@@ -190,6 +197,10 @@ grep -F 'qcom,msm8974-camss' "$ART/hammerhead.dts"
 grep -F 'sony,imx179' "$ART/hammerhead.dts"
 grep -F 'onnn,mt9m114' "$ART/hammerhead.dts"
 grep -F 'dongwoon,dw9714' "$ART/hammerhead.dts"
+# H35: flash and headset detection
+grep -F 'qcom,pm8941-flash-led' "$ART/hammerhead.dts"
+grep -F 'qcom,pm8941-chg-boost' "$ART/hammerhead.dts"
+grep -F 'maxim,max1462x' "$ART/hammerhead.dts"
 llvm-strings "$OUT/vmlinux" > "$ROOT/.h-work/vmlinux-strings.txt"
 grep -F 'qcom-iommu-fault' "$ROOT/.h-work/vmlinux-strings.txt"
 make -C "$SRC" O="$OUT" CC="ccache clang" INSTALL_MOD_PATH="$STAGE" INSTALL_MOD_STRIP=1 modules_install
@@ -197,7 +208,9 @@ find "$STAGE/lib/modules" -maxdepth 2 -type l \( -name build -o -name source \) 
 # Modules the first init needs: USB network, keys, touch, and the display tries.
 for mod in libcomposite usb_f_ncm u_ether usb_f_acm u_serial pm8941-pwrkey rmi_core rmi_i2c evdev msm simpledrm brcmfmac arm_smmu \
     slim-qcom-ngd-ctrl apr snd-soc-wcd9320 snd-soc-apq8096 q6asm q6adm q6afe clk-spmi-pmic-div \
-    i2c-qcom-cci qcom-camss imx179 mt9m114 dw9714; do
+    i2c-qcom-cci qcom-camss imx179 mt9m114 dw9714 \
+    led-class-flash v4l2-flash-led-class leds-pm8941-flash qcom-pm8941-chg-boost max1462x qcom-spmi-vadc \
+    qcom_q6v5_mss qcom_bam_dmux rpmsg_wwan_ctrl vfat; do
     find "$STAGE" -type f \( -name "$mod.ko" -o -name "$mod.ko.zst" \) | tee "$ART/$mod-path.txt"
     test -s "$ART/$mod-path.txt"
 done

@@ -48,5 +48,6 @@ come quelli del Nexus 4 nel ramo `mako-7.3.8`.
 | H32 | Alla fine di un suono si tolgono i canali dal SLIMbus (0080): prima il processore audio restava sveglio fino al riavvio, e con lui tutto il telefono. Provato in RAM con H33 |
 | H33 | Il tasto d'accensione conta come risveglio (0081): premuto mentre il telefono si addormenta non va perso. Provato in RAM: 26-29 mA nel sonno, anche dopo un suono |
 | H34 | Il firmware del Wi-Fi (BCM4339) non cade più a ogni ricollegamento: la chiave gli arriva in esadecimale (0082); se cade per altri motivi il driver se ne accorge e riavvia il chip (0083). Prima il Wi-Fi restava morto fino al riavvio del telefono. Provato in RAM (HN14): 30 ricollegamenti su 30, di nuovo in rete 9-10 s dopo un arresto provocato, un sonno con il Wi-Fi collegato |
+| H35 | Flash della fotocamera e torcia (0084: due LED del PM8941, correnti di Google), rilevamento delle cuffie con il filo e dei loro tasti (0085, chip MAX1462x), un canale audio per le cuffie (0086) |
 
 Il primo obiettivo di H2 è il driver `msm` che parte con la IOMMU: col 7.3 senza IOMMU si ferma.

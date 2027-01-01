@@ -1,0 +1,706 @@
+From b800167711cb7f2f1c96e75f0a3bc85a3814937e Mon Sep 17 00:00:00 2001
+From: ProjectNexus <nexus@localhost>
+Date: Fri, 1 Jan 2027 15:53:54 +0100
+Subject: [PATCH 84/86] leds: flash: add the flash of the Qualcomm PM8941
+
+The PM8941 drives the two white LEDs beside the camera of MSM8974 phones,
+as a torch from the 5 V boost converter and as a flash from the boost
+converter of the charger block. Add a flash LED driver, a regulator driver
+for that converter, and describe both for the Nexus 5 with Google's
+currents (87.5 mA for each LED as torch, 612.5 mA as flash).
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ arch/arm/boot/dts/qcom/pm8941.dtsi            |  16 +
+ .../qcom-msm8974-lge-nexus5-hammerhead.dts    |  18 +
+ drivers/leds/flash/Kconfig                    |  13 +
+ drivers/leds/flash/Makefile                   |   1 +
+ drivers/leds/flash/leds-pm8941-flash.c        | 430 ++++++++++++++++++
+ drivers/regulator/Kconfig                     |  10 +
+ drivers/regulator/Makefile                    |   1 +
+ drivers/regulator/qcom-pm8941-chg-boost.c     |  97 ++++
+ 8 files changed, 586 insertions(+)
+ create mode 100644 drivers/leds/flash/leds-pm8941-flash.c
+ create mode 100644 drivers/regulator/qcom-pm8941-chg-boost.c
+
+diff --git a/arch/arm/boot/dts/qcom/pm8941.dtsi b/arch/arm/boot/dts/qcom/pm8941.dtsi
+index a70a5f934..24bf4436d 100644
+--- a/arch/arm/boot/dts/qcom/pm8941.dtsi
++++ b/arch/arm/boot/dts/qcom/pm8941.dtsi
+@@ -193,6 +193,14 @@ pm8941_iadc: adc@3600 {
+ 			qcom,external-resistor-micro-ohms = <10000>;
+ 		};
+ 
++		pm8941_chg_boost: regulator@1500 {
++			compatible = "qcom,pm8941-chg-boost";
++			reg = <0x1500>;
++			regulator-min-microvolt = <5000000>;
++			regulator-max-microvolt = <5000000>;
++			status = "disabled";
++		};
++
+ 		pm8941_coincell: charger@2800 {
+ 			compatible = "qcom,pm8941-coincell";
+ 			reg = <0x2800>;
+@@ -222,6 +230,14 @@ pm8941_vib: vibrator@c000 {
+ 			status = "disabled";
+ 		};
+ 
++		pm8941_flash: led-controller@d300 {
++			compatible = "qcom,pm8941-flash-led";
++			reg = <0xd300>;
++			flash-supply = <&pm8941_chg_boost>;
++			torch-supply = <&pm8941_5v>;
++			status = "disabled";
++		};
++
+ 		pm8941_wled: wled@d800 {
+ 			compatible = "qcom,pm8941-wled";
+ 			reg = <0xd800>;
+diff --git a/arch/arm/boot/dts/qcom/qcom-msm8974-lge-nexus5-hammerhead.dts b/arch/arm/boot/dts/qcom/qcom-msm8974-lge-nexus5-hammerhead.dts
+index dc355b973..34f42503f 100644
+--- a/arch/arm/boot/dts/qcom/qcom-msm8974-lge-nexus5-hammerhead.dts
++++ b/arch/arm/boot/dts/qcom/qcom-msm8974-lge-nexus5-hammerhead.dts
+@@ -459,6 +459,7 @@ camera@10 {
+ 		pinctrl-names = "default";
+ 
+ 		lens-focus = <&cam_lens>;
++		flash-leds = <&cam_flash>;
+ 		orientation = <1>;
+ 		rotation = <270>;
+ 
+@@ -635,6 +636,23 @@ otg-hog {
+ 	};
+ };
+ 
++&pm8941_chg_boost {
++	status = "okay";
++};
++
++/* Google's currents for the torch and the flash, for the two LEDs together. */
++&pm8941_flash {
++	status = "okay";
++
++	cam_flash: led {
++		function = LED_FUNCTION_FLASH;
++		color = <LED_COLOR_ID_WHITE>;
++		led-max-microamp = <175000>;
++		flash-max-microamp = <1225000>;
++		flash-max-timeout-us = <1000000>;
++	};
++};
++
+ &pm8941_lpg {
+ 	status = "okay";
+ 
+diff --git a/drivers/leds/flash/Kconfig b/drivers/leds/flash/Kconfig
+index 9b6dd3f1f..5214f5bdb 100644
+--- a/drivers/leds/flash/Kconfig
++++ b/drivers/leds/flash/Kconfig
+@@ -75,6 +75,19 @@ config LEDS_MT6370_FLASH
+ 	  This driver can also be built as a module. If so, the module
+ 	  will be called "leds-mt6370-flash".
+ 
++config LEDS_PM8941_FLASH
++	tristate "LED support for the flash of the Qualcomm PM8941 PMIC"
++	depends on MFD_SPMI_PMIC || COMPILE_TEST
++	depends on LEDS_CLASS && OF
++	depends on V4L2_FLASH_LED_CLASS || !V4L2_FLASH_LED_CLASS
++	select REGMAP
++	help
++	  This option enables support for the two white LEDs that the
++	  Qualcomm PM8941 drives as flash and torch.
++
++	  This driver can be built as a module, it will be called
++	  "leds-pm8941-flash".
++
+ config LEDS_QCOM_FLASH
+ 	tristate "LED support for flash module inside Qualcomm PMIC"
+ 	depends on MFD_SPMI_PMIC || COMPILE_TEST
+diff --git a/drivers/leds/flash/Makefile b/drivers/leds/flash/Makefile
+index 44e6c1b4b..fdc9b9495 100644
+--- a/drivers/leds/flash/Makefile
++++ b/drivers/leds/flash/Makefile
+@@ -7,6 +7,7 @@ obj-$(CONFIG_LEDS_AS3645A)	+= leds-as3645a.o
+ obj-$(CONFIG_LEDS_KTD2692)	+= leds-ktd2692.o
+ obj-$(CONFIG_LEDS_LM3601X)	+= leds-lm3601x.o
+ obj-$(CONFIG_LEDS_MAX77693)	+= leds-max77693.o
++obj-$(CONFIG_LEDS_PM8941_FLASH)	+= leds-pm8941-flash.o
+ obj-$(CONFIG_LEDS_QCOM_FLASH)	+= leds-qcom-flash.o
+ obj-$(CONFIG_LEDS_RT4505)	+= leds-rt4505.o
+ obj-$(CONFIG_LEDS_RT8515)	+= leds-rt8515.o
+diff --git a/drivers/leds/flash/leds-pm8941-flash.c b/drivers/leds/flash/leds-pm8941-flash.c
+new file mode 100644
+index 000000000..faff1084a
+--- /dev/null
++++ b/drivers/leds/flash/leds-pm8941-flash.c
+@@ -0,0 +1,430 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Flash and torch current sinks of the Qualcomm PM8941 (two white LEDs).
++ *
++ * The flash is fed by the boost converter of the charger block, the torch by
++ * the 5 V boost converter. The sequences are those of Qualcomm's leds-qpnp
++ * driver. Currents are for both LEDs together, half for each.
++ *
++ * Copyright (c) 2027 Project Nexus
++ */
++
++#include <linux/bits.h>
++#include <linux/cleanup.h>
++#include <linux/delay.h>
++#include <linux/led-class-flash.h>
++#include <linux/module.h>
++#include <linux/mutex.h>
++#include <linux/platform_device.h>
++#include <linux/property.h>
++#include <linux/regmap.h>
++#include <linux/regulator/consumer.h>
++#include <linux/workqueue.h>
++
++#include <media/v4l2-flash-led-class.h>
++
++#define FLASH_PERPH_SUBTYPE		0x05
++#define   FLASH_SUBTYPE_DUAL		0x01
++#define FLASH_SAFETY_TIMER		0x40	/* (n + 1) * 10 ms */
++#define   FLASH_SAFETY_TIMER_MASK	GENMASK(6, 0)
++#define FLASH_MAX_CURR			0x41	/* (n + 1) * 12.5 mA for each LED, as the next three */
++#define FLASH_LED0_CURR			0x42
++#define FLASH_LED1_CURR			0x43
++#define FLASH_CLAMP_CURR		0x44
++#define FLASH_ENABLE			0x46
++#define   FLASH_ENABLE_MODULE		BIT(7)
++#define   FLASH_ENABLE_LEDS		GENMASK(6, 5)
++#define FLASH_STROBE			0x47
++#define   FLASH_STROBE_LEDS		GENMASK(7, 6)
++#define   FLASH_STROBE_MASK		0xc7
++#define FLASH_TMR_CTRL			0x48
++#define   FLASH_TMR_MASK		GENMASK(1, 0)
++#define   FLASH_TMR_SAFETY		0
++#define FLASH_HEADROOM			0x4a
++#define   FLASH_HEADROOM_500MV		3
++#define FLASH_STARTUP_DELAY		0x4b
++#define   FLASH_STARTUP_128US		3
++#define FLASH_MASK_ENABLE		0x4c
++#define FLASH_VREG_OK_FORCE		0x4f
++#define FLASH_FAULT_DETECT		0x51
++#define FLASH_RAMP_RATE			0x54
++#define FLASH_VPH_PWR_DROOP		0x5a
++#define FLASH_SEC_ACCESS		0xd0
++#define   FLASH_SEC_UNLOCK		0xa5
++#define FLASH_TORCH			0xe4
++#define   FLASH_TORCH_MASK		GENMASK(1, 0)
++#define   FLASH_TORCH_ON		0
++#define   FLASH_TORCH_OFF		3
++
++#define CURR_STEP_UA			25000
++#define FLASH_CLAMP_UA			400000
++#define TORCH_LIMIT_UA			400000
++#define FLASH_LIMIT_UA			2000000
++#define TIMEOUT_STEP_US			10000
++#define TIMEOUT_LIMIT_US		1280000
++
++struct pm8941_flash {
++	struct device *dev;
++	struct regmap *map;
++	u32 base;
++	struct regulator *torch_supply;
++	struct regulator *flash_supply;
++	struct led_classdev_flash fled;
++	struct v4l2_flash *v4l2_flash;
++	struct delayed_work end;
++	struct mutex lock;	/* what the two LEDs are doing */
++	bool torch_on;
++	bool flash_on;
++};
++
++static struct pm8941_flash *to_flash(struct led_classdev_flash *fled)
++{
++	return container_of(fled, struct pm8941_flash, fled);
++}
++
++static u8 curr_code(u32 ua)
++{
++	return ua / CURR_STEP_UA - 1;
++}
++
++static int flash_write(struct pm8941_flash *f, u32 reg, u8 val)
++{
++	return regmap_write(f->map, f->base + reg, val);
++}
++
++static int flash_bits(struct pm8941_flash *f, u32 reg, u8 mask, u8 val)
++{
++	return regmap_update_bits(f->map, f->base + reg, mask, val);
++}
++
++static int flash_torch_route(struct pm8941_flash *f, u8 val)
++{
++	int ret = flash_write(f, FLASH_SEC_ACCESS, FLASH_SEC_UNLOCK);
++
++	return ret ?: flash_bits(f, FLASH_TORCH, FLASH_TORCH_MASK, val);
++}
++
++static int flash_currents(struct pm8941_flash *f, u32 ua, u32 most)
++{
++	int ret;
++
++	ret = flash_write(f, FLASH_MAX_CURR, curr_code(most));
++	ret = ret ?: flash_write(f, FLASH_LED0_CURR, curr_code(ua));
++	return ret ?: flash_write(f, FLASH_LED1_CURR, curr_code(ua));
++}
++
++/* Both LEDs dark. The supplies follow once the current has gone. */
++static int flash_dark(struct pm8941_flash *f)
++{
++	int ret, err;
++
++	ret = flash_bits(f, FLASH_STROBE, FLASH_STROBE_MASK, 0);
++	usleep_range(2160, 2500);
++	err = flash_bits(f, FLASH_ENABLE,
++			 FLASH_ENABLE_MODULE | FLASH_ENABLE_LEDS, 0);
++	return ret ?: err;
++}
++
++static int pm8941_torch_off(struct pm8941_flash *f)
++{
++	int ret, err;
++
++	if (!f->torch_on)
++		return 0;
++
++	ret = flash_dark(f);
++	err = flash_torch_route(f, FLASH_TORCH_OFF);
++	regulator_disable(f->torch_supply);
++	f->torch_on = false;
++	return ret ?: err;
++}
++
++static int pm8941_flash_off(struct pm8941_flash *f)
++{
++	int ret, err;
++
++	if (!f->flash_on)
++		return 0;
++
++	ret = flash_dark(f);
++	err = regulator_disable(f->flash_supply);
++	f->flash_on = false;
++	return ret ?: err;
++}
++
++static int pm8941_torch_set(struct led_classdev *cdev, enum led_brightness level)
++{
++	struct pm8941_flash *f = to_flash(lcdev_to_flcdev(cdev));
++	int ret;
++
++	guard(mutex)(&f->lock);
++
++	if (!level)
++		return pm8941_torch_off(f);
++	if (f->flash_on)
++		return -EBUSY;
++	if (f->torch_on)
++		return flash_currents(f, level * CURR_STEP_UA, TORCH_LIMIT_UA);
++
++	ret = regulator_enable(f->torch_supply);
++	if (ret)
++		return ret;
++	f->torch_on = true;
++
++	ret = flash_torch_route(f, FLASH_TORCH_ON);
++	ret = ret ?: flash_currents(f, level * CURR_STEP_UA, TORCH_LIMIT_UA);
++	ret = ret ?: flash_bits(f, FLASH_ENABLE,
++				FLASH_ENABLE_MODULE | FLASH_ENABLE_LEDS,
++				FLASH_ENABLE_MODULE);
++	ret = ret ?: flash_bits(f, FLASH_STROBE, FLASH_STROBE_LEDS,
++				FLASH_STROBE_LEDS);
++	if (ret)
++		pm8941_torch_off(f);
++	return ret;
++}
++
++static int pm8941_flash_strobe_set(struct led_classdev_flash *fled, bool on)
++{
++	struct pm8941_flash *f = to_flash(fled);
++	int ret;
++
++	if (!on)
++		cancel_delayed_work_sync(&f->end);
++
++	guard(mutex)(&f->lock);
++
++	if (!on)
++		return pm8941_flash_off(f);
++	if (f->flash_on)
++		return -EBUSY;
++
++	ret = pm8941_torch_off(f);
++	if (ret)
++		return ret;
++
++	ret = regulator_enable(f->flash_supply);
++	if (ret)
++		return ret;
++	f->flash_on = true;
++
++	/* The chip itself ends a flash that takes too long. */
++	ret = flash_bits(f, FLASH_TMR_CTRL, FLASH_TMR_MASK, FLASH_TMR_SAFETY);
++	ret = ret ?: flash_bits(f, FLASH_SAFETY_TIMER, FLASH_SAFETY_TIMER_MASK,
++				fled->timeout.val / TIMEOUT_STEP_US - 1);
++	ret = ret ?: flash_write(f, FLASH_CLAMP_CURR, curr_code(FLASH_CLAMP_UA));
++	ret = ret ?: flash_currents(f, fled->brightness.val, FLASH_LIMIT_UA);
++	/* Going from off to both LEDs at once upsets the chip. */
++	ret = ret ?: flash_bits(f, FLASH_ENABLE, FLASH_ENABLE_MODULE,
++				FLASH_ENABLE_MODULE);
++	ret = ret ?: flash_bits(f, FLASH_ENABLE, FLASH_ENABLE_LEDS,
++				FLASH_ENABLE_LEDS);
++	if (!ret) {
++		usleep_range(1000, 1200);
++		ret = flash_bits(f, FLASH_STROBE, FLASH_STROBE_LEDS,
++				 FLASH_STROBE_LEDS);
++	}
++	if (ret) {
++		pm8941_flash_off(f);
++		return ret;
++	}
++
++	schedule_delayed_work(&f->end,
++			      usecs_to_jiffies(fled->timeout.val) + 1);
++	return 0;
++}
++
++static void pm8941_flash_end(struct work_struct *work)
++{
++	struct pm8941_flash *f = container_of(to_delayed_work(work),
++					      struct pm8941_flash, end);
++
++	guard(mutex)(&f->lock);
++	pm8941_flash_off(f);
++}
++
++static int pm8941_flash_strobe_get(struct led_classdev_flash *fled, bool *on)
++{
++	struct pm8941_flash *f = to_flash(fled);
++
++	guard(mutex)(&f->lock);
++	*on = f->flash_on;
++	return 0;
++}
++
++/* Both are written with the next strobe. */
++static int pm8941_flash_brightness_set(struct led_classdev_flash *fled, u32 ua)
++{
++	return 0;
++}
++
++static int pm8941_flash_timeout_set(struct led_classdev_flash *fled, u32 us)
++{
++	return 0;
++}
++
++static const struct led_flash_ops pm8941_flash_ops = {
++	.flash_brightness_set = pm8941_flash_brightness_set,
++	.strobe_set = pm8941_flash_strobe_set,
++	.strobe_get = pm8941_flash_strobe_get,
++	.timeout_set = pm8941_flash_timeout_set,
++};
++
++static int pm8941_flash_init(struct pm8941_flash *f)
++{
++	static const struct {
++		u8 reg, mask, val;
++	} seq[] = {
++		{ FLASH_STROBE, FLASH_STROBE_MASK, 0 },
++		{ FLASH_ENABLE, FLASH_ENABLE_MODULE | FLASH_ENABLE_LEDS, 0 },
++		{ FLASH_HEADROOM, GENMASK(1, 0), FLASH_HEADROOM_500MV },
++		{ FLASH_STARTUP_DELAY, GENMASK(1, 0), FLASH_STARTUP_128US },
++		{ FLASH_TMR_CTRL, FLASH_TMR_MASK, FLASH_TMR_SAFETY },
++		{ FLASH_VREG_OK_FORCE, GENMASK(7, 6), BIT(6) },
++		{ FLASH_FAULT_DETECT, BIT(7), 0 },
++		{ FLASH_MASK_ENABLE, GENMASK(7, 5), BIT(5) },
++		{ FLASH_RAMP_RATE, 0xbf, 0xbf },
++		/* No flash on a battery below 2.9 V. */
++		{ FLASH_VPH_PWR_DROOP, 0xf3, 0xc2 },
++	};
++	int i, ret;
++
++	for (i = 0; i < ARRAY_SIZE(seq); i++) {
++		ret = flash_bits(f, seq[i].reg, seq[i].mask, seq[i].val);
++		if (ret)
++			return ret;
++	}
++	return 0;
++}
++
++static void pm8941_flash_stop(void *data)
++{
++	struct pm8941_flash *f = data;
++
++	cancel_delayed_work_sync(&f->end);
++	guard(mutex)(&f->lock);
++	pm8941_flash_off(f);
++	pm8941_torch_off(f);
++}
++
++static void pm8941_flash_v4l2_release(void *data)
++{
++	v4l2_flash_release(data);
++}
++
++static int pm8941_flash_probe(struct platform_device *pdev)
++{
++	struct v4l2_flash_config cfg = { .dev_name = "pm8941-flash" };
++	struct led_init_data init = {};
++	struct device *dev = &pdev->dev;
++	struct fwnode_handle *led;
++	struct led_flash_setting *s;
++	struct pm8941_flash *f;
++	u32 torch_ua, flash_ua, timeout_us;
++	unsigned int subtype;
++	int ret;
++
++	f = devm_kzalloc(dev, sizeof(*f), GFP_KERNEL);
++	if (!f)
++		return -ENOMEM;
++	f->dev = dev;
++	INIT_DELAYED_WORK(&f->end, pm8941_flash_end);
++
++	f->map = dev_get_regmap(dev->parent, NULL);
++	if (!f->map)
++		return -ENODEV;
++
++	ret = device_property_read_u32(dev, "reg", &f->base);
++	if (ret)
++		return ret;
++
++	ret = regmap_read(f->map, f->base + FLASH_PERPH_SUBTYPE, &subtype);
++	if (ret)
++		return ret;
++	if (subtype != FLASH_SUBTYPE_DUAL)
++		return dev_err_probe(dev, -ENODEV, "unknown subtype %#x\n", subtype);
++
++	f->torch_supply = devm_regulator_get(dev, "torch");
++	if (IS_ERR(f->torch_supply))
++		return dev_err_probe(dev, PTR_ERR(f->torch_supply), "no torch supply\n");
++	f->flash_supply = devm_regulator_get(dev, "flash");
++	if (IS_ERR(f->flash_supply))
++		return dev_err_probe(dev, PTR_ERR(f->flash_supply), "no flash supply\n");
++
++	led = device_get_next_child_node(dev, NULL);
++	if (!led)
++		return dev_err_probe(dev, -ENODEV, "no LED described\n");
++
++	ret = fwnode_property_read_u32(led, "led-max-microamp", &torch_ua);
++	ret = ret ?: fwnode_property_read_u32(led, "flash-max-microamp", &flash_ua);
++	ret = ret ?: fwnode_property_read_u32(led, "flash-max-timeout-us", &timeout_us);
++	if (ret) {
++		ret = dev_err_probe(dev, ret, "no limits for the LED\n");
++		goto out;
++	}
++	torch_ua = clamp(torch_ua, CURR_STEP_UA, TORCH_LIMIT_UA);
++	flash_ua = clamp(flash_ua, CURR_STEP_UA, FLASH_LIMIT_UA);
++
++	ret = devm_mutex_init(dev, &f->lock);
++	ret = ret ?: pm8941_flash_init(f);
++	ret = ret ?: devm_add_action_or_reset(dev, pm8941_flash_stop, f);
++	if (ret)
++		goto out;
++
++	f->fled.ops = &pm8941_flash_ops;
++	f->fled.led_cdev.flags |= LED_DEV_CAP_FLASH;
++	f->fled.led_cdev.brightness_set_blocking = pm8941_torch_set;
++	f->fled.led_cdev.max_brightness = torch_ua / CURR_STEP_UA;
++
++	s = &f->fled.brightness;
++	s->min = CURR_STEP_UA;
++	s->step = CURR_STEP_UA;
++	s->max = rounddown(flash_ua, CURR_STEP_UA);
++	s->val = s->max;
++
++	s = &f->fled.timeout;
++	s->min = TIMEOUT_STEP_US;
++	s->step = TIMEOUT_STEP_US;
++	s->max = rounddown(clamp(timeout_us, TIMEOUT_STEP_US, TIMEOUT_LIMIT_US), TIMEOUT_STEP_US);
++	s->val = s->max;
++
++	init.fwnode = led;
++	ret = devm_led_classdev_flash_register_ext(dev, &f->fled, &init);
++	if (ret) {
++		dev_err_probe(dev, ret, "cannot register the LED\n");
++		goto out;
++	}
++
++	cfg.intensity.min = CURR_STEP_UA;
++	cfg.intensity.step = CURR_STEP_UA;
++	cfg.intensity.max = f->fled.led_cdev.max_brightness * CURR_STEP_UA;
++	cfg.intensity.val = cfg.intensity.max;
++	f->v4l2_flash = v4l2_flash_init(dev, led, &f->fled, NULL, &cfg);
++	if (IS_ERR(f->v4l2_flash)) {
++		ret = PTR_ERR(f->v4l2_flash);
++		goto out;
++	}
++	ret = devm_add_action_or_reset(dev, pm8941_flash_v4l2_release, f->v4l2_flash);
++
++	platform_set_drvdata(pdev, f);
++out:
++	fwnode_handle_put(led);
++	return ret;
++}
++
++static const struct of_device_id pm8941_flash_match[] = {
++	{ .compatible = "qcom,pm8941-flash-led" },
++	{}
++};
++MODULE_DEVICE_TABLE(of, pm8941_flash_match);
++
++static struct platform_driver pm8941_flash_driver = {
++	.driver = {
++		.name = "leds-pm8941-flash",
++		.of_match_table = pm8941_flash_match,
++	},
++	.probe = pm8941_flash_probe,
++};
++module_platform_driver(pm8941_flash_driver);
++
++MODULE_DESCRIPTION("Qualcomm PM8941 flash and torch LED driver");
++MODULE_LICENSE("GPL");
+diff --git a/drivers/regulator/Kconfig b/drivers/regulator/Kconfig
+index 9e4d3b859..8e944264e 100644
+--- a/drivers/regulator/Kconfig
++++ b/drivers/regulator/Kconfig
+@@ -1154,6 +1154,16 @@ config REGULATOR_QCOM_REFGEN
+ 	  Say M here if you want to include support for this regulator as
+ 	  a module. The module will be named "qcom-refgen-regulator".
+ 
++config REGULATOR_QCOM_PM8941_CHG_BOOST
++	tristate "Qualcomm PM8941 charger boost regulator driver"
++	depends on MFD_SPMI_PMIC || COMPILE_TEST
++	help
++	  This driver supports the boost converter in the charger block of the
++	  Qualcomm PM8941 PMIC, which feeds the camera flash.
++
++	  Say M here if you want to include support for this regulator as a
++	  module. The module will be named "qcom-pm8941-chg-boost".
++
+ config REGULATOR_QCOM_RPM
+ 	tristate "Qualcomm RPM regulator driver"
+ 	depends on MFD_QCOM_RPM
+diff --git a/drivers/regulator/Makefile b/drivers/regulator/Makefile
+index 5a764cec8..199f627a8 100644
+--- a/drivers/regulator/Makefile
++++ b/drivers/regulator/Makefile
+@@ -123,6 +123,7 @@ obj-$(CONFIG_REGULATOR_MTK_DVFSRC) += mtk-dvfsrc-regulator.o
+ obj-$(CONFIG_REGULATOR_QCOM_LABIBB) += qcom-labibb-regulator.o
+ obj-$(CONFIG_REGULATOR_QCOM_PM8008) += qcom-pm8008-regulator.o
+ obj-$(CONFIG_REGULATOR_QCOM_REFGEN) += qcom-refgen-regulator.o
++obj-$(CONFIG_REGULATOR_QCOM_PM8941_CHG_BOOST) += qcom-pm8941-chg-boost.o
+ obj-$(CONFIG_REGULATOR_QCOM_RPM) += qcom_rpm-regulator.o
+ obj-$(CONFIG_REGULATOR_QCOM_RPMH) += qcom-rpmh-regulator.o
+ obj-$(CONFIG_REGULATOR_QCOM_SMD_RPM) += qcom_smd-regulator.o
+diff --git a/drivers/regulator/qcom-pm8941-chg-boost.c b/drivers/regulator/qcom-pm8941-chg-boost.c
+new file mode 100644
+index 000000000..09694475f
+--- /dev/null
++++ b/drivers/regulator/qcom-pm8941-chg-boost.c
+@@ -0,0 +1,97 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Boost converter of the charger block of the Qualcomm PM8941. On phones that
++ * charge through another chip it only feeds the camera flash.
++ *
++ * Copyright (c) 2027 Project Nexus
++ */
++
++#include <linux/module.h>
++#include <linux/platform_device.h>
++#include <linux/property.h>
++#include <linux/regmap.h>
++#include <linux/regulator/driver.h>
++#include <linux/regulator/of_regulator.h>
++
++#define BOOST_PERPH_SUBTYPE	0x05
++#define   BOOST_SUBTYPE_SMBB	0x06
++#define BOOST_VSET		0x41
++#define BOOST_ENABLE		0x46
++
++static const struct regulator_ops chg_boost_ops = {
++	.enable = regulator_enable_regmap,
++	.disable = regulator_disable_regmap,
++	.is_enabled = regulator_is_enabled_regmap,
++	.list_voltage = regulator_list_voltage_linear,
++	.map_voltage = regulator_map_voltage_linear,
++	.get_voltage_sel = regulator_get_voltage_sel_regmap,
++	.set_voltage_sel = regulator_set_voltage_sel_regmap,
++};
++
++static int chg_boost_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct regulator_config cfg = { .dev = dev };
++	struct regulator_desc *desc;
++	struct regulator_dev *rdev;
++	unsigned int subtype;
++	u32 base;
++	int ret;
++
++	cfg.regmap = dev_get_regmap(dev->parent, NULL);
++	if (!cfg.regmap)
++		return -ENODEV;
++
++	ret = device_property_read_u32(dev, "reg", &base);
++	if (ret)
++		return ret;
++
++	ret = regmap_read(cfg.regmap, base + BOOST_PERPH_SUBTYPE, &subtype);
++	if (ret)
++		return ret;
++	if (subtype != BOOST_SUBTYPE_SMBB)
++		return dev_err_probe(dev, -ENODEV, "unknown subtype %#x\n", subtype);
++
++	desc = devm_kzalloc(dev, sizeof(*desc), GFP_KERNEL);
++	if (!desc)
++		return -ENOMEM;
++
++	desc->name = "pm8941-chg-boost";
++	desc->type = REGULATOR_VOLTAGE;
++	desc->owner = THIS_MODULE;
++	desc->ops = &chg_boost_ops;
++	desc->min_uV = 4200000;
++	desc->uV_step = 50000;
++	desc->linear_min_sel = 16;
++	desc->n_voltages = 16 + 27;
++	desc->vsel_reg = base + BOOST_VSET;
++	desc->vsel_mask = GENMASK(7, 0);
++	desc->enable_reg = base + BOOST_ENABLE;
++	desc->enable_mask = BIT(7);
++	desc->enable_time = 1000;
++
++	cfg.of_node = dev->of_node;
++	cfg.init_data = of_get_regulator_init_data(dev, dev->of_node, desc);
++
++	rdev = devm_regulator_register(dev, desc, &cfg);
++	return PTR_ERR_OR_ZERO(rdev);
++}
++
++static const struct of_device_id chg_boost_match[] = {
++	{ .compatible = "qcom,pm8941-chg-boost" },
++	{}
++};
++MODULE_DEVICE_TABLE(of, chg_boost_match);
++
++static struct platform_driver chg_boost_driver = {
++	.driver = {
++		.name = "pm8941-chg-boost",
++		.of_match_table = chg_boost_match,
++		.probe_type = PROBE_PREFER_ASYNCHRONOUS,
++	},
++	.probe = chg_boost_probe,
++};
++module_platform_driver(chg_boost_driver);
++
++MODULE_DESCRIPTION("Qualcomm PM8941 charger boost regulator driver");
++MODULE_LICENSE("GPL");
+-- 
+2.56.1
+
